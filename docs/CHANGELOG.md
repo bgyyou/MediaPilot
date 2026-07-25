@@ -234,4 +234,4 @@
 
 ---
 
-[未发布]: https://github.com/haowenzheng-art/mediapilot-web/compare/v1.0.0...HEAD
+[未发布]: https://github.com/bgyyou/mediapilot-web/compare/v1.0.0...HEAD

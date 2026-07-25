@@ -6,11 +6,6 @@ from .hot_topic import HotTopic
 from .content import Shot, Copywriting
 from .task import Task, TaskStatus
 from .user import User, UserCreate, UserLogin, UserResponse, QuasiRecharge, QuasiResponse
-from .calendar import (
-    CalendarEventCreate,
-    CalendarEventUpdate,
-    CalendarEventResponse
-)
 from .content_library import (
     ContentCreate,
     ContentUpdate,
@@ -34,9 +29,6 @@ __all__ = [
     'UserResponse',
     'QuasiRecharge',
     'QuasiResponse',
-    'CalendarEventCreate',
-    'CalendarEventUpdate',
-    'CalendarEventResponse',
     'ContentCreate',
     'ContentUpdate',
     'ContentResponse',

@@ -29,16 +29,7 @@ class TestAuthFlowAcrossModules:
             }, headers=headers)
             assert gen.status_code == 200
 
-        # 3. 日历事件（需要认证）
-        cal = client.post("/api/v1/calendar/events", json={
-            "title": "测试",
-            "content": "内容",
-            "scheduled_date": "2026-05-01",
-            "platform": "douyin"
-        }, headers=headers)
-        assert cal.status_code == 201
-
-        # 4. 获取配额
+        # 3. 获取配额
         quota = client.get("/api/v1/auth/quota", headers=headers)
         assert quota.status_code == 200
         assert quota.json()["data"]["balance"] == 100
@@ -66,10 +57,6 @@ class TestAuthFlowAcrossModules:
         assert me.status_code == 200
         assert me.json()["data"]["username"] == "refresher"
 
-        # 日历也行
-        cal = client.get("/api/v1/calendar/events", headers=headers)
-        assert cal.status_code == 200
-
     def test_expired_token_denied_everywhere(self, client):
         """过期 token 应被所有受保护端点拒绝"""
         from backend.core.jwt import create_access_token
@@ -85,8 +72,6 @@ class TestAuthFlowAcrossModules:
         assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
         # /auth/quota
         assert client.get("/api/v1/auth/quota", headers=headers).status_code == 401
-        # /calendar/events
-        assert client.get("/api/v1/calendar/events", headers=headers).status_code == 401
         # /auth/recharge
         assert client.post("/api/v1/auth/recharge", json={"amount": 10}, headers=headers).status_code == 401
 
@@ -94,7 +79,6 @@ class TestAuthFlowAcrossModules:
         """无 token 应被所有受保护端点拒绝"""
         assert client.get("/api/v1/auth/me").status_code == 401
         assert client.get("/api/v1/auth/quota").status_code == 401
-        assert client.get("/api/v1/calendar/events").status_code == 401
         assert client.post("/api/v1/auth/recharge", json={"amount": 10}).status_code == 401
 
     def test_invalid_token_denied(self, client):

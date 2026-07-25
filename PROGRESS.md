@@ -30,8 +30,8 @@
 | 用户偏好 + 人设 | `api/preferences.py` | `SettingsPage.jsx` | ✅ 完整 |
 | Agent 智能体 | `api/agent.py` | ❌ 未挂载 | 🟡 后端 only |
 | 任务队列 | `api/task_queue.py` | ❌ 未挂载 | 🟡 后端 only（worker 需 Redis） |
-| 内容日历（事件 CRUD） | `api/calendar.py` | `CalendarContext.jsx` | ⚠️ 残留（CLAUDE.md 历史日志说"清理"但未删） |
-| 数据导入/导出 | `services/import_export_service.py` | — | ⚠️ 残留（同上） |
+| 数据导入/导出 | `services/import_export_service.py` | — | ✅ 被 `/api/v1/trending/export` 端点调用 |
+| ~~内容日历~~ | ~~已删除~~ | ~~已删除~~ | ⛔ 2026-07-25 真删（后端 8 端点 + 测试 3 个 + 前端 Context 全栈清理，无 UI 消费者） |
 
 ---
 
@@ -84,7 +84,6 @@
 
 1. **数字人**（[[project_phase2_digital_human]]）—— 阻塞在用户回答 3 个产品问题
 2. **ARQ 迁移**（media 任务 in-process → 队列）—— 已记入 CLAUDE.md 遗留项
-3. **内容日历 / 数据导入导出** —— 决定保留并文档化 OR 真删（需用户决策）
 
 ## 完整设计文档
 

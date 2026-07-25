@@ -597,43 +597,19 @@ Tool-use 风格的 agent：接收用户任务描述，自动选择可用工具�
 
 ---
 
-## 已完成任务：需求 15 - 内容日历（事件 CRUD） ⚠️ 残留
+## 已完成任务：需求 16 - 数据导入/导出 ✅
 
 ### 功能说明
 
-> **本节为代码现状补录**。2026-05-14 更新日志曾声明「清理发布日历」，但代码里 `api/calendar.py` + `services/calendar_service.py` + 前端 `CalendarContext.jsx` 完整存活。事件 CRUD 8 个端点全部可用。
+数据导入/导出服务，被  端点（CSV/Excel 导出热点搜索结果）实际使用。Excel 导出走 ，CSV 走 。
 
-**待决策**：要么真正清理掉（删 API + service + context + 3 个测试文件），要么正式文档化为活功能。本次审计（2026-07-25）暂保留，待用户决策。
+> 2026-07-25 审计时曾被误标为「残留」，经核实实际是活功能（trending export 直接调用 ）。
 
-### 端点
+### 端点（实际使用）
 
 | 方法 | 路径 | 用途 |
 |------|------|------|
-| GET | `/api/v1/calendar/health` | 健康检查 |
-| GET | `/api/v1/calendar/events` | 事件列表 |
-| GET | `/api/v1/calendar/events/upcoming` | 即将到来 |
-| GET | `/api/v1/calendar/events/{id}` | 详情 |
-| POST | `/api/v1/calendar/events` | 创建（201） |
-| PUT | `/api/v1/calendar/events/{id}` | 更新 |
-| DELETE | `/api/v1/calendar/events/{id}` | 删除 |
-
-### 测试覆盖
-
-`backend/tests/e2e/test_calendar_flow.py` + `backend/tests/unit/test_calendar_service.py` — 完整 CRUD + 用户隔离
-
----
-
-## 已完成任务：需求 16 - 数据导入/导出 ⚠️ 残留
-
-### 功能说明
-
-> 同上，2026-05-14 声明「清理数据导入」但 `services/import_export_service.py` 仍在使用（13 个单测在跑）。Excel 导出（`core/excel_exporter.py`）也存活。
-
-**待决策**：保留 OR 清理。
-
-### 端点（当前实现）
-
-`POST /api/v1/content/export` — 内容库导出（json/csv）
+| GET |  | 导出热点搜索结果（CSV/Excel） |
 
 ### 测试覆盖
 

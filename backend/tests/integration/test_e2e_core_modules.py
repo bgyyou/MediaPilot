@@ -121,40 +121,6 @@ class TestVideoModule:
         assert resp.status_code in [200, 400, 422]
 
 
-class TestCalendarModule:
-    """日历管理模块（需要认证）"""
-
-    def test_create_event(self, client, auth_headers):
-        resp = client.post("/api/v1/calendar/events", json={
-            "title": "测试事件",
-            "content": "测试内容",
-            "scheduled_date": "2026-05-01",
-            "platform": "douyin"
-        }, headers=auth_headers)
-        assert resp.status_code == 201
-        body = resp.json()
-        assert body["success"] is True
-        assert body["data"]["title"] == "测试事件"
-
-    def test_list_events(self, client, auth_headers):
-        # 先创建
-        client.post("/api/v1/calendar/events", json={
-            "title": "测试事件",
-            "content": "测试内容",
-            "scheduled_date": "2026-05-01",
-            "platform": "douyin"
-        }, headers=auth_headers)
-        # 再查询
-        resp = client.get("/api/v1/calendar/events", headers=auth_headers)
-        assert resp.status_code == 200
-        body = resp.json()
-        # paginated_response 格式有 data + meta
-        assert "data" in body
-
-    def test_unauthorized_access(self, client):
-        resp = client.get("/api/v1/calendar/events")
-        assert resp.status_code == 401
-
 
 class TestSystemEndpoints:
     """系统端点"""
