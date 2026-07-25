@@ -19,9 +19,9 @@ class ShootScriptService:
     """拍摄脚本生成服务"""
 
     def __init__(self):
-        self._scripts = {}  # 临时存储（生产环境应该存数据库）
+        pass  # 存储已迁移到 DB（ShootScriptTable），不再用进程内存 dict
 
-    async def generate(self, request: ShootScriptRequest) -> ShootScriptResponse:
+    async def generate(self, request: ShootScriptRequest, db=None, user_id: int = None) -> ShootScriptResponse:
         """
         生成拍摄脚本（异步）
 
@@ -54,8 +54,23 @@ class ShootScriptService:
                 request, platform_config
             )
         else:
+            from backend.services.prompt_lib import validate_generated_text
             ai_result = await ai_manager.generate(prompt, max_tokens=3000)
             parsed = self._parse_ai_result(ai_result, request.platform)
+
+            # 自检回路：校验全部台词，违规则带清单重试一次
+            all_dialogue = "\n".join(s.get("dialogue", "") for s in parsed.get("shots", []))
+            violations = validate_generated_text(all_dialogue)
+            if violations:
+                logger.info(f"脚本初稿自检违规 {len(violations)} 项，带清单重试: {violations}")
+                retry_prompt = (
+                    prompt
+                    + "\n\n【重要 — 你的上一稿台词有以下问题，必须全部修正】\n"
+                    + "\n".join(f"- {v}" for v in violations)
+                )
+                ai_result = await ai_manager.generate(retry_prompt, max_tokens=3000)
+                parsed = self._parse_ai_result(ai_result, request.platform)
+
             shots = parsed.get("shots", [])
             title = parsed.get("title", "")
             hooks = parsed.get("hooks", [])
@@ -83,13 +98,20 @@ class ShootScriptService:
             estimated_duration=estimated_duration,
             created_at=datetime.utcnow()
         )
-        self._scripts[script_id] = result
+        if db is not None and user_id is not None:
+            self._persist(result, db, user_id, hot_topic={
+                "hot_topic_id": getattr(request, "hot_topic_id", None),
+                "hot_topic_title": getattr(request, "hot_topic_title", None),
+                "hot_topic_source": getattr(request, "hot_topic_source", None),
+            })
 
         return result
 
     async def generate_stream(
         self,
         request: ShootScriptRequest,
+        db=None,
+        user_id: int = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """流式生成拍摄脚本（SSE 端点配套）。
 
@@ -161,7 +183,12 @@ class ShootScriptService:
             estimated_duration=estimated_duration,
             created_at=datetime.utcnow()
         )
-        self._scripts[script_id] = result
+        if db is not None and user_id is not None:
+            self._persist(result, db, user_id, hot_topic={
+                "hot_topic_id": getattr(request, "hot_topic_id", None),
+                "hot_topic_title": getattr(request, "hot_topic_title", None),
+                "hot_topic_source": getattr(request, "hot_topic_source", None),
+            })
 
         logger.info(
             f"AI 流式脚本生成完成 platform={request.platform.value} "
@@ -177,9 +204,87 @@ class ShootScriptService:
             },
         }
 
-    def get_script(self, script_id: str) -> Optional[ShootScriptResponse]:
-        """获取脚本"""
-        return self._scripts.get(script_id)
+    async def regenerate_shot(self, script_id: str, shot_number: int, db, user_id: int) -> ShootScriptResponse:
+        """局部重生：只重写脚本的某一个镜头（保留其它镜头）。
+
+        给 AI 前后镜头上下文，输出单个镜头并替换。更新 DB 后返回完整脚本。
+        """
+        from backend.repository.shoot_script_repo import ShootScriptRepository
+        from backend.services.prompt_lib import format_persona, CAMERA_VOCAB
+        repo = ShootScriptRepository(db)
+        row = repo.get_owned(script_id, user_id)
+        if not row:
+            raise ValueError("脚本不存在")
+        shots = [Shot(**s) for s in (row.shots or [])]
+        target = next((s for s in shots if s.shot_number == shot_number), None)
+        if not target:
+            raise ValueError(f"镜头 {shot_number} 不存在")
+        if not ai_manager.is_available():
+            raise RuntimeError("AI 服务未配置或不可用，无法重生镜头")
+
+        # 前后镜头上下文（保持叙事连贯）
+        prev_shot = next((s for s in shots if s.shot_number == shot_number - 1), None)
+        next_shot = next((s for s in shots if s.shot_number == shot_number + 1), None)
+        ctx = []
+        if prev_shot:
+            ctx.append(f"上一镜头台词：{prev_shot.dialogue}")
+        if next_shot:
+            ctx.append(f"下一镜头台词：{next_shot.dialogue}")
+        ctx_text = "\n".join(ctx) if ctx else "（这是唯一的镜头）"
+
+        prompt = f"""你是{format_persona(row.persona or '分镜脚本师')}。
+重写下面这条分镜脚本里的【镜头{shot_number}】，其余镜头保持不变，要求与上下文连贯。
+
+【话题】{row.topic}
+【上下文】
+{ctx_text}
+【原镜头{shot_number}】
+画面：{target.visual_description}
+台词：{target.dialogue}
+
+{CAMERA_VOCAB}
+
+【硬约束】
+- 台词 ≤ 25 字，口语化，禁用"大家好""本文"等套话
+- 禁止使用"#"符号
+
+【输出格式】（只要这个镜头，别输出其它内容）
+镜头{shot_number} [时长：{target.duration}]
+画面：xxx
+台词：xxx
+场景建议：xxx
+运镜建议：xxx
+"""
+        ai_result = await ai_manager.generate(prompt, max_tokens=800)
+        new_shot = self._parse_single_shot(ai_result, shot_number, target)
+        if not new_shot:
+            raise RuntimeError("AI 返回的镜头无法解析，请重试")
+
+        shots = [new_shot if s.shot_number == shot_number else s for s in shots]
+        repo.update(row, shots=[s.model_dump() for s in shots],
+                    estimated_duration=self._calculate_duration(shots))
+        logger.info(f"镜头局部重生完成 script_id={script_id} shot={shot_number}")
+        return self.get_script(script_id, db=db, user_id=user_id)
+
+    def _parse_single_shot(self, text: str, shot_number: int, fallback: Shot) -> Optional[Shot]:
+        """解析单镜头重生输出（行首前缀匹配，字段缺失时继承原镜头）"""
+        fields = {}
+        key_map = {"画面": "visual_description", "台词": "dialogue", "场景建议": "scene_suggestion", "运镜建议": "camera_movement"}
+        for line in (text or "").split("\n"):
+            line = line.strip().replace("#", "")
+            for prefix, key in key_map.items():
+                if line.startswith(f"{prefix}："):
+                    fields[key] = line[len(prefix) + 1:].strip()
+        if not fields.get("dialogue"):
+            return None
+        return Shot(
+            shot_number=shot_number,
+            duration=fallback.duration,
+            visual_description=fields.get("visual_description", fallback.visual_description),
+            dialogue=fields["dialogue"],
+            scene_suggestion=fields.get("scene_suggestion", fallback.scene_suggestion or ""),
+            camera_movement=fields.get("camera_movement", fallback.camera_movement or ""),
+        )
 
     def _get_platform_config(self, platform: PlatformType, style: ScriptStyle, duration_seconds: Optional[int] = None) -> dict:
         """获取平台配置（支持自定义时长：60/120/180 秒）"""
@@ -223,20 +328,26 @@ class ShootScriptService:
         return cfg
 
     def _build_prompt(self, request: ShootScriptRequest, platform_config: dict) -> str:
-        """构建AI生成提示词"""
-        style_map = {
-            ScriptStyle.ENERGETIC: "激情热血，充满能量",
-            ScriptStyle.RELAXED: "轻松幽默，有趣风趣",
-            ScriptStyle.PROFESSIONAL: "专业分析，数据驱动"
-        }
+        """构建AI生成提示词（v5 质量升级：平台 pacing + 运镜词表 + 风格展开 + few-shot）"""
+        from backend.services.prompt_lib import (
+            format_persona, PLATFORM_PACING, CAMERA_VOCAB, STYLE_EXPANSIONS,
+            HOOK_FORMULAS, FEW_SHOT_SCRIPT,
+        )
+        style_desc = STYLE_EXPANSIONS.get(request.style.value, "")
+        pacing = PLATFORM_PACING.get(request.platform.value, "")
+        persona_text = format_persona(request.persona or "专业视频创作者")
 
-        style_desc = style_map.get(request.style, "")
+        prompt = f"""你是一位分镜脚本师，正在为一条短视频写分镜头脚本。
 
-        prompt = f"""你是{request.persona or '专业视频创作者'}，正在为一条短视频写分镜头脚本。
+【人设】
+{persona_text}
 
 【目标平台】{request.platform.value}
 【平台特点】{platform_config['orientation']}、目标时长{platform_config['target_duration']}、{platform_config['style_prefix']}风格
+{pacing}
+
 【脚本风格】{style_desc}
+
 【话题】{request.topic}
 
 【台词口语化硬约束】
@@ -249,11 +360,19 @@ class ShootScriptService:
 5. 结尾强引导：抛问题 / 抖争议点 / 留悬念
    ❌ 禁用"记得点赞关注""下期更精彩"
 
+{CAMERA_VOCAB}
+
+【钩子要求】
+{HOOK_FORMULAS}
+
 【输出要求】
 - 生成{platform_config['shot_count']}个左右的分镜头
 - 每个镜头包含：编号、时长、画面描述、台词、场景建议、运镜建议
+- 镜头时长总和 ≈ {platform_config['target_duration']}
 - 禁止使用"#"符号
 - 格式工整
+
+{FEW_SHOT_SCRIPT}
 
 【输出格式】
 标题：xxx
@@ -658,15 +777,61 @@ xxx
             )
 
     def _calculate_duration(self, shots: List[Shot]) -> str:
-        """计算总时长"""
-        # 简化处理，基于镜头数量估算
-        shot_count = len(shots)
-        if shot_count <= 5:
-            return "约60秒"
-        elif shot_count <= 10:
-            return "约3分钟"
-        else:
-            return "约5-10分钟"
+        """按台词字数估算朗读时长（中文口播约 4.5 字/秒），不再按镜头数拍脑袋"""
+        total_chars = sum(len(s.dialogue or "") for s in shots)
+        if total_chars == 0:
+            return "未知（无台词）"
+        seconds = round(total_chars / 4.5)
+        if seconds < 90:
+            return f"约{seconds}秒"
+        return f"约{seconds // 60}分{seconds % 60}秒"
+
+    def _persist(self, result: ShootScriptResponse, db, user_id: int, hot_topic: dict = None):
+        """把生成结果落库（替代旧内存 dict，重启不丢）"""
+        from backend.repository.shoot_script_repo import ShootScriptRepository
+        repo = ShootScriptRepository(db)
+        repo.create(
+            script_id=result.id,
+            user_id=user_id,
+            topic=result.topic,
+            title=result.title,
+            hooks=[h for h in (result.hooks or [])],
+            shots=[s.model_dump() for s in (result.shots or [])],
+            call_to_action=result.call_to_action,
+            tags=result.tags,
+            platform=result.platform.value if hasattr(result.platform, "value") else result.platform,
+            style=result.style.value if hasattr(result.style, "value") else result.style,
+            persona=result.persona,
+            estimated_duration=result.estimated_duration,
+            hot_topic_id=(hot_topic or {}).get("hot_topic_id"),
+            hot_topic_title=(hot_topic or {}).get("hot_topic_title"),
+            hot_topic_source=(hot_topic or {}).get("hot_topic_source"),
+        )
+
+    def get_script(self, script_id: str, db=None, user_id: int = None) -> Optional[ShootScriptResponse]:
+        """获取脚本（DB 唯一数据源；传 user_id 时校验归属）"""
+        if db is None:
+            return None
+        from backend.repository.shoot_script_repo import ShootScriptRepository
+        repo = ShootScriptRepository(db)
+        row = repo.get_owned(script_id, user_id) if user_id is not None else repo.get_by_script_id(script_id)
+        if not row:
+            return None
+        from backend.models.domain.shoot_script import PlatformType, ScriptStyle
+        return ShootScriptResponse(
+            id=row.script_id,
+            topic=row.topic,
+            platform=PlatformType(row.platform),
+            style=ScriptStyle(row.style),
+            persona=row.persona,
+            shots=[Shot(**s) for s in (row.shots or [])],
+            title=row.title or "",
+            hooks=row.hooks or [],
+            call_to_action=row.call_to_action or "",
+            tags=row.tags or [],
+            estimated_duration=row.estimated_duration or "",
+            created_at=row.created_at,
+        )
 
 
 # 全局实例

@@ -89,13 +89,36 @@ class HotTopicAPI:
         keyword: str,
         platforms: List[str],
         days: int = 7,
+        skip_cache: bool = False,
     ) -> HotTopicSearchResult:
         """搜索热点话题
 
         v4 简化：平台 key 1:1 对应 scraper，无映射。
-        任何源抛错或返回空 → 该平台进 degraded_platforms，
-        freshness 一律是 "fresh"（全部成功）或 "degraded"（任一失败/空）。
+        源抛错 → 该平台进 degraded_platforms；空结果不算故障（利基关键词语义）。
+        freshness 一律是 "fresh"（全部成功）或 "degraded"（任一失败）。
+
+        进程内 TTL 缓存（scrapers/cache.py）：同 keyword+platforms+days 在 TTL
+        内直接命中，命中时 used_cache=True + cached_at=缓存写入时间。
+        skip_cache=True 强制刷新（前端「重新搜索」按钮）。
         """
+        from backend.scrapers.cache import trending_cache, make_cache_key
+        import time as _time
+
+        cache_key = make_cache_key("+".join(sorted(platforms)), keyword, days)
+        if settings.TRENDING_CACHE_ENABLED and not skip_cache:
+            cached = await trending_cache.get(cache_key)
+            if cached is not None:
+                cached_at, cached_result = cached
+                logger.info(f"热点搜索命中缓存: {cache_key}")
+                return HotTopicSearchResult(
+                    topics=cached_result.topics,
+                    degraded_platforms=cached_result.degraded_platforms,
+                    sixty_failed_platforms=[],
+                    used_cache=True,
+                    cached_at=cached_at,
+                    freshness=cached_result.freshness,
+                )
+
         results: List[Dict[str, Any]] = []
         degraded: List[str] = []
 
@@ -111,8 +134,9 @@ class HotTopicAPI:
                 if topics:
                     results.extend(topics)
                 else:
-                    logger.info(f"{platform} 关键词 [{keyword}] 无结果，标记 degraded")
-                    degraded.append(platform)
+                    # 空结果 ≠ 平台故障（利基关键词本就无命中），不进 degraded，
+                    # 由 service 层回 hint 引导用户换关键词
+                    logger.info(f"{platform} 关键词 [{keyword}] 无结果（非故障）")
             except Exception as e:
                 logger.warning(f"{platform} 真实数据源失败: {type(e).__name__}: {e}")
                 degraded.append(platform)
@@ -128,14 +152,19 @@ class HotTopicAPI:
                 f"本次搜索 degraded={degraded} freshness={freshness}"
             )
 
-        return HotTopicSearchResult(
+        result = HotTopicSearchResult(
             topics=results,
             degraded_platforms=degraded,
             sixty_failed_platforms=[],  # 保留字段，v4 起固定为空
-            used_cache=False,  # 缓存命中在调用方（trending_service）层检测
+            used_cache=False,
             cached_at=None,
             freshness=freshness,
         )
+
+        if settings.TRENDING_CACHE_ENABLED:
+            await trending_cache.set(cache_key, (_time.time(), result))
+
+        return result
 
 
 class PlatformAPIManager:

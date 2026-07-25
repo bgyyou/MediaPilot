@@ -1,9 +1,9 @@
+import { motion } from 'framer-motion'
 /**
  * 标签页导航组件
  *
  * 显示所有功能标签页，支持切换
  */
-import { motion } from 'framer-motion'
 
 export default function Tabs({ tabs, activeTab, onTabChange }) {
   return (

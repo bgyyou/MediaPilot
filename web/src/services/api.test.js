@@ -19,7 +19,7 @@ vi.mock('./auth', () => ({
 import { getToken, refreshToken, logout } from './auth'
 
 // Mock window.location
-const originalLocation = window.location
+const _originalLocation = window.location
 delete window.location
 window.location = { href: '' }
 

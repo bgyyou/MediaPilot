@@ -3,7 +3,7 @@
  */
 import { useState } from 'react'
 
-function ShotList({ shots, onShotClick }) {
+function ShotList({ shots, onShotClick, onRegenerateShot, regeneratingShotNumber }) {
   const [expandedShot, setExpandedShot] = useState(null)
 
   const handleShotClick = (shot) => {
@@ -15,7 +15,7 @@ function ShotList({ shots, onShotClick }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {shots.map((shot, index) => (
+      {shots.map((shot, _index) => (
         <div
           key={shot.shot_number}
           style={{
@@ -64,9 +64,32 @@ function ShotList({ shots, onShotClick }) {
                 {shot.duration}
               </span>
             </div>
-            <span style={{ fontSize: '20px' }}>
-              {expandedShot === shot.shot_number ? '▼' : '▶'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {onRegenerateShot && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRegenerateShot(shot)
+                  }}
+                  disabled={regeneratingShotNumber != null}
+                  style={{
+                    padding: '4px 12px',
+                    fontSize: '12px',
+                    background: 'transparent',
+                    color: 'var(--accent-primary)',
+                    border: '1px solid var(--accent-primary)',
+                    borderRadius: '6px',
+                    cursor: regeneratingShotNumber != null ? 'not-allowed' : 'pointer',
+                    opacity: regeneratingShotNumber != null ? 0.5 : 1
+                  }}
+                >
+                  {regeneratingShotNumber === shot.shot_number ? '重生中…' : '↻ 重生'}
+                </button>
+              )}
+              <span style={{ fontSize: '20px' }}>
+                {expandedShot === shot.shot_number ? '▼' : '▶'}
+              </span>
+            </div>
           </div>
 
           {/* 镜头内容 */}

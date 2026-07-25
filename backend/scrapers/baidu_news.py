@@ -24,6 +24,55 @@ class BaiduNewsScraper(BaseScraper):
     BASE_URL = "https://www.baidu.com/s"
     NEWS_API_URL = "https://news.baidu.com/ns"
 
+    def __init__(self, timeout: int = 30):
+        super().__init__(timeout)
+        # 反爬冷却：触发验证码后 120s 内不再硬闯（快速失败，避免 IP 被加黑）
+        self._captcha_until: float = 0.0
+
+    async def _warmup_cookies(self) -> None:
+        """先访问百度首页拿 BAIDUID 等 cookie（无 cookie 裸搜极易触发 wappass 验证码）"""
+        import time
+        try:
+            if "BAIDUID" not in {c.name for c in self.client.cookies.jar}:
+                await self.client.get("https://www.baidu.com/", headers=self._get_headers())
+        except Exception as e:
+            logger.info(f"百度 cookie 预热失败（不阻塞主流程）: {e}")
+
+    async def _request_with_retry(self, url: str, params: dict) -> "httpx.Response":
+        """带 cookie 预热 + Referer + 验证码重试一次的请求"""
+        import time
+        now = time.time()
+        if now < self._captcha_until:
+            raise RuntimeError("百度反爬冷却中（触发验证码后 120s），请稍后重试")
+
+        await self._warmup_cookies()
+        headers = self._get_headers()
+        headers["Referer"] = "https://www.baidu.com/"
+
+        response = await self.client.get(url, params=params, headers=headers)
+        if self._is_captcha(response):
+            # 换 UA + 重新预热 cookie，重试一次
+            logger.warning("百度触发验证码，换 UA 重试一次")
+            self.client.cookies.clear()
+            await self._warmup_cookies()
+            headers = self._get_headers()
+            headers["Referer"] = "https://www.baidu.com/"
+            response = await self.client.get(url, params=params, headers=headers)
+
+        if self._is_captcha(response):
+            self._captcha_until = time.time() + 120
+            raise RuntimeError("百度新闻触发反爬验证码（wappass），120s 后自动恢复")
+        return response
+
+    @staticmethod
+    def _is_captcha(response) -> bool:
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("location", "")
+            if "wappass" in location or "captcha" in location:
+                return True
+        text = response.text if response.status_code == 200 else ""
+        return "wappass.baidu.com" in text or "百度安全验证" in text
+
     async def search(self, keyword: str, days: int = 7) -> List[Dict[str, Any]]:
         """
         搜索百度新闻
@@ -42,11 +91,7 @@ class BaiduNewsScraper(BaseScraper):
                 "xword": keyword,
             }
 
-            response = await self.client.get(
-                url,
-                params=params,
-                headers=self._get_headers(),
-            )
+            response = await self._request_with_retry(url, params)
             response.raise_for_status()
 
             soup = BeautifulSoup(response.text, "lxml")
@@ -73,6 +118,9 @@ class BaiduNewsScraper(BaseScraper):
                 )
             return filtered
 
+        except RuntimeError:
+            # 反爬等源故障必须上抛，让 platform_api 标记 degraded（不静默当无结果）
+            raise
         except Exception as e:
             logger.error(f"百度新闻搜索失败: {e}")
             return []
@@ -102,11 +150,8 @@ class BaiduNewsScraper(BaseScraper):
         except Exception as e:
             logger.error(f"解析搜索结果失败: {e}")
 
-        if len(topics) < 3:
-            logger.warning(f"搜索结果不足（{len(topics)} 条），尝试获取热搜榜")
-            hot_topics = await self.get_hot_search()
-            topics.extend(hot_topics)
-
+        # 注：旧版"结果不足 → 热搜榜兜底"已移除——热搜与关键词无关，
+        # 混进来只会被关键词过滤误杀还误导用户。热搜请走 /trending/hot-board 独立入口。
         return topics, parsed_count
 
     def _extract_from_sdata(self, item, keyword: str) -> Optional[Dict[str, Any]]:
@@ -153,7 +198,8 @@ class BaiduNewsScraper(BaseScraper):
             "source": source,
             "source_url": url,
             "category": "新闻",
-            "heat_value": 50000.0,
+            # 新闻搜索结果没有真实热度数据，如实为 None（数据真实性原则）
+            "heat_value": None,
             "trend_direction": "same",
             "published_at": published_at,
             "image_url": "",
@@ -225,12 +271,14 @@ class BaiduNewsScraper(BaseScraper):
         """获取百度热搜榜"""
         try:
             url = "https://top.baidu.com/board?tab=realtime"
-            response = await self.client.get(url, headers=self._get_headers())
+            response = await self._request_with_retry(url, {})
             response.raise_for_status()
             soup = BeautifulSoup(response.text, "lxml")
             topics = self._parse_hot_search(soup)
             logger.info(f"百度热搜榜: 找到 {len(topics)} 条结果")
             return topics
+        except RuntimeError:
+            raise
         except Exception as e:
             logger.error(f"获取百度热搜榜失败: {e}")
             return []
@@ -240,18 +288,22 @@ class BaiduNewsScraper(BaseScraper):
         topics = []
         try:
             items = soup.select(".category-wrap_iQLoo.horizontal_1eKyQ")
-            for idx, item in enumerate(items[:10]):
+            for idx, item in enumerate(items[:30]):
                 try:
-                    title_elem = item.select_one("div.content_1YWBm")
+                    # 标题在独立的 c-single-text-ellipsis 里（整个 content div 含摘要全文，不能直接取）
+                    title_elem = item.select_one("div.c-single-text-ellipsis")
                     title = title_elem.get_text(strip=True) if title_elem else ""
+                    # 摘要取 hot-desc（热搜榜单条的真实描述）
+                    desc_elem = item.select_one("div.hot-desc_1m_jR")
+                    desc = desc_elem.get_text(strip=True)[:200] if desc_elem else f"百度热搜第{idx+1}名"
                     hot_elem = item.select_one("div.hot-index_1Bl1a")
                     hot_text = hot_elem.get_text(strip=True) if hot_elem else ""
-                    heat_value = self._extract_heat_value(hot_text) or 100000.0
+                    heat_value = self._extract_heat_value(hot_text)
                     url = f"https://www.baidu.com/s?wd={quote(title)}" if title else ""
                     if title:
                         topic = {
                             "title": title,
-                            "summary": f"百度热搜第{idx+1}名",
+                            "summary": desc,
                             "source": "百度热搜",
                             "source_url": url,
                             "category": "热搜",

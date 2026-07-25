@@ -11,6 +11,8 @@ export const ROUTE_PATHS = {
   TRANSCRIPTION: 'transcription',
   VIDEO_ANALYSIS: 'video-analysis',
   VIDEO_EDIT: 'video-edit',
+  ANALYTICS: 'analytics',
+  SETTINGS: 'settings',
 }
 
 export default ROUTE_PATHS

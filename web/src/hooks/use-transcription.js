@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { toast } from '../utils/toast'
 import { uploadMedia, pollMediaTask } from '../services/media'
 
 const ERROR_MESSAGES = {
@@ -74,7 +75,8 @@ export function useTranscription() {
       setIsRecording(false)
       // 只有用户仍希望录音时才自动续接
       if (wantRecordingRef.current) {
-        try { recognition.start() } catch (e) {}
+        try { recognition.start() } catch {
+    }
       }
     }
 
@@ -82,7 +84,8 @@ export function useTranscription() {
 
     return () => {
       wantRecordingRef.current = false
-      try { recognition.stop() } catch (e) {}
+      try { recognition.stop() } catch {
+    }
     }
   }, [])
 
@@ -165,7 +168,7 @@ export function useTranscription() {
       wantRecordingRef.current = true
       setIsTranscribing(true)
       recognitionRef.current.start()
-    } catch (e) {
+    } catch {
       wantRecordingRef.current = false
       setIsTranscribing(false)
       setRecognitionError('启动语音识别失败，请刷新页面重试')
@@ -177,8 +180,10 @@ export function useTranscription() {
     wantRecordingRef.current = false
     setIsTranscribing(false)
     setIsRecording(false)
-    try { recognitionRef.current?.stop() } catch (e) {}
-    try { recognitionRef.current?.abort() } catch (e) {}
+    try { recognitionRef.current?.stop() } catch {
+    }
+    try { recognitionRef.current?.abort() } catch {
+    }
   }, [])
 
   const clearAll = useCallback(() => {
@@ -204,7 +209,7 @@ export function useTranscription() {
     }
     if (text) {
       navigator.clipboard.writeText(text)
-      alert('已复制到剪贴板')
+      toast.success('已复制到剪贴板')
     }
   }, [transcription, timestamps])
 

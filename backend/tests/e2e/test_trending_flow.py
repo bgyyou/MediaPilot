@@ -66,12 +66,12 @@ class TestTrendingSearchE2E:
                 content_resp = client.post("/api/v1/trending/article/content", json={
                     "url": topic.get("url") or "https://example.com/x",
                     "source": source,
-                })
+                }, headers=H)
                 assert content_resp.status_code == 200, f"source={source} 失败"
                 assert content_resp.json()["success"] is True
 
         # 6. 导出 CSV
-        export_csv = client.get("/api/v1/trending/export", params={"keyword": "AI", "format": "csv"})
+        export_csv = client.get("/api/v1/trending/export", params={"keyword": "AI", "format": "csv"}, headers=H)
         assert export_csv.status_code in [200, 400, 500]
         if export_csv.status_code == 200:
             assert "text/csv" in export_csv.headers.get("content-type", "")

@@ -1,0 +1,28 @@
+# MediaPilot 服务端依赖（Docker 镜像 / CI 用）
+# 与 requirements.txt 的区别：去掉桌面端 PyQt5、本地 Whisper(torch/openai-whisper)、playwright
+# —— 容器内转写请用 TRANSCRIBE_ENGINE=volcengine/aliyun，whisper_local 在镜像中如实降级不可用
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic[email]>=2.0.0
+pydantic-settings>=2.0.0
+python-multipart>=0.0.6
+requests>=2.31.0
+httpx>=0.25.0
+sqlalchemy>=2.0.0
+alembic>=1.12.0
+psycopg2-binary>=2.9.9
+openpyxl>=3.0.0
+pandas>=1.3.0
+anthropic>=0.20.0
+openai>=1.0.0
+bcrypt>=4.0.0
+PyJWT>=2.8.0
+APScheduler>=3.10.0
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+aiohttp>=3.9.0
+fake-useragent>=1.4.0
+jieba>=0.42.0
+arq>=0.23.0
+redis>=4.5.0
+sentry-sdk[fastapi]>=1.40.0

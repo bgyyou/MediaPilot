@@ -7,10 +7,12 @@ import os
 from typing import Optional, List
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from backend.core.ai_service import ai_manager
 from backend.services.product_tutor_service import product_tutor_service
+from backend.api.dependencies import get_current_user
+from backend.models.database.tables import UserTable
 
 router = APIRouter(prefix="/ai", tags=["AI Chat"])
 
@@ -26,7 +28,7 @@ try:
             timeout=settings.AI_TIMEOUT,
             max_retries=settings.AI_MAX_RETRIES
         )
-except:
+except Exception:
     pass
 
 
@@ -42,7 +44,10 @@ class ChatRequest(BaseModel):
 
 
 @router.post("/chat")
-async def chat_endpoint(request: ChatRequest):
+async def chat_endpoint(
+    request: ChatRequest,
+    current_user: UserTable = Depends(get_current_user),
+):
     """AI 聊天接口（非流式）"""
     if not ai_manager.is_available():
         raise HTTPException(status_code=503, detail="AI服务未配置或不可用")
@@ -59,7 +64,10 @@ async def chat_endpoint(request: ChatRequest):
 
 
 @router.post("/stream")
-async def chat_stream_endpoint(request: ChatRequest):
+async def chat_stream_endpoint(
+    request: ChatRequest,
+    current_user: UserTable = Depends(get_current_user),
+):
     """AI 聊天接口（流式输出）"""
     if not ai_manager.is_available():
         async def error_stream():
@@ -118,7 +126,10 @@ class TutorRequest(BaseModel):
 
 
 @router.post("/tutor")
-async def tutor_endpoint(request: TutorRequest):
+async def tutor_endpoint(
+    request: TutorRequest,
+    current_user: UserTable = Depends(get_current_user),
+):
     """
     产品教程接口
     - 关键词命中产品知识库 → 直接返回 FAQ + 跳转动作
@@ -137,7 +148,7 @@ async def tutor_endpoint(request: TutorRequest):
 
 
 @router.get("/tutor/faqs")
-async def list_faqs():
+async def list_faqs(current_user: UserTable = Depends(get_current_user)):
     """列出产品教程支持的所有 FAQ（前端可作为快速提问按钮）"""
     return {
         "total": len(product_tutor_service.faqs),

@@ -5,6 +5,7 @@
  * hook 层依赖 data.success 判断，所以这里直接透传整包，不在 service 里解包。
  */
 import { request, API_BASE_URL } from './api'
+import { getToken } from './auth'
 
 export const copywritingService = {
   /**
@@ -77,9 +78,14 @@ export const copywritingService = {
    * @param {object} options - { enableReasoning }
    */
   async *generateStream(mode, persona, params = {}, options = {}) {
+    const token = getToken()
     const response = await fetch(`${API_BASE_URL}/api/v1/copywriting/generate/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       credentials: 'include',
       body: JSON.stringify({
         mode,
@@ -89,6 +95,9 @@ export const copywritingService = {
       }),
     })
 
+    if (response.status === 401) {
+      throw new Error('登录已过期，请重新登录')
+    }
     if (!response.ok) {
       throw new Error(`API请求失败: ${response.status}`)
     }
@@ -125,7 +134,7 @@ export const copywritingService = {
             if (parsed.meta) {
               yield { type: 'meta', meta: parsed.meta }
             }
-          } catch (e) {
+          } catch {
             // 忽略 JSON 解析错误（SSE 行可能不完整）
           }
         }
@@ -137,14 +146,45 @@ export const copywritingService = {
    * 改写文案（再改改）
    *
    * @param {number|string} copywritingId
-   * @param {'more_colloquial'|'add_emotion'|'add_opinion'} direction
+   * @param {'more_colloquial'|'add_emotion'|'add_opinion'|'custom'} direction
+   * @param {string} [customInstruction] - direction 为 custom 时必填
    */
-  async rewrite(copywritingId, direction) {
+  async rewrite(copywritingId, direction, customInstruction) {
+    const body = {
+      copywriting_id: copywritingId,
+      direction,
+    }
+    if (direction === 'custom' && customInstruction) {
+      body.custom_instruction = customInstruction
+    }
     return request('/api/v1/copywriting/rewrite', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  /**
+   * 获取单条口播文案全文（内容库「在编辑器中打开」/ 版本链查看历史版本）
+   */
+  async get(copywritingId) {
+    return request(`/api/v1/copywriting/${copywritingId}`)
+  },
+
+  /**
+   * 获取文案的完整版本链（改写链，按时间序）
+   */
+  async getVersions(copywritingId) {
+    return request(`/api/v1/copywriting/${copywritingId}/versions`)
+  },
+
+  /**
+   * 局部重生钩子（只更新 hooks，不动正文）
+   */
+  async regenerateHooks(copywritingId) {
+    return request('/api/v1/copywriting/regenerate-hooks', {
       method: 'POST',
       body: JSON.stringify({
         copywriting_id: copywritingId,
-        direction,
       }),
     })
   },

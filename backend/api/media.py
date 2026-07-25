@@ -15,7 +15,7 @@ from backend.repository.video_edit_repo import VideoEditRepository
 from backend.models.schemas.response import VideoEditTaskSummary, VideoEditReapplyRequest
 from backend.config.settings import get_upload_dir, settings
 from backend.config.database import get_db
-from backend.api.dependencies import get_current_user
+from backend.api.dependencies import get_current_user, get_current_user_flexible
 from backend.models.database.tables import UserTable
 from backend.services.auth_service_typed import auth_service
 from backend.utils.api_response import (
@@ -56,6 +56,42 @@ def get_video_edit_service(db: Session = Depends(get_db)) -> VideoEditService:
     )
 
 
+def _validate_extension(filename: Optional[str], allowed: list[str]) -> Optional[str]:
+    """校验上传文件扩展名是否在白名单内，通过则返回小写文件名，否则返回 None"""
+    if not filename:
+        return None
+    filename_lower = filename.lower()
+    if not any(filename_lower.endswith(ext) for ext in allowed):
+        return None
+    return filename_lower
+
+
+async def _read_upload_capped(file: UploadFile) -> bytes:
+    """分块读取上传内容并强制执行 MAX_UPLOAD_SIZE 上限（超限抛 413）。
+
+    避免此前 `await file.read()` 把整个文件无上限读进内存的问题。
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)  # 1MB / 块
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > settings.MAX_UPLOAD_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"文件超过大小上限 {settings.MAX_UPLOAD_SIZE // (1024 * 1024)}MB",
+            )
+        chunks.append(chunk)
+    if total == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="文件内容为空",
+        )
+    return b"".join(chunks)
+
+
 @router.post("/upload")
 async def upload_media(
     file: UploadFile = File(...),
@@ -64,8 +100,15 @@ async def upload_media(
     db: Session = Depends(get_db)
 ):
     """上传音视频文件"""
-    filename_lower = file.filename.lower() if file.filename else ""
-    if filename_lower.endswith(('.mp3', '.wav', '.m4a', '.aac')):
+    allowed = settings.allowed_audio_extensions() + settings.allowed_video_extensions()
+    filename_lower = _validate_extension(file.filename, allowed)
+    if filename_lower is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的文件类型，仅支持: {', '.join(allowed)}",
+        )
+
+    if filename_lower.endswith(tuple(settings.allowed_audio_extensions())):
         feature = "transcribe_audio"
     else:
         feature = "transcribe_video"
@@ -78,7 +121,7 @@ async def upload_media(
             status_code=status.HTTP_403_FORBIDDEN
         )
 
-    content = await file.read()
+    content = await _read_upload_capped(file)
     result = await media_service.upload_and_process(content, file.filename, user_id=current_user.id)
 
     auth_service.deduct_quota(db, current_user.id, feature)
@@ -89,13 +132,15 @@ async def upload_media(
 @router.get("/task/{task_id}")
 async def get_media_task(
     task_id: str,
-    media_service: MediaService = Depends(get_media_service)
+    media_service: MediaService = Depends(get_media_service),
+    current_user: UserTable = Depends(get_current_user),
 ):
-    """获取媒体处理任务状态和结果"""
-    if not media_service.task_exists(task_id):
+    """获取媒体处理任务状态和结果（仅任务归属用户可见）"""
+    owner_id = media_service.get_task_owner(task_id)
+    if owner_id is None or owner_id != current_user.id:
         return error_response(
-            code=ErrorCode.VALIDATION_ERROR,
-            message="任务不存在",
+            code=ErrorCode.NOT_FOUND,
+            message="任务不存在或无权访问",
             status_code=status.HTTP_404_NOT_FOUND
         )
     result = await media_service.get_result(task_id)
@@ -152,6 +197,12 @@ async def upload_video_for_edit(
     db: Session = Depends(get_db)
 ):
     """上传视频进行 AI 剪辑（自动识别并删除无效片段）"""
+    if _validate_extension(file.filename, settings.allowed_video_extensions()) is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的视频类型，仅支持: {', '.join(settings.allowed_video_extensions())}",
+        )
+
     has_quota, balance = auth_service.check_quota(db, current_user.id, "video_edit")
     if not has_quota:
         return error_response(
@@ -173,7 +224,7 @@ async def upload_video_for_edit(
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
-    content = await file.read()
+    content = await _read_upload_capped(file)
     result = await video_edit_service.upload_and_process(
         content, file.filename, user_id=current_user.id, edit_config=edit_config
     )
@@ -230,7 +281,7 @@ async def download_video_edit_file(
     task_id: str,
     file_type: str,  # "video" or "subtitle"
     video_edit_service: VideoEditService = Depends(get_video_edit_service),
-    current_user: UserTable = Depends(get_current_user),
+    current_user: UserTable = Depends(get_current_user_flexible),
 ):
     """下载剪辑后的视频或字幕文件"""
     if file_type not in ("video", "subtitle"):
@@ -329,11 +380,47 @@ async def reapply_video_edit_segments(
     return success_response(data=result, message="已应用微调并重新生成视频")
 
 
+@router.get("/video-edit/{task_id}/segment-audio")
+async def get_segment_audio(
+    task_id: str,
+    start: float = Query(..., ge=0, description="片段开始（秒）"),
+    end: float = Query(..., gt=0, description="片段结束（秒）"),
+    video_edit_service: VideoEditService = Depends(get_video_edit_service),
+    current_user: UserTable = Depends(get_current_user_flexible),
+):
+    """逐段试听：按需切出源视频某段的音频（m4a，带磁盘缓存）"""
+    task = video_edit_service.get_task_owned_by(task_id, current_user.id)
+    if not task:
+        return error_response(
+            code=ErrorCode.NOT_FOUND,
+            message="任务不存在或无权访问",
+            status_code=status.HTTP_404_NOT_FOUND
+        )
+    try:
+        audio_path = await video_edit_service.extract_segment_audio(task, start, end)
+    except ValueError as e:
+        return error_response(
+            code=ErrorCode.INVALID_INPUT, message=str(e),
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+    if not audio_path:
+        return error_response(
+            code=ErrorCode.NOT_FOUND,
+            message="源视频已清理或片段切取失败",
+            status_code=status.HTTP_404_NOT_FOUND
+        )
+    return FileResponse(
+        path=audio_path,
+        media_type="audio/mp4",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
 @router.get("/video-edit/{task_id}/preview")
 async def get_video_edit_preview(
     task_id: str,
     video_edit_service: VideoEditService = Depends(get_video_edit_service),
-    current_user: UserTable = Depends(get_current_user),
+    current_user: UserTable = Depends(get_current_user_flexible),
 ):
     """360p 预览视频端点（v3 改造）
 

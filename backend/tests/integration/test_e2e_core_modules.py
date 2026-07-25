@@ -3,7 +3,7 @@ E2E 测试 — 四大核心模块
 热点搜索、脚本生成、对标账号、数据分析
 验证接口可用性和响应格式
 """
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 class TestTrendingModule:
@@ -45,9 +45,9 @@ class TestTrendingModule:
 
 
 class TestContentModule:
-    """脚本生成模块"""
+    """脚本生成模块（Phase B 起：需认证，AI 不可用如实 503）"""
 
-    def test_generate_with_ai_mock(self, client):
+    def test_generate_with_ai_mock(self, client, auth_headers):
         """使用 mock AI 生成脚本"""
         mock_script = {
             "script": [
@@ -62,14 +62,14 @@ class TestContentModule:
         }
         with patch("backend.api.content.ai_manager") as mock_ai:
             mock_ai.is_available.return_value = True
-            mock_ai.generate_content_script.return_value = mock_script
+            mock_ai.generate_content_script = AsyncMock(return_value=mock_script)
 
             resp = client.post("/api/v1/content/generate", json={
                 "topic": "Python入门",
                 "platform": "douyin",
                 "duration": 60,
                 "style": "professional"
-            })
+            }, headers=auth_headers)
             assert resp.status_code == 200
             body = resp.json()
             assert body["success"] is True
@@ -77,43 +77,43 @@ class TestContentModule:
             assert "script" in data
             assert "copywriting" in data
 
-    def test_generate_fallback_to_mock(self, client):
-        """AI 不可用时使用内置 mock 数据"""
+    def test_generate_ai_unavailable_returns_503(self, client, auth_headers):
+        """AI 不可用时如实 503（数据真实性原则：不再回退模板假数据）"""
         with patch("backend.api.content.ai_manager") as mock_ai:
             mock_ai.is_available.return_value = False
 
             resp = client.post("/api/v1/content/generate", json={
                 "topic": "测试主题"
-            })
+            }, headers=auth_headers)
+            assert resp.status_code == 503
+
+    def test_rewrite(self, client, auth_headers):
+        with patch("backend.api.content.ai_manager") as mock_ai:
+            mock_ai.is_available.return_value = True
+            mock_ai.rewrite_transcript = AsyncMock(return_value="改写后的文案")
+
+            resp = client.post("/api/v1/content/rewrite", json={
+                "transcript": "这是一段测试文案用于改写验证",
+                "style": "简洁"
+            }, headers=auth_headers)
             assert resp.status_code == 200
             body = resp.json()
             assert body["success"] is True
-            assert "script" in body["data"]
-            assert "copywriting" in body["data"]
-
-    def test_rewrite(self, client):
-        resp = client.post("/api/v1/content/rewrite", json={
-            "transcript": "这是一段测试文案用于改写验证",
-            "style": "简洁"
-        })
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["success"] is True
 
 
 class TestVideoModule:
-    """视频分析模块"""
+    """视频分析模块（Phase B 起：需认证）"""
 
-    def test_fetch_video(self, client):
+    def test_fetch_video(self, client, auth_headers):
         resp = client.post("/api/v1/video/fetch", json={
             "url": "https://www.douyin.com/video/test"
-        })
+        }, headers=auth_headers)
         assert resp.status_code in [200, 400, 422]
 
-    def test_transcript(self, client):
+    def test_transcript(self, client, auth_headers):
         resp = client.post("/api/v1/video/transcript", json={
             "url": "https://www.douyin.com/video/test"
-        })
+        }, headers=auth_headers)
         assert resp.status_code in [200, 400, 422]
 
 

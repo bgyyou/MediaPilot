@@ -38,7 +38,7 @@ cd backend
 alembic upgrade head
 ```
 
-会从最早的 `95e4b7d794d8_initial_migration` 一路 upgrade 到当前 `12cf096c1734_sync_models_v1`。
+会从最早的 `95e4b7d794d8_initial_migration` 一路 upgrade 到当前 head `ce61b4138c40_v3_full_schema_sync`。
 
 ## 2. 从 SQLite 迁数据
 
@@ -87,7 +87,12 @@ alembic downgrade 3a016db24d47
 |----------|-------------|------|
 | 95e4b7d794d8 | initial_migration | baseline (users, hot_topics) |
 | 3a016db24d47 | add_copywriting_table | copywritings + persona |
-| 12cf096c1734 | sync_models_v1 | subscriptions / push_records / tasks / token_blacklist / content_library / shoot_scripts / hot_topic_trends 等所有当前表 |
+| d790408afca8 | add_user_preferences_column | users.preferences |
+| fcf774614a16 | add_calendar_events_table | calendar_events |
+| ce61b4138c40 | v3_full_schema_sync | video_edit_tasks + 索引同步（当前 head） |
+
+> 注：生产部署后可用 `alembic check` 校验 DB 与模型零漂移（v3 起 Dockerfile
+> 启动命令已内置 `alembic upgrade head`）。
 
 ## 6. 故障排查
 

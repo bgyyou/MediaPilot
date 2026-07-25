@@ -68,11 +68,13 @@ function AIChat() {
   }
 
   const toggleChat = () => {
-    if (!aiEnabled) {
-      alert('🔧 AI 功能暂未开放\n\n该功能为演示版本，请联系开发者体验')
-      return
-    }
     setIsOpen(!isOpen)
+  }
+
+  // AI 未启用（非 dev 且未配置 VITE_AI_ENABLED）时如实不渲染入口，
+  // 不留"点了才告诉你不可用"的假按钮
+  if (!aiEnabled) {
+    return null
   }
 
   return (

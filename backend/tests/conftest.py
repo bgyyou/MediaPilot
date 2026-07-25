@@ -16,6 +16,9 @@ from sqlalchemy.pool import StaticPool
 
 from backend.config.settings import settings
 settings.DEV_MODE = True  # 兜底：若 settings 已先加载，强制覆盖
+# 本地 .env 可能把 MAX_UPLOAD_SIZE 配成极小值（如 100，单位是字节），
+# 测试上传的小文件必须始终能过大小校验
+settings.MAX_UPLOAD_SIZE = 100 * 1024 * 1024
 
 from backend.main import app
 from backend.config.database import get_db
@@ -54,9 +57,15 @@ def db_setup():
     _orig_media_session = _media_mod.SessionLocal
     _media_mod.SessionLocal = TestSessionLocal
 
+    # 热点搜索 TTL 缓存是进程级单例，逐测试清空避免跨用例污染
+    import asyncio as _asyncio
+    from backend.scrapers.cache import trending_cache as _trending_cache
+    _asyncio.run(_trending_cache.invalidate())
+
     yield
 
     _media_mod.SessionLocal = _orig_media_session
+    _asyncio.run(_trending_cache.invalidate())
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=test_engine)
 
@@ -203,8 +212,8 @@ def mock_ai_shoot_script(monkeypatch):
         ShootScriptResponse, PlatformType, ScriptStyle, Shot,
     )
 
-    async def fake_shoot_generate(request):
-        return ShootScriptResponse(
+    async def fake_shoot_generate(request, db=None, user_id=None):
+        result = ShootScriptResponse(
             id="shoot_test_001",
             title="测试脚本标题",
             topic=request.topic,
@@ -227,6 +236,16 @@ def mock_ai_shoot_script(monkeypatch):
             tags=["#测试"],
             created_at="2026-07-09T00:00:00",
         )
+        # 脚本已改为 DB 存储（内存 dict 已下线），mock 也要落库，
+        # 否则 GET /{id} 和 /export 读库 404
+        if db is not None and user_id is not None:
+            from backend.services.shoot_script_service import ShootScriptService
+            ShootScriptService()._persist(result, db, user_id, hot_topic={
+                "hot_topic_id": getattr(request, "hot_topic_id", None),
+                "hot_topic_title": getattr(request, "hot_topic_title", None),
+                "hot_topic_source": getattr(request, "hot_topic_source", None),
+            })
+        return result
 
     monkeypatch.setattr(_shoot_api.shoot_script_service, "generate", fake_shoot_generate)
     return None

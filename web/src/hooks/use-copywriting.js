@@ -2,6 +2,7 @@
  * 口播文案 Hook
  */
 import { useState, useCallback, useEffect } from 'react'
+import { toast } from '../utils/toast'
 import { copywritingService } from '../services/copywriting'
 import { useReasoningStreamRequest } from './use-reasoning-stream-request'
 
@@ -18,6 +19,13 @@ const REWRITE_DIRECTIONS = [
 ]
 
 const REASONING_STORAGE_KEY = 'copywriting:enable_reasoning'
+
+// 口播时长（秒）→ 字数目标（与后端 CopywritingGenerateRequest.duration 对齐）
+const DURATIONS = [
+  { id: 30, name: '30 秒', words: 130 },
+  { id: 60, name: '60 秒', words: 260 },
+  { id: 90, name: '90 秒', words: 400 }
+]
 
 function readEnableReasoning() {
   try {
@@ -40,6 +48,12 @@ export function useCopywriting() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [duration, setDuration] = useState(60)
+  // 版本链：versions 为版本列表；historyVersion 非空时表示正在只读查看历史版本
+  const [versions, setVersions] = useState([])
+  const [historyVersion, setHistoryVersion] = useState(null)
+  const [versionLoading, setVersionLoading] = useState(false)
+  const [hooksLoading, setHooksLoading] = useState(false)
 
   // 深度思考开关（持久化到 localStorage）
   const [enableReasoning, setEnableReasoningState] = useState(readEnableReasoning)
@@ -116,6 +130,9 @@ export function useCopywriting() {
       params.hot_topic_source = hotTopic.source
     }
 
+    // 口播时长（30/60/90 秒 → 字数目标）
+    params.duration = duration
+
     setLoading(true)
     setError(null)
     setResult(null)
@@ -131,7 +148,7 @@ export function useCopywriting() {
     } finally {
       setLoading(false)
     }
-  }, [mode, persona, topic, hotspotContent, originalText, hotTopic, runStream, enableReasoning, resetStream])
+  }, [mode, persona, topic, hotspotContent, originalText, hotTopic, duration, runStream, enableReasoning, resetStream])
 
   // 流式完成（meta.final=true）后从 meta.parsed 写入 result state
   // 用 useEffect 监听 meta 变化
@@ -141,8 +158,90 @@ export function useCopywriting() {
     }
   }, [meta])
 
+  // result.id 变化（生成/改写/加载历史文案）后刷新版本链，并退出历史版本查看态
+  useEffect(() => {
+    setHistoryVersion(null)
+    if (!result?.id) {
+      setVersions([])
+      return
+    }
+    let cancelled = false
+    copywritingService.getVersions(result.id)
+      .then((data) => {
+        if (!cancelled && data.success) {
+          setVersions(data.data.versions || [])
+        }
+      })
+      .catch((err) => {
+        console.error('获取版本链失败:', err)
+      })
+    return () => { cancelled = true }
+  }, [result?.id])
+
+  // 选中版本：最新版本直接恢复可编辑态；历史版本拉全文只读展示
+  const selectVersion = useCallback(async (versionId) => {
+    if (!result?.id) return
+    if (versionId === result.id) {
+      setHistoryVersion(null)
+      return
+    }
+    setVersionLoading(true)
+    try {
+      const data = await copywritingService.get(versionId)
+      if (data.success) {
+        setHistoryVersion(data.data)
+      } else {
+        toast.error(data.message || '加载历史版本失败')
+      }
+    } catch (err) {
+      toast.error('加载历史版本失败，请稍后重试')
+      console.error('加载历史版本失败:', err)
+    } finally {
+      setVersionLoading(false)
+    }
+  }, [result?.id])
+
+  // 局部重生钩子（只更新 hooks，不动正文）
+  const regenerateHooks = useCallback(async () => {
+    if (!result?.id || hooksLoading) return
+    setHooksLoading(true)
+    try {
+      const data = await copywritingService.regenerateHooks(result.id)
+      if (data.success) {
+        setResult((prev) => (prev ? { ...prev, hooks: data.data.hooks } : prev))
+        toast.success('钩子已更新')
+      } else {
+        toast.error(data.message || '钩子重生失败')
+      }
+    } catch (err) {
+      toast.error('钩子重生失败，请稍后重试')
+      console.error('钩子重生失败:', err)
+    } finally {
+      setHooksLoading(false)
+    }
+  }, [result?.id, hooksLoading])
+
+  // 从内容库「在编辑器中打开」：按 ID 加载文案全文到结果区
+  const loadCopywriting = useCallback(async (copywritingId) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await copywritingService.get(copywritingId)
+      if (data.success) {
+        setResult(data.data)
+      } else {
+        setError(data.message || '加载文案失败')
+      }
+    } catch (err) {
+      setError('加载文案失败，请稍后重试')
+      console.error('加载文案失败:', err)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   // 改写文案（保留原阻塞逻辑，避免流式改造范围爆炸）
-  const rewrite = useCallback(async (direction) => {
+  const rewrite = useCallback(async (direction, customInstruction) => {
     if (!result?.id) {
       return
     }
@@ -151,7 +250,7 @@ export function useCopywriting() {
     setError(null)
 
     try {
-      const data = await copywritingService.rewrite(result.id, direction)
+      const data = await copywritingService.rewrite(result.id, direction, customInstruction)
       if (data.success) {
         setResult(data.data)
       } else {
@@ -198,22 +297,23 @@ export function useCopywriting() {
     setPersona(personaDescription)
   }, [])
 
-  // 复制结果
-  const copyResult = useCallback(() => {
-    if (!result) return
+  // 复制结果（target 可指定展示的版本；editedContent 为结果区编辑后的正文）
+  const copyResult = useCallback((target, editedContent) => {
+    const r = target || result
+    if (!r) return
 
-    const text = `标题：${result.title}
+    const text = `标题：${r.title}
 
 钩子：
-${result.hooks.map((h, i) => `${i + 1}. ${h}`).join('\n')}
+${r.hooks.map((h, i) => `${i + 1}. ${h}`).join('\n')}
 
 文案：
-${result.content}`
+${editedContent ?? r.content}`
 
     navigator.clipboard.writeText(text).then(() => {
-      alert('已复制到剪贴板')
+      toast.success('已复制到剪贴板')
     }).catch(() => {
-      alert('复制失败，请手动复制')
+      toast.error('复制失败，请手动复制')
     })
   }, [result])
 
@@ -227,6 +327,11 @@ ${result.content}`
     hotTopic, setHotTopic,  // C1
     result, setResult,
     loading, error, setError,
+    duration, setDuration,
+    // 版本链 / 局部重生
+    versions, historyVersion, versionLoading, selectVersion,
+    hooksLoading, regenerateHooks,
+    loadCopywriting,
     // 流式相关
     enableReasoning, setEnableReasoning,
     reasoning, content, reasoningSupported,
@@ -239,6 +344,7 @@ ${result.content}`
     selectPersona,
     copyResult,
     modes: MODES,
-    rewriteDirections: REWRITE_DIRECTIONS
+    rewriteDirections: REWRITE_DIRECTIONS,
+    durations: DURATIONS
   }
 }

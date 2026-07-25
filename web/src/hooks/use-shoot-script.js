@@ -2,6 +2,7 @@
  * 拍摄脚本 Hook
  */
 import { useState, useCallback, useEffect } from 'react'
+import { toast } from '../utils/toast'
 import { shootScriptService } from '../services/shoot-script'
 import { useReasoningStreamRequest } from './use-reasoning-stream-request'
 
@@ -125,6 +126,48 @@ export function useShootScript() {
     generate()
   }, [generate])
 
+  // 局部重生单个镜头（确认后调用，返回完整脚本替换 result）
+  const [regeneratingShot, setRegeneratingShot] = useState(null)
+  const regenerateShot = useCallback(async (shotNumber) => {
+    if (!result?.id || regeneratingShot !== null) return
+    if (!window.confirm(`确定要重生镜头 ${shotNumber} 吗？`)) return
+
+    setRegeneratingShot(shotNumber)
+    try {
+      const data = await shootScriptService.regenerateShot(result.id, shotNumber)
+      if (data.success) {
+        setResult(data.data)
+        toast.success(`镜头 ${shotNumber} 已重生`)
+      } else {
+        toast.error(data.message || '镜头重生失败')
+      }
+    } catch (err) {
+      toast.error('镜头重生失败，请稍后重试')
+      console.error('镜头重生失败:', err)
+    } finally {
+      setRegeneratingShot(null)
+    }
+  }, [result?.id, regeneratingShot])
+
+  // 从内容库「在编辑器中打开」：按 ID 加载脚本全文到结果区
+  const loadScript = useCallback(async (scriptId) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await shootScriptService.get(scriptId)
+      if (data.success) {
+        setResult(data.data)
+      } else {
+        setError(data.message || '加载脚本失败')
+      }
+    } catch (err) {
+      setError('加载脚本失败，请稍后重试')
+      console.error('加载脚本失败:', err)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   // 复制脚本
   const copyScript = useCallback(() => {
     if (!result) return
@@ -147,9 +190,9 @@ export function useShootScript() {
       ).join('\n')
 
     navigator.clipboard.writeText(text).then(() => {
-      alert('脚本已复制到剪贴板')
+      toast.success('脚本已复制到剪贴板')
     }).catch(() => {
-      alert('复制失败，请手动复制')
+      toast.error('复制失败，请手动复制')
     })
   }, [result])
 
@@ -170,6 +213,9 @@ export function useShootScript() {
     generate,
     exportScript,
     regenerate,
+    regenerateShot,
+    regeneratingShot,
+    loadScript,
     copyScript,
     platforms: PLATFORMS,
     durations: DURATIONS,

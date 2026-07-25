@@ -1,19 +1,27 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { API_BASE_URL } from '../../services/api'
+import { getToken } from '../../services/auth'
 
 /**
  * 视频预览播放器（v3 改造）
  *
  * 用户先 preview 满意，再点下载原画质视频。
  * 后端 GET /api/v1/media/video-edit/{task_id}/preview 返回 inline + Range。
+ * <video> 标签无法携带 Bearer，凭证以 ?token= 传递（后端 flexible 认证）。
+ * onReady(videoEl | null)：把内部 video 元素暴露给父级（用于时间轴点击 seek 联动）
  */
-export function VideoPreviewPlayer({ taskId, sourceVideoName }) {
+export function VideoPreviewPlayer({ taskId, onReady }) {
   const videoRef = useRef(null)
   const [error, setError] = useState(null)
 
+  useEffect(() => {
+    onReady?.(videoRef.current)
+    return () => onReady?.(null)
+  }, [onReady, taskId])
+
   if (!taskId) return null
 
-  const src = `${API_BASE_URL}/api/v1/media/video-edit/${taskId}/preview`
+  const src = `${API_BASE_URL}/api/v1/media/video-edit/${taskId}/preview?token=${encodeURIComponent(getToken() || '')}`
 
   return (
     <div

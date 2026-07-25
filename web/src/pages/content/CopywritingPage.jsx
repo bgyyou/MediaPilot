@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
+import { toast } from '../../utils/toast'
 import { useCopywriting } from '../../hooks/use-copywriting'
+import { useHotTopic } from '../../contexts/HotTopicContext.jsx'
 import { copywritingService } from '../../services/copywriting'
 import PageContainer from '../../components/common/PageContainer'
 import { ReasoningToggle } from '../../components/common/ReasoningToggle'
@@ -256,6 +258,14 @@ function ContentInput({ mode, topic, setTopic, hotspotContent, setHotspotContent
 }
 
 function RewriteOptions({ onRewrite, rewriteDirections, loading }) {
+  const [customInstruction, setCustomInstruction] = useState('')
+
+  const handleCustomRewrite = () => {
+    if (!customInstruction.trim()) return
+    onRewrite('custom', customInstruction.trim())
+    setCustomInstruction('')
+  }
+
   return (
     <div style={{ marginTop: '24px', padding: '16px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
       <div style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '12px' }}>
@@ -285,6 +295,39 @@ function RewriteOptions({ onRewrite, rewriteDirections, loading }) {
             {dir.name}
           </button>
         ))}
+      </div>
+      <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+        <input
+          type="text"
+          value={customInstruction}
+          onChange={(e) => setCustomInstruction(e.target.value)}
+          placeholder="输入改写指令，如：把结尾改得更尖锐"
+          style={{
+            flex: 1,
+            padding: '10px 14px',
+            fontSize: '13px',
+            border: '1px solid var(--border-color)',
+            borderRadius: '8px',
+            background: 'var(--bg-primary)',
+            color: 'var(--text-primary)'
+          }}
+        />
+        <button
+          onClick={handleCustomRewrite}
+          disabled={loading || !customInstruction.trim()}
+          style={{
+            padding: '10px 20px',
+            fontSize: '13px',
+            background: loading || !customInstruction.trim() ? 'var(--bg-tertiary)' : 'var(--accent-primary)',
+            color: loading || !customInstruction.trim() ? 'var(--text-tertiary)' : 'white',
+            border: 'none',
+            borderRadius: '8px',
+            cursor: loading || !customInstruction.trim() ? 'not-allowed' : 'pointer',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          按指令改写
+        </button>
       </div>
     </div>
   )
@@ -352,11 +395,10 @@ function StreamingCopywritingView({ content, reasoning, reasoningSupported }) {
       inContent = true
       inHooks = false
     } else if (inHooks) {
-      let hook = trimmed
-      if (hook.startsWith(('1.', '2.', '3.'))) {
-        hook = hook.split('.', 1)[1].trim()
-      }
-      hooks.push(hook)
+      // 剥离 "1. / 2. / 3." 序号（正则一次到位；旧写法 startsWith(('1.','2.','3.'))
+      // 实际是逗号表达式只匹配 '3.'，且 split('.', 1)[1] 必为 undefined 直接渲染崩溃）
+      const m = trimmed.match(/^[123][.、)]\s*(.+)$/)
+      hooks.push(m ? m[1].trim() : trimmed)
     } else if (inContent) {
       contentBody += line + '\n'
     }
@@ -434,7 +476,26 @@ function StreamingCopywritingView({ content, reasoning, reasoningSupported }) {
   )
 }
 
-function CopywritingResult({ result, onCopy, onRewrite, rewriteDirections, loading }) {
+function CopywritingResult({
+  result,
+  onCopy,
+  onRewrite,
+  rewriteDirections,
+  loading,
+  versions,
+  onSelectVersion,
+  versionLoading,
+  isHistory,
+  onRegenerateHooks,
+  hooksLoading,
+  targetWords
+}) {
+  // 正文可编辑（不自动保存，仅供复制前调整）；切换版本/结果时重置
+  const [editedContent, setEditedContent] = useState(result?.content || '')
+  useEffect(() => {
+    setEditedContent(result?.content || '')
+  }, [result?.id, result?.content])
+
   if (!result) return null
 
   return (
@@ -444,6 +505,20 @@ function CopywritingResult({ result, onCopy, onRewrite, rewriteDirections, loadi
       borderRadius: '12px',
       border: '1px solid var(--border-color)'
     }}>
+      {isHistory && (
+        <div style={{
+          padding: '10px 14px',
+          marginBottom: '16px',
+          background: 'rgba(251, 191, 36, 0.1)',
+          border: '1px solid rgba(251, 191, 36, 0.3)',
+          borderRadius: '8px',
+          fontSize: '13px',
+          color: '#fbbf24'
+        }}>
+          这是历史版本，改写将基于当前最新版本
+        </div>
+      )}
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
         <div>
           <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginBottom: '4px' }}>标题</div>
@@ -451,25 +526,71 @@ function CopywritingResult({ result, onCopy, onRewrite, rewriteDirections, loadi
             {result.title}
           </div>
         </div>
-        <button
-          onClick={onCopy}
-          style={{
-            padding: '8px 16px',
-            fontSize: '13px',
-            background: 'var(--accent-primary)',
-            color: 'white',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: 'pointer'
-          }}
-        >
-          复制全文
-        </button>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          {versions && versions.length > 0 && (
+            <select
+              value={result.id}
+              onChange={(e) => onSelectVersion(e.target.value)}
+              disabled={versionLoading}
+              style={{
+                padding: '8px 12px',
+                fontSize: '13px',
+                border: '1px solid var(--border-color)',
+                borderRadius: '6px',
+                background: 'var(--bg-primary)',
+                color: 'var(--text-primary)',
+                cursor: versionLoading ? 'not-allowed' : 'pointer',
+                maxWidth: '220px'
+              }}
+            >
+              {versions.map((v, idx) => (
+                <option key={v.id} value={v.id}>
+                  {`v${idx + 1}${idx === versions.length - 1 ? '（当前）' : ''} ${v.title || ''}`}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            onClick={() => onCopy(editedContent)}
+            style={{
+              padding: '8px 16px',
+              fontSize: '13px',
+              background: 'var(--accent-primary)',
+              color: 'white',
+              border: 'none',
+              borderRadius: '6px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            复制全文
+          </button>
+        </div>
       </div>
 
       {result.hooks && result.hooks.length > 0 && (
         <div style={{ marginBottom: '16px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginBottom: '8px' }}>钩子（点击使用）</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>钩子（点击使用）</div>
+            {!isHistory && (
+              <button
+                onClick={onRegenerateHooks}
+                disabled={hooksLoading}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  background: 'transparent',
+                  color: 'var(--accent-primary)',
+                  border: '1px solid var(--accent-primary)',
+                  borderRadius: '6px',
+                  cursor: hooksLoading ? 'not-allowed' : 'pointer',
+                  opacity: hooksLoading ? 0.5 : 1
+                }}
+              >
+                {hooksLoading ? '生成中…' : '↻ 换一批钩子'}
+              </button>
+            )}
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {result.hooks.map((hook, idx) => (
               <div
@@ -484,7 +605,7 @@ function CopywritingResult({ result, onCopy, onRewrite, rewriteDirections, loadi
                 }}
                 onClick={() => {
                   navigator.clipboard.writeText(hook).then(() => {
-                    alert('钩子已复制')
+                    toast.success('钩子已复制')
                   })
                 }}
               >
@@ -496,21 +617,40 @@ function CopywritingResult({ result, onCopy, onRewrite, rewriteDirections, loadi
       )}
 
       <div>
-        <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginBottom: '8px' }}>文案正文</div>
-        <div style={{
-          padding: '16px',
-          background: 'var(--bg-primary)',
-          borderRadius: '8px',
-          fontSize: '14px',
-          lineHeight: '1.8',
-          color: 'var(--text-primary)',
-          whiteSpace: 'pre-wrap'
-        }}>
-          {result.content}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>
+            文案正文{isHistory ? '（历史版本只读）' : '（可直接编辑，复制时生效）'}
+          </div>
+          {targetWords && (
+            <div style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>
+              {editedContent.length} 字 / 目标 {targetWords} 字
+            </div>
+          )}
         </div>
+        <textarea
+          value={editedContent}
+          onChange={(e) => setEditedContent(e.target.value)}
+          readOnly={isHistory}
+          rows={12}
+          style={{
+            width: '100%',
+            padding: '16px',
+            background: 'var(--bg-primary)',
+            border: '1px solid var(--border-color)',
+            borderRadius: '8px',
+            fontSize: '14px',
+            lineHeight: '1.8',
+            fontFamily: 'var(--font-mono, monospace)',
+            color: 'var(--text-primary)',
+            resize: 'vertical',
+            opacity: isHistory ? 0.7 : 1
+          }}
+        />
       </div>
 
-      <RewriteOptions onRewrite={onRewrite} rewriteDirections={rewriteDirections} loading={loading} />
+      {!isHistory && (
+        <RewriteOptions onRewrite={onRewrite} rewriteDirections={rewriteDirections} loading={loading} />
+      )}
     </div>
   )
 }
@@ -523,16 +663,33 @@ function CopywritingPage() {
     topic, setTopic,
     hotspotContent, setHotspotContent,
     originalText, setOriginalText,
-    result, setResult,
-    loading, error, setError,
+    result,
+    loading, error,
+    duration, setDuration, durations,
     generate, rewrite, copyResult,
     modes, rewriteDirections,
     createPersona, selectPersona,
+    // 版本链 / 局部重生
+    versions, historyVersion, versionLoading, selectVersion,
+    hooksLoading, regenerateHooks,
+    loadCopywriting,
     // v3 流式
     enableReasoning, setEnableReasoning,
     reasoning, content, reasoningSupported,
     isStreaming,
+    hotTopic, setHotTopic,  // C1
   } = useCopywriting()
+  const { activeHotTopic, clearActiveHotTopic } = useHotTopic()
+
+  // C1: 消费来自 HotSearchPage 的活跃热点
+  useEffect(() => {
+    if (activeHotTopic && !hotTopic) {
+      setHotTopic(activeHotTopic)
+      if (!topic.trim()) {
+        setTopic(activeHotTopic.title)
+      }
+    }
+  }, [activeHotTopic, hotTopic, setHotTopic, setTopic, topic])
 
   useEffect(() => {
     // 加载人设列表
@@ -556,6 +713,13 @@ function CopywritingPage() {
       sessionStorage.removeItem('copywriting:pending_hotspot')
     }
 
+    // 消费来自内容库的「在编辑器中打开」：加载文案全文到结果区
+    const pendingContent = sessionStorage.getItem('copywriting:pending_content')
+    if (pendingContent) {
+      sessionStorage.removeItem('copywriting:pending_content')
+      loadCopywriting(pendingContent)
+    }
+
     // 兼容旧的事件式跳转（同 tab 内派发时仍可工作）
     const handlePaste = (e) => {
       const content = e.detail
@@ -570,15 +734,19 @@ function CopywritingPage() {
     return () => {
       window.removeEventListener('copywriting-paste', handlePaste)
     }
-  }, [])
+  }, [loadCopywriting])
 
   const handleGenerate = () => {
     generate()
   }
 
-  const handleRewrite = (direction) => {
-    rewrite(direction)
+  const handleRewrite = (direction, customInstruction) => {
+    rewrite(direction, customInstruction)
   }
+
+  // 版本链：historyVersion 非空时只读展示历史版本，否则展示当前最新版本
+  const displayedResult = historyVersion || result
+  const targetWords = (durations.find((d) => d.id === duration) || {}).words
 
   // C1: 显示来自热点的来源 banner
   const sourceHotTopic = hotTopic || activeHotTopic
@@ -636,6 +804,38 @@ function CopywritingPage() {
         />
 
         <ModeSelector mode={mode} setMode={setMode} modes={modes} />
+
+        {/* 口播时长（决定字数目标） */}
+        <div style={{ marginBottom: '24px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginBottom: '8px' }}>
+            口播时长
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {durations.map((d) => (
+              <button
+                key={d.id}
+                onClick={() => setDuration(d.id)}
+                style={{
+                  padding: '10px 20px',
+                  fontSize: '14px',
+                  background: duration === d.id ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                  color: duration === d.id ? 'white' : 'var(--text-primary)',
+                  border: duration === d.id ? 'none' : '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <span style={{ fontWeight: '600' }}>{d.name}</span>
+                <span style={{ fontSize: '11px', color: duration === d.id ? 'rgba(255,255,255,0.8)' : 'var(--text-tertiary)' }}>
+                  约 {d.words} 字
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div style={{ marginBottom: '16px' }}>
           <ReasoningToggle
@@ -705,15 +905,22 @@ function CopywritingPage() {
           </div>
         )}
 
-        {/* 流式完成后：渲染最终结果 */}
-        {result && (
+        {/* 流式完成后：渲染最终结果（historyVersion 非空时只读展示历史版本） */}
+        {displayedResult && (
           <div style={{ marginTop: '24px' }}>
             <CopywritingResult
-              result={result}
-              onCopy={copyResult}
+              result={displayedResult}
+              onCopy={(edited) => copyResult(displayedResult, edited)}
               onRewrite={handleRewrite}
               rewriteDirections={rewriteDirections}
               loading={loading}
+              versions={versions}
+              onSelectVersion={selectVersion}
+              versionLoading={versionLoading}
+              isHistory={!!historyVersion}
+              onRegenerateHooks={regenerateHooks}
+              hooksLoading={hooksLoading}
+              targetWords={targetWords}
             />
           </div>
         )}

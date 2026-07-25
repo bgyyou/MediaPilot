@@ -1,9 +1,9 @@
+import { motion } from 'framer-motion'
 /**
  * 标签按钮组件
  *
  * 用于 Hero 区域的功能卡片，点击后跳转到对应标签页
  */
-import { motion } from 'framer-motion'
 
 export default function TabButton({ icon, title, desc, onClick }) {
   return (

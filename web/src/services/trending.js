@@ -11,14 +11,33 @@ export const trendingService = {
         keyword,
         platforms: options.platforms || ['baidu', 'toutiao'],
         days: options.days || 7,
+        force_refresh: options.forceRefresh || false,
       }),
     }).then(result => result.data)
   },
 
-  async export(keyword, format = 'csv') {
+  async summarize(topic) {
+    return request('/api/v1/trending/summary', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: topic.title,
+        summary: topic.summary || '',
+        url: topic.source_url || topic.url || '',
+        source: topic.source,
+      }),
+    }).then(result => result.data)
+  },
+
+  async export(keyword, format = 'csv', options = {}) {
+    const platforms = (options.platforms || ['baidu', 'toutiao']).join(',')
+    const days = options.days || 7
     return downloadFile(
-      `/api/v1/trending/export?keyword=${encodeURIComponent(keyword)}&format=${format}`,
+      `/api/v1/trending/export?keyword=${encodeURIComponent(keyword)}&format=${format}&platforms=${encodeURIComponent(platforms)}&days=${days}`,
       `hot-topics-${keyword}.${format}`
     )
+  },
+
+  async hotBoard() {
+    return request('/api/v1/trending/hot-board').then(result => result.data)
   },
 }

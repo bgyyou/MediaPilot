@@ -96,13 +96,39 @@ class TestShootScriptGet:
                  topic="get测试", platform="douyin", style="energetic")
         sid = r.json()["data"]["id"]
 
-        r = client.get(f"/api/v1/shoot-script/{sid}")
+        r = client.get(f"/api/v1/shoot-script/{sid}", headers=auth_headers)
         assert r.status_code == 200
         assert r.json()["data"]["id"] == sid
 
-    def test_get_nonexistent_returns_404(self, client):
-        r = client.get("/api/v1/shoot-script/nonexistent_xxx")
+    def test_get_nonexistent_returns_404(self, client, auth_headers):
+        r = client.get("/api/v1/shoot-script/nonexistent_xxx", headers=auth_headers)
         assert r.status_code == 404
+
+    def test_get_cross_user_returns_404(self, client, auth_headers):
+        """归属隔离：用户 B 看不到用户 A 的脚本（防枚举统一 404）"""
+        r = _gen(client, auth_headers,
+                 topic="隔离测试", platform="douyin", style="energetic")
+        sid = r.json()["data"]["id"]
+
+        reg_b = client.post("/api/v1/auth/register", json={
+            "username": "user_b_ss", "password": "test123456", "email": "b_ss@test.com",
+        })
+        token_b = reg_b.json()["data"]["token"]
+        h_b = {"Authorization": f"Bearer {token_b}"}
+
+        r_get = client.get(f"/api/v1/shoot-script/{sid}", headers=h_b)
+        assert r_get.status_code == 404
+        r_exp = client.post("/api/v1/shoot-script/export",
+                            json={"script_id": sid, "format": "json"}, headers=h_b)
+        assert r_exp.status_code == 404
+
+    def test_get_unauthenticated_returns_401(self, client, auth_headers):
+        r = _gen(client, auth_headers,
+                 topic="401测试", platform="douyin", style="energetic")
+        sid = r.json()["data"]["id"]
+        assert client.get(f"/api/v1/shoot-script/{sid}").status_code == 401
+        assert client.post("/api/v1/shoot-script/export",
+                           json={"script_id": sid, "format": "json"}).status_code == 401
 
 
 class TestShootScriptExport:
@@ -115,7 +141,7 @@ class TestShootScriptExport:
     def test_export_each_format(self, client, auth_headers, fmt):
         sid = self._make_script(client, auth_headers)
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": sid, "format": fmt})
+                        json={"script_id": sid, "format": fmt}, headers=auth_headers)
         assert r.status_code == 200, r.text
         assert "Content-Disposition" in r.headers
         assert f".{fmt}" in r.headers["Content-Disposition"]
@@ -126,7 +152,7 @@ class TestShootScriptExport:
         import json
         sid = self._make_script(client, auth_headers)
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": sid, "format": "json"})
+                        json={"script_id": sid, "format": "json"}, headers=auth_headers)
         parsed = json.loads(r.content)
         assert parsed["id"] == sid
         assert "shots" in parsed
@@ -134,7 +160,7 @@ class TestShootScriptExport:
     def test_export_txt_contains_key_sections(self, client, auth_headers):
         sid = self._make_script(client, auth_headers)
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": sid, "format": "txt"})
+                        json={"script_id": sid, "format": "txt"}, headers=auth_headers)
         text = r.content.decode("utf-8")
         assert "标题" in text
         assert "钩子" in text
@@ -143,7 +169,7 @@ class TestShootScriptExport:
     def test_export_csv_has_headers(self, client, auth_headers):
         sid = self._make_script(client, auth_headers)
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": sid, "format": "csv"})
+                        json={"script_id": sid, "format": "csv"}, headers=auth_headers)
         text = r.content.decode("utf-8")
         assert "镜头编号" in text
         assert "台词" in text
@@ -152,10 +178,49 @@ class TestShootScriptExport:
         sid = self._make_script(client, auth_headers)
         # pattern 校验在 schema 层 → 422
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": sid, "format": "pdf"})
+                        json={"script_id": sid, "format": "pdf"}, headers=auth_headers)
         assert r.status_code == 422
 
-    def test_export_nonexistent_returns_404(self, client):
+    def test_export_nonexistent_returns_404(self, client, auth_headers):
         r = client.post("/api/v1/shoot-script/export",
-                        json={"script_id": "ghost_id", "format": "json"})
+                        json={"script_id": "ghost_id", "format": "json"}, headers=auth_headers)
         assert r.status_code == 404
+
+
+class TestRegenerateShot:
+    """POST /api/v1/shoot-script/regenerate-shot 单镜头局部重生"""
+
+    def test_unauthenticated_returns_401(self, client):
+        r = client.post("/api/v1/shoot-script/regenerate-shot",
+                        json={"script_id": "x", "shot_number": 1})
+        assert r.status_code == 401
+
+    def test_nonexistent_script_returns_404(self, client, auth_headers):
+        r = client.post("/api/v1/shoot-script/regenerate-shot",
+                        json={"script_id": "ghost", "shot_number": 1}, headers=auth_headers)
+        assert r.status_code == 404
+
+    def test_success_replaces_only_target_shot(self, client, auth_headers, monkeypatch):
+        sid = _gen(client, auth_headers,
+                   topic="重生测试", platform="douyin", style="energetic").json()["data"]["id"]
+
+        from backend.services.shoot_script_service import shoot_script_service
+        from backend.core import ai_service
+        monkeypatch.setattr(ai_service.ai_manager, "is_available", lambda: True)
+        async def fake_generate(prompt, **kwargs):
+            return "镜头1 [时长：0:00-0:08]\n画面：新画面\n台词：新台词\n场景建议：新场景\n运镜建议：推"
+        monkeypatch.setattr(ai_service.ai_manager, "generate", fake_generate)
+
+        before = client.get(f"/api/v1/shoot-script/{sid}", headers=auth_headers).json()["data"]
+        target_no = before["shots"][0]["shot_number"]
+
+        r = client.post("/api/v1/shoot-script/regenerate-shot",
+                        json={"script_id": sid, "shot_number": target_no}, headers=auth_headers)
+        assert r.status_code == 200, r.text
+        after = r.json()["data"]
+        new_shot = next(s for s in after["shots"] if s["shot_number"] == target_no)
+        assert new_shot["dialogue"] == "新台词"
+        # 其它镜头不变
+        old_others = {s["shot_number"]: s["dialogue"] for s in before["shots"] if s["shot_number"] != target_no}
+        new_others = {s["shot_number"]: s["dialogue"] for s in after["shots"] if s["shot_number"] != target_no}
+        assert old_others == new_others

@@ -27,7 +27,8 @@ class TrendingService:
         self,
         keyword: str,
         platforms: list,
-        days: int
+        days: int,
+        skip_cache: bool = False,
     ) -> TrendingSearchResponse:
         """
         搜索热点话题（v3 改造：返回结果携带 degraded/freshness 元信息）
@@ -36,6 +37,7 @@ class TrendingService:
             keyword: 搜索关键词
             platforms: 平台列表
             days: 搜索天数
+            skip_cache: 跳过缓存强制刷新
 
         Returns:
             热点搜索响应
@@ -46,7 +48,8 @@ class TrendingService:
             search_result: HotTopicSearchResult = await self.platform_api.search_hot_topics(
                 keyword=keyword,
                 platforms=platforms,
-                days=days
+                days=days,
+                skip_cache=skip_cache,
             )
         except Exception as e:
             logger.warning(f"平台API调用失败: {e}，返回空结果（不再回退 mock）")
@@ -60,17 +63,24 @@ class TrendingService:
         topics = search_result.topics
 
         # 关键词二次过滤：兜底拦截不相关结果（标题/摘要包含关键词，大小写不敏感）
-        # 例外：抖音/小红书无真实关键词搜索，0 命中时退回 TOP 榜并标为「今日热点」，
-        # 这些 topic 不参与二次过滤——否则刚 fallback 进来又被这里吃掉
         kw = (keyword or "").strip().lower()
         if kw:
             topics = [
                 t for t in topics
-                if t.get("category") == "今日热点"
-                or kw in (t.get("title") or "").lower()
+                if kw in (t.get("title") or "").lower()
                 or kw in (t.get("summary") or "").lower()
                 or kw in (t.get("keywords") or "").lower()
             ]
+
+        # 诚实排序（数据真实性原则：热度可能是 None，禁止按假热度排名）：
+        # 有真实热度的排前（按热度降序），其余按发布时间近远排序（无时间的排最后）
+        def _sort_key(t):
+            heat = t.get("heat_value")
+            pub = t.get("published_at")
+            pub_ts = pub.timestamp() if hasattr(pub, "timestamp") else 0
+            return (1 if heat is not None else 0, heat or 0, pub_ts)
+
+        topics.sort(key=_sort_key, reverse=True)
 
         # 按平台动态配额：总预算 10 条
         # 按所选平台数平均分配，余数顺位补给排在前的平台（按总热度降序）
@@ -87,13 +97,12 @@ class TrendingService:
         remainder = TOTAL_BUDGET - base * n_sources
         sources_sorted = sorted(
             grouped.keys(),
-            key=lambda s: sum(x.get("heat_value", 0) for x in grouped[s]),
+            key=lambda s: sum((x.get("heat_value") or 0) for x in grouped[s]),
             reverse=True,
         )
         quota_topics = []
         for i, source in enumerate(sources_sorted):
-            items = grouped[source]
-            items.sort(key=lambda x: x.get("heat_value", 0), reverse=True)
+            items = grouped[source]  # 已按 _sort_key 全局排序，保持组内顺序
             quota = base + (1 if i < remainder else 0)
             quota_topics.extend(items[:quota])
 
@@ -113,6 +122,11 @@ class TrendingService:
         if search_result.cached_at:
             cached_at_dt = datetime.fromtimestamp(search_result.cached_at)
 
+        # 空结果引导：有源成功但 0 命中（典型的利基关键词），如实给出提示
+        hint = None
+        if not hot_topics and not search_result.degraded_platforms:
+            hint = "未找到相关热点，试试更宽泛的关键词或缩短时间范围"
+
         return TrendingSearchResponse(
             keyword=keyword,
             total_count=len(hot_topics),
@@ -122,6 +136,7 @@ class TrendingService:
             used_cache=search_result.used_cache,
             cached_at=cached_at_dt,
             freshness=search_result.freshness,
+            hint=hint,
         )
 
 

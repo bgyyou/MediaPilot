@@ -20,7 +20,7 @@ export function formatAIOutput(text) {
   formatted = formatted.replace(/(^|\n)(\*\s*.+?)(?=\n\*|\n---|\n##|\n$)/g, '$1$2\n')
 
   // 5. 处理emoji标题（🔥 📊 💡 ✍️）
-  formatted = formatted.replace(/(^|\n)([🔥📊💡✍️📋🎣📖🎓🎙️⭐🎬👑🎯📈]+)(\s*.+?)(?=\n[🔥📊💡✍️📋🎣📖🎓🎙️⭐🎬👑🎯📈]|\n---|\n##|\n$)/g, '$1$2 $3\n\n')
+  formatted = formatted.replace(/(^|\n)([🔥📊💡✍📋🎣📖🎓🎙⭐🎬👑🎯📈]+)(\s*.+?)(?=\n[🔥📊💡✍📋🎣📖🎓🎙⭐🎬👑🎯📈]|\n---|\n##|\n$)/gu, '$1$2 $3\n\n')
 
   // 6. 处理"#### 选题"这样的标题
   formatted = formatted.replace(/(^|\n)(#{4,}\s*.+?)(\n)/g, '$1$2\n$3')
@@ -79,7 +79,7 @@ export function intelligentFormat(text) {
   formatted = formatted.replace(/(^|\n)(#{1,6})([^\s#])/g, '$1$2 $3')
 
   // 步骤8: 处理emoji后面加空格
-  formatted = formatted.replace(/([🔥📊💡✍️📋🎣📖🎓🎙️⭐🎬👑🎯📈📝🎯💬📱📍]+)([^\s])/g, '$1 $2')
+  formatted = formatted.replace(/([🔥📊💡✍📋🎣📖🎓🎙⭐🎬👑🎯📈📝🎯💬📱📍]+)([^\s])/gu, '$1 $2')
 
   return formatted.trim()
 }
@@ -97,7 +97,7 @@ export function simpleFormat(text) {
   formatted = formatted.replace(/([^\d\n])(\d+[.、])/g, '$1\n$2')
 
   // 3. 在emoji后加空格
-  formatted = formatted.replace(/([🔥📊💡✍️📋🎣📖🎓🎙️⭐🎬👑🎯📈]+)([^\s])/g, '$1 $2')
+  formatted = formatted.replace(/([🔥📊💡✍📋🎣📖🎓🎙⭐🎬👑🎯📈]+)([^\s])/gu, '$1 $2')
 
   // 4. 确保标题后有空格
   formatted = formatted.replace(/(^|\n)(#{1,6})([^\s#])/g, '$1$2 $3')

@@ -13,7 +13,6 @@ from backend.config.settings import settings
 
 
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30  # 30分钟
 REFRESH_TOKEN_EXPIRE_DAYS = 7     # 7天
 
 
@@ -28,7 +27,7 @@ def create_access_token(data: Dict, expires_delta: Optional[timedelta] = None) -
 
     Args:
         data: 要编码的数据（通常包含 user_id 和 username）
-        expires_delta: 过期时间增量，默认为 ACCESS_TOKEN_EXPIRE_MINUTES
+        expires_delta: 过期时间增量，默认为 settings.ACCESS_TOKEN_EXPIRE_MINUTES
 
     Returns:
         JWT access token 字符串
@@ -39,7 +38,7 @@ def create_access_token(data: Dict, expires_delta: Optional[timedelta] = None) -
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     to_encode.update({"exp": expire})
 

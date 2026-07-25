@@ -9,6 +9,11 @@ from typing import Optional
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# 项目根目录（backend/config/settings.py → 上三级）。
+# 所有相对路径配置（UPLOAD_DIR / sqlite DATABASE_URL / logs）都锚定到这里，
+# 保证 systemd / Docker / 任意 CWD 下启动行为一致。
+PROJECT_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+
 
 class Settings(BaseSettings):
     """全局应用配置，从环境变量 / .env 文件读取"""
@@ -60,8 +65,10 @@ class Settings(BaseSettings):
     # ==================== AI ====================
     AI_PROVIDER: str = "openai"
     AI_API_KEY: str = ""
-    AI_BASE_URL: str = "https://apihub.agnes-ai.com/v1"
-    AI_MODEL: str = "agnes-2.0-flash"
+    # 默认空 = 用 provider 官方端点（openai/ark 各自的官方 base_url）。
+    # 不内置任何第三方中转地址，避免把用户 key 发往不可控的 relay。
+    AI_BASE_URL: str = ""
+    AI_MODEL: str = ""
     AI_TIMEOUT: int = 60
     AI_MAX_RETRIES: int = 3
 
@@ -118,9 +125,12 @@ class Settings(BaseSettings):
 
     @property
     def upload_dir(self) -> str:
-        """获取上传目录，不存在则创建"""
-        os.makedirs(self.UPLOAD_DIR, exist_ok=True)
-        return self.UPLOAD_DIR
+        """获取上传目录（相对路径锚定项目根），不存在则创建"""
+        path = self.UPLOAD_DIR
+        if not os.path.isabs(path):
+            path = os.path.join(PROJECT_ROOT, path)
+        os.makedirs(path, exist_ok=True)
+        return path
 
     @property
     def cors_origins_list(self) -> list[str]:

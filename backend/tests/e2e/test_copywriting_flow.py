@@ -156,3 +156,117 @@ class TestCopywritingMisc:
         monkeypatch.setattr(settings, "DEV_MODE", False)
         r = client.get("/api/v1/copywriting/personas")
         assert r.status_code == 401
+
+
+class TestCopywritingGetById:
+    """GET /api/v1/copywriting/{id} 全文端点（归属隔离）"""
+
+    def _seed(self, user_id: int, cw_id: str = "cw_test_001"):
+        from backend.tests.conftest import TestSessionLocal
+        from backend.repository.copywriting_repo import CopywritingRepository
+        db = TestSessionLocal()
+        try:
+            repo = CopywritingRepository(db)
+            repo.create(
+                copywriting_id=cw_id,
+                title="种子文案标题",
+                hooks=["钩子一", "钩子二"],
+                content="这是完整文案正文内容。",
+                mode="from_zero",
+                persona="测试人设",
+                user_id=user_id,
+            )
+        finally:
+            db.close()
+        return cw_id
+
+    def test_owner_gets_full_text(self, client, registered_user, auth_headers):
+        cw_id = self._seed(registered_user["user"]["id"])
+        r = client.get(f"/api/v1/copywriting/{cw_id}", headers=auth_headers)
+        assert r.status_code == 200
+        data = r.json()["data"]
+        assert data["content"] == "这是完整文案正文内容。"
+        assert data["hooks"] == ["钩子一", "钩子二"]
+
+    def test_cross_user_returns_404(self, client, registered_user, auth_headers):
+        cw_id = self._seed(registered_user["user"]["id"])
+        reg_b = client.post("/api/v1/auth/register", json={
+            "username": "user_b_cw", "password": "test123456", "email": "b_cw@test.com",
+        })
+        h_b = {"Authorization": f"Bearer {reg_b.json()['data']['token']}"}
+        r = client.get(f"/api/v1/copywriting/{cw_id}", headers=h_b)
+        assert r.status_code == 404
+
+    def test_unauthenticated_returns_401(self, client, registered_user):
+        cw_id = self._seed(registered_user["user"]["id"])
+        r = client.get(f"/api/v1/copywriting/{cw_id}")
+        assert r.status_code == 401
+
+    def test_nonexistent_returns_404(self, client, auth_headers):
+        r = client.get("/api/v1/copywriting/ghost_cw_id", headers=auth_headers)
+        assert r.status_code == 404
+
+
+class TestRegenerateHooks:
+    """POST /api/v1/copywriting/regenerate-hooks 局部重生"""
+
+    def _seed(self, user_id: int, cw_id: str = "cw_hooks_001"):
+        from backend.tests.conftest import TestSessionLocal
+        from backend.repository.copywriting_repo import CopywritingRepository
+        db = TestSessionLocal()
+        try:
+            CopywritingRepository(db).create(
+                copywriting_id=cw_id, title="标题", hooks=["旧钩子"],
+                content="正文", mode="from_zero", persona="人设", user_id=user_id,
+            )
+        finally:
+            db.close()
+        return cw_id
+
+    def test_unauthenticated_returns_401(self, client):
+        r = client.post("/api/v1/copywriting/regenerate-hooks", json={"copywriting_id": "x"})
+        assert r.status_code == 401
+
+    def test_nonexistent_returns_404(self, client, auth_headers):
+        r = client.post("/api/v1/copywriting/regenerate-hooks",
+                        json={"copywriting_id": "ghost"}, headers=auth_headers)
+        assert r.status_code == 404
+
+    def test_success_replaces_hooks(self, client, registered_user, auth_headers, monkeypatch):
+        cw_id = self._seed(registered_user["user"]["id"])
+
+        from backend.services import copywriting_service as _cpy_svc_mod
+        async def fake_generate(prompt, **kwargs):
+            return "1. 新钩子一\n2. 新钩子二\n3. 新钩子三"
+        monkeypatch.setattr(_cpy_svc_mod.ai_manager, "generate", fake_generate)
+        monkeypatch.setattr(_cpy_svc_mod.ai_manager, "is_available", lambda: True)
+
+        r = client.post("/api/v1/copywriting/regenerate-hooks",
+                        json={"copywriting_id": cw_id}, headers=auth_headers)
+        assert r.status_code == 200, r.text
+        hooks = r.json()["data"]["hooks"]
+        assert hooks == ["新钩子一", "新钩子二", "新钩子三"]
+
+        # DB 里的记录也被更新
+        r2 = client.get(f"/api/v1/copywriting/{cw_id}", headers=auth_headers)
+        assert r2.json()["data"]["hooks"] == hooks
+
+    def test_versions_endpoint(self, client, registered_user, auth_headers):
+        from backend.tests.conftest import TestSessionLocal
+        from backend.repository.copywriting_repo import CopywritingRepository
+        db = TestSessionLocal()
+        try:
+            repo = CopywritingRepository(db)
+            repo.create(copywriting_id="cw_v1", title="v1", hooks=[], content="一",
+                        mode="from_zero", persona="p", user_id=registered_user["user"]["id"])
+            repo.create(copywriting_id="cw_v2", title="v2", hooks=[], content="二",
+                        mode="rewrite", persona="p", user_id=registered_user["user"]["id"],
+                        parent_id="cw_v1")
+        finally:
+            db.close()
+        r = client.get("/api/v1/copywriting/cw_v2/versions", headers=auth_headers)
+        assert r.status_code == 200
+        data = r.json()["data"]
+        assert data["root_id"] == "cw_v1"
+        assert data["total"] == 2
+        assert [v["id"] for v in data["versions"]] == ["cw_v1", "cw_v2"]

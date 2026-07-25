@@ -4,7 +4,7 @@ E2E 测试 — JWT 认证全流程
 """
 import pytest
 from backend.core.jwt import (
-    create_access_token, create_refresh_token, decode_token, ACCESS_TOKEN_EXPIRE_MINUTES
+    create_access_token, create_refresh_token, decode_token
 )
 from backend.tests.conftest import TestSessionLocal
 from datetime import timedelta

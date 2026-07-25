@@ -23,7 +23,7 @@ export default function FullscreenEditor({
   toolbarRight = null,
 
   // 选项
-  showPreview = true,
+  _showPreview = true,
   previewCollapsed = false,
   onPreviewToggle,
 

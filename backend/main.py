@@ -9,14 +9,16 @@ import time
 from logging.handlers import TimedRotatingFileHandler
 
 # 导入 settings（pydantic-settings 自动加载 .env）
-from backend.config.settings import settings
+from backend.config.settings import settings, PROJECT_ROOT
 
 # 配置日志系统：按日切割 + 保留 N 天，避免 backend.log 无限增长
-os.makedirs("logs", exist_ok=True)
+# 日志目录锚定项目根，不随启动 CWD 漂移
+_LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
+os.makedirs(_LOG_DIR, exist_ok=True)
 _log_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
 try:
     _rot = TimedRotatingFileHandler(
-        filename="logs/backend.log",
+        filename=os.path.join(_LOG_DIR, "backend.log"),
         when="midnight",
         backupCount=settings.LOG_RETENTION_DAYS,
         encoding="utf-8",
@@ -26,7 +28,7 @@ try:
     _log_handlers.append(_rot)
 except Exception as _e:
     # 日志目录不可写也不应阻塞启动
-    print(f"[main] rotating log handler init failed: {_e}", file=sys.stderr)
+    sys.stderr.write(f"[main] rotating log handler init failed: {_e}\n")
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
@@ -52,7 +54,7 @@ if settings.SENTRY_DSN:
     except Exception as e:
         logger.warning(f"Sentry 初始化失败（不影响启动）: {e}")
 
-from fastapi import FastAPI, Request, status, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
@@ -60,7 +62,6 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 # 导入统一错误处理
 from backend.utils.exceptions_typed import DatabaseError
-from backend.utils.api_response import error_response
 
 # 导入路由注册函数
 from backend.api import register_routes
@@ -139,40 +140,59 @@ def scheduled_token_cleanup():
         db.close()
 
 
+def scheduled_video_edit_cleanup():
+    """定时任务：清理 7 天前剪辑任务的磁盘文件（源视频/成片/预览/字幕）"""
+    db = SessionLocal()
+    try:
+        from backend.services.video_edit_service import cleanup_old_video_edit_files
+        cleanup_old_video_edit_files(db, days=7)
+    except Exception as e:
+        logger.error(f"剪辑任务磁盘清理失败: {e}")
+    finally:
+        db.close()
+
+
+def _fail_stale_tasks_on_boot():
+    """重启兜底：进程重启后，in-process 的转写/剪辑任务已经丢失，
+    但 DB 里还挂着 pending/processing，用户会永远轮询。
+    启动时统一标记 failed，让前端如实提示重新上传。
+    """
+    db = SessionLocal()
+    try:
+        from backend.models.database.tables import TaskTable, VideoEditTaskTable
+        marked = 0
+        for table in (TaskTable, VideoEditTaskTable):
+            stale = db.query(table).filter(table.status.in_(["pending", "processing"])).all()
+            for t in stale:
+                t.status = "failed"
+                t.error = "服务重启，任务中断，请重新上传"
+                marked += 1
+        if marked:
+            db.commit()
+            logger.warning(f"启动兜底：{marked} 个中断任务已标记 failed")
+    except Exception as e:
+        logger.error(f"启动兜底标记中断任务失败: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期：启动初始化 + 关闭资源释放（替代已废弃的 on_event）"""
+    await _startup()
+    yield
+    await _shutdown()
+
+
 app = FastAPI(
     title="MediaPilot API",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
-
-# 添加全局异常处理器
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    """
-    全局异常处理器
-    记录所有未捕获的异常并返回统一错误响应
-    """
-    logger.error(f"未捕获的异常: {type(exc).__name__} - {str(exc)}", exc_info=True)
-
-    return error_response(
-        code="internal_error",
-        message="服务器内部错误，请稍后重试",
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail={"error_type": type(exc).__name__, "error_message": str(exc)}
-    )
-
-
-@app.exception_handler(DatabaseError)
-async def database_exception_handler(request: Request, exc: DatabaseError):
-    """
-    数据库异常处理器
-    """
-    logger.error(f"数据库错误: {str(exc)}", exc_info=True)
-
-    return error_response(
-        code="database_error",
-        message="数据库操作失败",
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-    )
 
 # CORS 配置：开发模式允许 localhost 系列；生产必须显式列出
 if settings.DEV_MODE:
@@ -199,24 +219,26 @@ app.middleware("http")(create_request_id_middleware())
 register_routes(app, transcribe_engine)
 
 
-@app.on_event("startup")
-async def startup_event():
+async def _startup():
     """应用启动时初始化数据库和AI服务"""
     logger.info("MediaPilot 后端服务启动中...")
 
-    try:
-        init_db()
-        logger.info("数据库初始化完成")
-    except DatabaseError as e:
-        logger.error(f"数据库初始化失败: {str(e)}")
-        raise
+    # schema 单一来源是 alembic 迁移；create_all 仅限开发模式便利。
+    # 生产部署由容器/部署脚本先执行 `alembic upgrade head`。
+    if settings.DEV_MODE:
+        try:
+            init_db()
+            logger.info("数据库初始化完成（DEV_MODE create_all）")
+        except DatabaseError as e:
+            logger.error(f"数据库初始化失败: {str(e)}")
+            raise
     else:
-        # 不重新抛出异常，避免启动失败
-        pass
+        logger.info("生产模式：跳过 create_all（schema 由 alembic 迁移管理）")
+
+    # 重启兜底：标记中断的转写/剪辑任务
+    _fail_stale_tasks_on_boot()
 
     # 初始化AI服务
-    from backend.config.settings import settings
-
     if settings.AI_API_KEY:
         ai_manager.configure(
             provider=settings.AI_PROVIDER,
@@ -231,7 +253,7 @@ async def startup_event():
         else:
             logger.warning("AI服务配置但不可用")
     else:
-        logger.warning("未配置AI_API_KEY，内容生成将使用模拟数据")
+        logger.warning("未配置AI_API_KEY，AI 相关内容生成功能将如实返回 503（不降级为模拟数据）")
 
     # 初始化转写引擎
     global transcribe_engine
@@ -267,10 +289,11 @@ async def startup_event():
             if transcribe_engine.is_available():
                 logger.info(f"转写引擎已配置: {engine_type}")
             else:
-                logger.warning(f"转写引擎 {engine_type} 不可用，回退到 mock 模式")
-                transcribe_engine = TranscribeEngineManager("mock", {})
+                # 数据真实性原则：不可用就如实降级（任务失败并报真实原因），
+                # 绝不回退 mock 引擎返回假逐字稿
+                logger.warning(f"转写引擎 {engine_type} 不可用，转写/剪辑任务将如实报错")
     except Exception as e:
-        logger.warning(f"转写引擎初始化失败: {e}，使用mock模式")
+        logger.warning(f"转写引擎初始化失败: {e}，转写/剪辑任务将如实报错")
         transcribe_engine = None
 
     # 将真实初始化好的转写引擎注入到 media 路由（register_routes 在模块加载时执行，
@@ -306,6 +329,16 @@ async def startup_event():
             replace_existing=True,
         )
 
+        # 每天凌晨3:17清理过期剪辑任务文件（7 天保留期）
+        scheduler.add_job(
+            scheduled_video_edit_cleanup,
+            'cron',
+            hour=3,
+            minute=17,
+            id='video_edit_cleanup',
+            replace_existing=True,
+        )
+
         # 订阅推送任务
         schedule_push_tasks(scheduler)
 
@@ -313,8 +346,7 @@ async def startup_event():
         logger.info("APScheduler 已启动: 令牌清理(02:03) + 订阅推送(08:00)")
 
 
-@app.on_event("shutdown")
-async def shutdown_event():
+async def _shutdown():
     """应用关闭时释放所有资源：调度器、Redis 连接池、数据库连接池"""
     if scheduler.running:
         scheduler.shutdown(wait=False)

@@ -422,6 +422,23 @@
 
 ## 更新日志
 
+### 2026-07-22（下）四核心功能「做到非常好」升级
+
+- **热点搜索**：修复 AI 总结前端裸 fetch 缺 Bearer（线上 100% 失败）、`topic.heat_score` AttributeError 导致趋势持久化从未生效；TTLCache 接入搜索（used_cache/cached_at 变真 + 强制刷新按钮）；头条源真实发布时间解析（不再全显"刚刚"）；热度值诚实化（无真实数据 None 显示「—」，不再硬编码 50000/30000 假排名）；export 加认证 + 导出当前参数结果 + RFC5987 中文文件名；`/article/content` 加认证；利基关键词空结果改 hint 引导（空结果不再误报"平台故障"）；AI 总结抓正文（3000 字）+ 24h 缓存（同话题不重复扣配额）；趋势方向基于历史记录真实计算；新增「全网热搜榜」模式（百度热搜 30 条真实热度）；反爬识别（wappass 验证码如实 degraded 而非静默空结果）；UA 池固定现代 Chrome；修 `float(None)` 归一化崩溃
+- **口播文案 / 拍摄脚本**：脚本从内存 dict 落库 `ShootScriptTable`（重启不丢）+ `/{id}` `/export` 补认证归属（此前匿名可枚举）；`GET /copywriting/{id}` 全文端点 + `/{id}/versions` 版本链（parent_id）；口播流式 parse 失败退费；脚本预扣+失败退款；时长按台词字数估算（4.5 字/秒，不再按镜头数拍脑袋）；prompt 工程大升级——few-shot 黄金示例、结构化人设（JSON 分维度）、口播 30/60/90s 字数目标（130/260/400 字 ±10% 自检）、钩子公式库（5 类至少覆盖 2）、平台 pacing 规则（抖音前3秒/小红书封面感/B站进度条预期）+ 运镜词表、生成后程序化自检 + 违规带清单重试一次；前端：自定义指令改写、钩子/单镜头局部重生（`regenerate-hooks`/`regenerate-shot` 端点 + 配额 1/2）、版本下拉回退查看、正文可编辑、时长选择、内容库全文查看 + 在编辑器中打开；修内容库类型筛选 `'script'` ≠ 后端 `'shoot_script'` 的存量 bug
+- **视频粗剪**：SRT 字幕重映射到剪辑后时间轴（此前与成片完全错位，用户可见 bug）；切点 ±120ms padding 防吃字 + 相邻 <300ms 合并防碎切 + 20ms 边缘淡入淡出防爆音；双次转码改单次 filter_complex（CRF 20，消除两代画质损失）；`original_duration` 改 ffprobe 容器时长；音频提取失败如实报错；**任务失败自动退费**；LLM 批次失败记 warnings 透出（不再静默降质）；ffmpeg silencedetect 真实静音检测（-35dB，与转写覆盖推断取并集，笑声/音乐不再被误杀）；语义重说检测（相邻句 SequenceMatcher ≥0.7）；llm_mode 实质化（primary=LLM 主决策跳过规则）；并发上限信号量（默认 1，超限如实排队 queued）；真实进度字段 progress/stage（前端假进度删除）；7 天磁盘清理（APScheduler 每日 03:17）；前端：±0.5s 切点微调、逐段试听（新增 segment-audio 端点）、时间轴点击 seek 联动、轮询超时按视频时长动态估算；`<video>/<audio>` 标签 ?token= flexible 认证（preview/试听此前 401 全挂）；修 `transcribe_engine.model_name` 属性错误（Manager 上不存在，粗剪全挂）
+- **验证**：后端 pytest 553 passed / 4 skipped（基线 433 → +120）；前端 27 passed + lint 0 error + build 通过；热点/粗剪均真服务冒烟通过（真实爬虫、真实 Whisper+FFmpeg 96s 视频全流程）
+- ⚠️ 遗留：百度新闻源受反爬验证码影响间歇性 degraded（如实黄条提示，属预期行为）；TimelineBar seek 用原始时间轴 vs 预览的剪辑后时间轴未换算（后续统一）
+
+### 2026-07-22
+- **工程化上线升级（A→E 五阶段）**：从"功能完成"推到"可生产部署"，详见 `docs/release/v3-launch-checklist.md`
+- **Phase A 止血**：修复 `VideoEditPage.jsx` JSX 语法错误（`vite build` 此前直接失败）、`CopywritingPage.jsx` 缺失 `useHotTopic` import（页面渲染即崩）；回退未提交的 8010/5180 端口改动（坚守 8000/5173）；`npm test` 改 `vitest run`；新增页面渲染冒烟测试 `pages.smoke.test.jsx`
+- **Phase B 安全加固**：`/ai/configure` 加认证+admin；`/video/proxy-image` SSRF 改 B站图床域名白名单；`/media/task/{id}` 加归属校验；`/ai/chat|stream|tutor`、`/content/*`、`/video/*` 全部加认证；上传落地扩展名白名单 + MAX_UPLOAD_SIZE 分块校验（修出 `.env` 把 MAX_UPLOAD_SIZE 写成 100 字节的存量配置错误）；`content.py`/`video.py` 模板假数据兜底删除改如实 503；mock 转写引擎回退改如实降级；JWT 过期时间改读 settings；新增 `tests/e2e/test_security_hardening.py` 25 个契约用例
+- **Phase C 部署工程化**：重写 `backend/Dockerfile`（代码以 backend 包装入 /app/backend 修复绝对导入、`requirements-server.txt` 精简镜像、启动先跑 `alembic upgrade head`）；新增 alembic 迁移 `ce61b4138c40_v3_full_schema_sync`（`alembic check` 零漂移），生产关闭 create_all；相对路径全部锚定项目根；AI_BASE_URL 默认去掉第三方 relay 改 provider 官方端点；`main.py` 改 lifespan、删重复异常处理器、启动时把中断任务标记 failed；nginx 补 `/api` 反代（SSE 关缓冲 + 100m 上传上限）；compose 数据卷改 `/app/data`、JWT_SECRET 改为必填；CI 硬门禁（ESLint 不再 `|| true`、backend 用精简依赖 + Redis service、docker/deploy 不再软失败）
+- **Phase D 前端产品化**：启用 react-router v7（`/` + `/:tabId`，支持刷新/深链/前进后退）；流式 fetch 补 Bearer + 修错路径；Settings/TopicHistory/Analytics 三页接入导航（Analytics 已接真实 dashboard 接口）；删演示残留（Footer 假链接/AIChat 演示 alert/`server.js` 假库/`whisper.js` + @xenova/transformers/notion.css 及 Notion 死组件）；主题/语言开关如实标注"暂未开放"；原生 alert 全部换 `utils/toast.js`；Header 加配额徽章；ESLint 168 → 0 error（补 eslint-plugin-react 的 jsx-uses-vars 防误伤）
+- **验证**：后端 pytest 494 passed / 4 skipped（基线 433 + 新增 61）；前端 27 passed + lint 0 error + build 通过
+- ⚠️ 遗留：black/pylint 仍是 CI 参考项（存量未格式化）；ARQ 迁移（media 任务 in-process → 队列）列入后续迭代；desktop/ PyQt5 端冻结
+
 ### 2026-07-09
 - **CLAUDE.md 同步**：Phase 2 进度表 #6/#8 标 ✅已完成的真实状态（之前误标"待开始"），补 #6 音视频转写（14 任务 + 3 端点 + 7 e2e cases）、#8 视频剪辑（15 任务 + 5 端点 + 16 unit + 16 e2e cases）两个完整"已完成任务"段落。数字人 #7 保持"待开始"
 - **BCDEF 进度（2026-07-09 校准）**：F ✅ / **D ✅** / **C1 ✅** 已完成；剩 B（视频剪辑补全：历史任务 + 分段精细调整）待启动，C2/E 留到下次

@@ -46,7 +46,7 @@ class HotTopicAggregator:
         # 排序
         sorted_topics = sorted(
             deduped,
-            key=lambda x: x.get("heat_value", 0),
+            key=lambda x: (x.get("heat_value") or 0),
             reverse=True
         )
 
@@ -107,7 +107,7 @@ class HotTopicAggregator:
         # 按热度排序
         sorted_topics = sorted(
             topics,
-            key=lambda x: x.get("heat_value", 0),
+            key=lambda x: (x.get("heat_value") or 0),
             reverse=True
         )
 
@@ -157,7 +157,7 @@ class HotTopicAggregator:
                 "小红书": 0.8,
             }
 
-        base_heat = topic.get("heat_value", 0)
+        base_heat = topic.get("heat_value") or 0
         source = topic.get("source", "")
         weight = platform_weights.get(source, 1.0)
 
@@ -194,7 +194,7 @@ class HotTopicAggregator:
         # 按热度排序
         sorted_topics = sorted(
             topics,
-            key=lambda x: x.get("heat_value", 0),
+            key=lambda x: (x.get("heat_value") or 0),
             reverse=True
         )
 
@@ -220,9 +220,9 @@ class HotTopicAggregator:
                     merged_indices.append(j)
 
             if len(similar) > 1:
-                # 合并热度
-                total_heat = sum(t.get("heat_value", 0) for t in similar)
-                avg_heat = total_heat / len(similar)
+                # 合并热度（全部为 None 时保持 None，不造 0）
+                heats = [t.get("heat_value") for t in similar if t.get("heat_value") is not None]
+                avg_heat = (sum(heats) / len(heats)) if heats else None
 
                 # 使用第一个话题的数据，但更新热度
                 merged_topic = similar[0].copy()

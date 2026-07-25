@@ -2,10 +2,11 @@
  * AI 服务（聊天、流式、脚本生成）
  */
 import { API_BASE_URL, request } from './api'
+import { getToken } from './auth'
 
 export const aiService = {
   async chat(messages, options = {}) {
-    return request('/api/ai/chat', {
+    return request('/api/v1/ai/chat', {
       method: 'POST',
       body: JSON.stringify({
         messages,
@@ -16,9 +17,14 @@ export const aiService = {
   },
 
   async *chatStream(messages, options = {}) {
-    const response = await fetch(`${API_BASE_URL}/api/ai/stream`, {
+    const token = getToken()
+    const response = await fetch(`${API_BASE_URL}/api/v1/ai/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({
         messages,
         max_tokens: options.maxTokens || 1500,
@@ -26,6 +32,9 @@ export const aiService = {
       }),
     })
 
+    if (response.status === 401) {
+      throw new Error('登录已过期，请重新登录')
+    }
     if (!response.ok) {
       throw new Error(`API请求失败: ${response.status}`)
     }
@@ -48,7 +57,8 @@ export const aiService = {
             const parsed = JSON.parse(data)
             const content = parsed.choices?.[0]?.delta?.content
             if (content) yield content
-          } catch (e) {}
+          } catch {
+    }
         }
       }
     }

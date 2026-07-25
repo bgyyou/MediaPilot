@@ -36,6 +36,11 @@ from backend.models.database.tables import VideoEditTaskTable
 
 logger = logging.getLogger(__name__)
 
+# 剪辑任务并发上限：Whisper + FFmpeg 都是重 CPU/内存操作，
+# 单实例同时只跑 1 个（可用 VIDEO_EDIT_MAX_CONCURRENT 调），超限任务排队。
+_EDIT_MAX_CONCURRENT = int(os.getenv("VIDEO_EDIT_MAX_CONCURRENT", "1"))
+_EDIT_SEMAPHORE = asyncio.Semaphore(_EDIT_MAX_CONCURRENT)
+
 
 # =============================================================================
 # 删减配置
@@ -66,6 +71,14 @@ class VideoEditConfig:
     sentence_max_chars: int = 30
     # aggressive 专属：句中更短的 filler 词阈值
     intra_sentence_filler_min_len: int = 2  # 句中国际判 filler 的最小词长
+    # 切点保护（秒）：每个保留段首尾各外扩，避免 Whisper 词时间戳误差导致"吃字"
+    cut_padding: float = 0.12
+    # 相邻保留段间隔小于该值（秒）时合并，避免过密碎切
+    merge_gap: float = 0.3
+    # 语义重说检测相似度阈值（0=关闭；conservative 关闭，medium 0.75，aggressive 0.7）
+    retake_threshold: float = 0.75
+    # ffmpeg silencedetect 噪音阈值（dB 越小越保守，轻声说话不会被误判为静音）
+    silence_noise_db: int = -40
 
     @classmethod
     def from_params(
@@ -81,6 +94,8 @@ class VideoEditConfig:
                 pause_threshold=2.0,
                 edge_level="off",
                 llm_mode="auxiliary",
+                retake_threshold=0.0,      # 轻柔档不做语义重说检测（避免误删真内容）
+                silence_noise_db=-42,      # 更保守的静音判定
             ),
             "medium": cls(
                 filler_level="normal",
@@ -88,6 +103,8 @@ class VideoEditConfig:
                 pause_threshold=1.5,
                 edge_level="off",
                 llm_mode="auxiliary",
+                retake_threshold=0.75,
+                silence_noise_db=-40,
             ),
             "aggressive": cls(
                 filler_level="aggressive",
@@ -95,6 +112,8 @@ class VideoEditConfig:
                 pause_threshold=1.0,
                 edge_level="normal",
                 llm_mode="primary",
+                retake_threshold=0.7,
+                silence_noise_db=-35,
             ),
         }
         cfg = presets.get(strength, presets["medium"])
@@ -112,6 +131,11 @@ class VideoEditConfig:
 # 语气词：最核心的纯填充音
 CORE_FILLER_WORDS: Set[str] = {"嗯", "啊", "呃", "哦", "哎", "唉", "欸", "嗯嗯", "啊啊", "呃呃"}
 
+# 气口音/呼吸声/杂声词：Whisper 常把这些转写成单字，纯噪音无信息
+BREATH_SOUND_WORDS: Set[str] = {
+    "嗐", "啧", "喔", "噢", "诶", "哼", "嗯哼", "咳", "咳咳", "嘶", "呼", "哈", "嘿",
+}
+
 # 扩展 filler 词：单独成句时无信息量
 EXTENDED_FILLER_PHRASES: Set[str] = {
     "那个", "就是", "然后", "其实", "反正", "是的", "对的",
@@ -127,7 +151,7 @@ SENTENCE_END_FILLERS: Set[str] = {
 }
 
 # 合并全量 filler（用于词级判断）
-ALL_FILLER_WORDS: Set[str] = CORE_FILLER_WORDS | EXTENDED_FILLER_PHRASES | SENTENCE_END_FILLERS
+ALL_FILLER_WORDS: Set[str] = CORE_FILLER_WORDS | EXTENDED_FILLER_PHRASES | SENTENCE_END_FILLERS | BREATH_SOUND_WORDS
 
 # 无效开头词：视频开头出现这些词 + 后面有长停顿 → 倾向删
 EDGE_OPENING_WORDS: Set[str] = {
@@ -233,48 +257,58 @@ class VideoEditService:
         db = SessionLocal()
         try:
             repo = VideoEditRepository(db)
-            repo.update_status(task_id, "processing")
-            try:
-                await self._do_edit_pipeline(task_id, video_path, repo, user_id, cfg)
-                logger.info(f"视频剪辑任务完成: {task_id}")
-
-                # B2: 成功完成后自动入库到 content_library
-                # 从 edit_config 提取 hot_topic 元数据（如果有）
+            # 并发上限：Whisper/FFmpeg 重资源，超限任务如实排队
+            repo.update_status(task_id, "pending", stage="queued", progress=0)
+            async with _EDIT_SEMAPHORE:
+                repo.update_status(task_id, "processing", stage="transcribing", progress=5)
                 try:
-                    task_row = db.query(VideoEditTaskTable).filter(
-                        VideoEditTaskTable.task_id == task_id
-                    ).first()
-                    if task_row:
-                        edit_cfg = task_row.edit_config or {}
-                        from backend.services.content_library_service import content_library_service
-                        content_library_service.create_content(
-                            db,
-                            user_id=user_id,
-                            content_in=ContentCreate(
-                                content_type=ContentType.VIDEO_EDIT,
-                                content_id=task_id,
-                                title=task_row.source_video_name or task_id,
-                                summary=(
-                                    f"原始 {task_row.original_duration:.0f}s → 剪辑后 {task_row.final_duration:.0f}s"
-                                    if task_row.original_duration and task_row.final_duration
-                                    else f"视频剪辑 {task_id}"
-                                ),
-                                hot_topic_id=edit_cfg.get("hot_topic_id"),
-                                hot_topic_title=edit_cfg.get("hot_topic_title"),
-                                hot_topic_source=edit_cfg.get("hot_topic_source"),
-                                mode=None,
-                                persona=None,
-                                platform=None,
-                                style=(edit_cfg.get("strength") or "").lower() or None,
+                    await self._do_edit_pipeline(task_id, video_path, repo, user_id, cfg)
+                    logger.info(f"视频剪辑任务完成: {task_id}")
+
+                    # B2: 成功完成后自动入库到 content_library
+                    # 从 edit_config 提取 hot_topic 元数据（如果有）
+                    try:
+                        task_row = db.query(VideoEditTaskTable).filter(
+                            VideoEditTaskTable.task_id == task_id
+                        ).first()
+                        if task_row:
+                            edit_cfg = task_row.edit_config or {}
+                            from backend.services.content_library_service import content_library_service
+                            content_library_service.create_content(
+                                db,
+                                user_id=user_id,
+                                content_in=ContentCreate(
+                                    content_type=ContentType.VIDEO_EDIT,
+                                    content_id=task_id,
+                                    title=task_row.source_video_name or task_id,
+                                    summary=(
+                                        f"原始 {task_row.original_duration:.0f}s → 剪辑后 {task_row.final_duration:.0f}s"
+                                        if task_row.original_duration and task_row.final_duration
+                                        else f"视频剪辑 {task_id}"
+                                    ),
+                                    hot_topic_id=edit_cfg.get("hot_topic_id"),
+                                    hot_topic_title=edit_cfg.get("hot_topic_title"),
+                                    hot_topic_source=edit_cfg.get("hot_topic_source"),
+                                    mode=None,
+                                    persona=None,
+                                    platform=None,
+                                    style=(edit_cfg.get("strength") or "").lower() or None,
+                                )
                             )
-                        )
-                        logger.info(f"视频剪辑入库 content_library 成功: {task_id}")
+                            logger.info(f"视频剪辑入库 content_library 成功: {task_id}")
+                    except Exception as e:
+                        # 入库失败不影响主流程（与 copywriting / shoot_script 一致）
+                        logger.warning(f"视频剪辑入库 content_library 失败: {e}")
                 except Exception as e:
-                    # 入库失败不影响主流程（与 copywriting / shoot_script 一致）
-                    logger.warning(f"视频剪辑入库 content_library 失败: {e}")
-            except Exception as e:
-                logger.error(f"视频剪辑任务失败 {task_id}: {e}", exc_info=True)
-                repo.update_status(task_id, "failed", error=str(e)[:1000])
+                    logger.error(f"视频剪辑任务失败 {task_id}: {e}", exc_info=True)
+                    repo.update_status(task_id, "failed", error=str(e)[:1000])
+                    # 失败退费：上传时预扣的 video_edit 配额原路退回
+                    try:
+                        from backend.services.auth_service_typed import auth_service
+                        auth_service.refund_quota(db, user_id, "video_edit")
+                        logger.info(f"任务失败已退费: {task_id} user={user_id}")
+                    except Exception as refund_err:
+                        logger.error(f"失败退费异常: {refund_err}")
         finally:
             db.close()
 
@@ -288,9 +322,12 @@ class VideoEditService:
     ) -> Dict[str, Any]:
         """剪辑主流程（三层删减）"""
         self.config = cfg  # 运行时使用配置
+        warnings: List[str] = []  # 降质告警（LLM 批次失败等），随结果透出
 
         # 1. 提取音频
         audio_path = self.media_processor.extract_audio_from_video(video_path)
+        if not audio_path:
+            raise RuntimeError("无法从视频中提取音频，文件可能损坏或音轨缺失")
 
         # 2. Whisper 转写
         transcribe_result = self._transcribe_with_words(audio_path)
@@ -300,7 +337,11 @@ class VideoEditService:
         if not word_timestamps:
             raise RuntimeError("转写未返回逐字时间戳，无法继续剪辑")
 
-        original_duration = float(word_timestamps[-1][2])
+        # 容器真实时长（ffprobe），而不是最后一个词的结束时间
+        original_duration = await asyncio.to_thread(self._probe_duration, video_path)
+        if not original_duration:
+            original_duration = float(word_timestamps[-1][2])
+            warnings.append("无法读取容器时长，原始时长按转写末尾估算")
 
         repo.update_status(
             task_id,
@@ -308,6 +349,8 @@ class VideoEditService:
             transcript=transcript,
             word_timestamps=word_timestamps,
             original_duration=original_duration,
+            stage="analyzing",
+            progress=40,
         )
 
         # =================================================================
@@ -315,7 +358,13 @@ class VideoEditService:
         # =================================================================
         dead_silence_removed: List[Dict[str, Any]] = []
         if cfg.pause_threshold > 0:
-            dead_silence_removed = self._detect_dead_silence(word_timestamps, original_duration, cfg)
+            # ffmpeg silencedetect（真实音频能量）+ 转写覆盖推断，取并集
+            audio_silences = await asyncio.to_thread(
+                self._detect_silence_ffmpeg, audio_path, cfg
+            )
+            dead_silence_removed = self._detect_dead_silence(
+                word_timestamps, original_duration, cfg, audio_silences
+            )
             logger.info(f"检测到 {len(dead_silence_removed)} 段死沉默: {[(r['start'], r['end']) for r in dead_silence_removed]}")
 
         # =================================================================
@@ -361,12 +410,18 @@ class VideoEditService:
             kept_segments = self._apply_segment_gap(kept_segments)
 
         # =================================================================
-        # FFmpeg 剪切拼接
+        # 切点保护：首尾外扩 cut_padding 防"吃字"，相邻 < merge_gap 合并防碎切
         # =================================================================
+        kept_segments = self._pad_and_merge_segments(kept_segments, original_duration, cfg)
+
+        # =================================================================
+        # FFmpeg 单次转码剪切拼接（含 20ms 边缘淡入淡出防爆音）
+        # =================================================================
+        repo.update_status(task_id, "processing", stage="cutting", progress=70)
         output_filename = f"edited_{task_id}.mp4"
         output_video_path = os.path.join(self.upload_dir, output_filename)
         cut_ok = await asyncio.to_thread(
-            self._ffmpeg_cut_concat, video_path, kept_segments, output_video_path
+            self._ffmpeg_cut_single_pass, video_path, kept_segments, output_video_path
         )
         if not cut_ok:
             raise RuntimeError("FFmpeg 剪切拼接失败")
@@ -405,6 +460,11 @@ class VideoEditService:
 
         final_duration = sum(end - start for start, end in kept_segments)
 
+        # 降质告警随结果透出（前端展示"N 段分析失败，已保守保留"）
+        if warnings:
+            llm_reasoning = dict(llm_reasoning or {})
+            llm_reasoning["warnings"] = warnings
+
         repo.update_status(
             task_id,
             "completed",
@@ -417,6 +477,8 @@ class VideoEditService:
             subtitle_path=subtitle_path if srt_ok else None,
             subtitle_format=self.subtitle_format if srt_ok else None,
             final_duration=final_duration,
+            progress=100,
+            stage="done",
         )
         return {"status": "completed"}
 
@@ -433,17 +495,37 @@ class VideoEditService:
         reasoning: List[Dict[str, Any]] = []
 
         # ---- 规则层：filler 句、口吃、无效开头/结尾 ----
-        for s in sentences:
-            reason = self._sentence_filler_reason(s, cfg)
-            if reason:
-                delete_ids.append(s["id"])
-                reasoning.append({
-                    "batch_start_id": s["id"],
-                    "batch_end_id": s["id"],
-                    "delete_ids": [s["id"]],
-                    "reasons": {str(s["id"]): reason},
-                    "source": "rule",
-                })
+        # llm_mode=primary 时规则不先行删除（全部交给 LLM 判断，LLM 是主决策）；
+        # auxiliary 时规则先删明显的，LLM 只复核剩余的。
+        if cfg.llm_mode != "primary":
+            for s in sentences:
+                reason = self._sentence_filler_reason(s, cfg)
+                if reason:
+                    delete_ids.append(s["id"])
+                    reasoning.append({
+                        "batch_start_id": s["id"],
+                        "batch_end_id": s["id"],
+                        "delete_ids": [s["id"]],
+                        "reasons": {str(s["id"]): reason},
+                        "source": "rule",
+                    })
+
+        # ---- 语义重说检测（说错重说）----
+        # 相邻句子文本高度相似（≥阈值）→ 前一句视为"说错了重说"候选删除。
+        # 与逐字重复的口吃不同：这里抓的是换词重述（"今天讲三个方法…今天分享三个技巧"）。
+        # retake_threshold=0 时关闭（conservative 档不做，避免误删真内容）。
+        if cfg.retake_threshold > 0:
+            retake_ids, retake_reasons = self._detect_retakes(sentences, cfg.retake_threshold)
+            for rid in retake_ids:
+                if rid not in delete_ids:
+                    delete_ids.append(rid)
+                    reasoning.append({
+                        "batch_start_id": rid,
+                        "batch_end_id": rid,
+                        "delete_ids": [rid],
+                        "reasons": {str(rid): retake_reasons[rid]},
+                        "source": "retake",
+                    })
 
         # ---- LLM 辅助判断 ----
         if cfg.llm_mode != "off":
@@ -453,6 +535,32 @@ class VideoEditService:
             reasoning.extend(llm_r)
 
         return sorted(set(delete_ids)), reasoning
+
+    def _detect_retakes(
+        self, sentences: List[Dict[str, Any]], threshold: float = 0.7
+    ) -> Tuple[List[int], Dict[int, str]]:
+        """语义重说检测：相邻句 SequenceMatcher 相似度 ≥ threshold → 前句候选删除。
+
+        只比较相邻对（重说通常紧跟），跳过后续仍相似的误伤（保留最后一遍）。
+        """
+        from difflib import SequenceMatcher
+        delete_ids: List[int] = []
+        reasons: Dict[int, str] = {}
+
+        def _norm(t: str) -> str:
+            return (t or "").strip().rstrip("。！？.!?;；,，").replace(" ", "")
+
+        for i in range(len(sentences) - 1):
+            cur, nxt = sentences[i], sentences[i + 1]
+            a, b = _norm(cur["text"]), _norm(nxt["text"])
+            # 太短的句子不做相似度判断（"好的"/"嗯"这类误判率高）
+            if len(a) < 6 or len(b) < 6:
+                continue
+            ratio = SequenceMatcher(None, a, b).ratio()
+            if ratio >= threshold:
+                delete_ids.append(cur["id"])
+                reasons[cur["id"]] = f"疑似重说（与下一句相似度 {ratio:.0%}）"
+        return delete_ids, reasons
 
     def _sentence_filler_reason(self, s: Dict[str, Any], cfg: VideoEditConfig) -> Optional[str]:
         """判断句子是否为 filler，是则返回原因。"""
@@ -528,14 +636,62 @@ class VideoEditService:
 
     # ==================== 第0层：音频级死沉默检测 ====================
 
+    def _detect_silence_ffmpeg(
+        self,
+        audio_path: str,
+        cfg: VideoEditConfig,
+    ) -> List[Dict[str, Any]]:
+        """ffmpeg silencedetect 真实音频静音检测（-35dB 阈值）。
+
+        与转写覆盖推断互补：笑声/音乐/轻语有声音但不构成"沉默"，不会被误杀；
+        真正的静音段（忘词、离场、设备未关）被精确框出。
+        """
+        if not audio_path or not os.path.isfile(audio_path):
+            return []
+        min_d = max(cfg.pause_threshold, 0.5)
+        cmd = [
+            "ffmpeg", "-i", audio_path,
+            "-af", f"silencedetect=noise={cfg.silence_noise_db}dB:d={min_d}",
+            "-f", "null", "-",
+        ]
+        try:
+            result = subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300,
+            )
+            output = result.stderr.decode(errors="ignore")
+        except Exception as e:
+            logger.warning(f"silencedetect 执行失败: {e}")
+            return []
+
+        silences = []
+        current_start = None
+        for line in output.splitlines():
+            m_start = re.search(r"silence_start:\s*([\d.]+)", line)
+            m_end = re.search(r"silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)", line)
+            if m_start:
+                current_start = float(m_start.group(1))
+            elif m_end and current_start is not None:
+                end = float(m_end.group(1))
+                dur = float(m_end.group(2))
+                silences.append({
+                    "start": current_start,
+                    "end": end,
+                    "text": "（静音）",
+                    "reason": f"音频静音 {dur:.1f}s",
+                })
+                current_start = None
+        logger.info(f"silencedetect 检出 {len(silences)} 段音频静音")
+        return silences
+
     def _detect_dead_silence(
         self,
         word_timestamps: List[List[Any]],
         original_duration: float,
         cfg: VideoEditConfig,
+        audio_silences: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
-        检测 Whisper 未转写的空白区域（死沉默）。
+        检测 Whisper 未转写的空白区域（死沉默），并与 ffmpeg 音频静音检测取并集。
         思路：word_timestamps 覆盖的时间轴如果有 gap >= pause_threshold，
         说明这段时间 Whisper 没识别出任何词（静音或噪音），应该删除。
         """
@@ -591,7 +747,27 @@ class VideoEditService:
                 "reason": f"尾部死沉默 {tail_silence:.1f}s",
             })
 
+        # 与 ffmpeg 音频静音检测取并集（重叠区间合并，避免重复删除）
+        if audio_silences:
+            removed.extend(audio_silences)
+            removed = self._merge_interval_dicts(removed)
+
         return removed
+
+    @staticmethod
+    def _merge_interval_dicts(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """按 start 排序后合并重叠/相邻的删除区间"""
+        if not items:
+            return items
+        sorted_items = sorted(items, key=lambda x: x["start"])
+        merged = [dict(sorted_items[0])]
+        for item in sorted_items[1:]:
+            last = merged[-1]
+            if item["start"] <= last["end"] + 0.05:
+                last["end"] = max(last["end"], item["end"])
+            else:
+                merged.append(dict(item))
+        return merged
 
     def _subtract_removed_from_kept(
         self,
@@ -801,7 +977,7 @@ class VideoEditService:
                     prev_w = seg_words[i - 1][1][0] if i > 0 else ""
                     next_w = seg_words[i + 1][1][0] if i < len(seg_words) - 1 else ""
                     if (len(prev_w) > 2 and len(next_w) > 2 and
-                            word in {"嗯", "啊", "呃", "哦", "哎", "唉", "欸", "这个", "那个", "然后", "就是"}):
+                            word in {"嗯", "啊", "呃", "哦", "哎", "唉", "欸", "嗐", "啧", "喔", "噢", "诶", "哼", "这个", "那个", "然后", "就是"}):
                         removed.append({
                             "start": w_start,
                             "end": w_end,
@@ -831,12 +1007,13 @@ class VideoEditService:
 
 你的任务是找出其中应该删除的词。删除标准：
 - 语气词：嗯、啊、呃、哦、哎、唉、欸、哈、嗨
+- 气口音/呼吸声/杂声：嗐、啧、喔、噢、诶、哼、嗯哼、咳、咳咳、嘶、呼
 - 口头禅/无意义填充：那个、就是、然后（单独作停顿使用时）、其实、反正
 - 口吃重复：连续出现 2 次以上的相同单字
 
 注意：
-- 有实际意义的词不要删（如"然后"在句中作连词、"那个"在句中作代词）
-- 只删真正无意义的填充词，不要过度删除
+- 有实际意义的词不要删（如"然后"在句中作连词、"那个"在句中作代词、"哈"在"哈尔滨"这类词中）
+- 只删真正无意义的填充词和杂声，宁可漏删也不要误删有信息量的词
 - 如果整段都很自然流畅，返回空列表
 
 词列表：
@@ -957,14 +1134,16 @@ class VideoEditService:
 
 {tone}的情况：
 - 只有 1-3 个字、单独成句的（如 "嗯。"、"啊。"、"那个。"、"就是。"、"好吧。"）
+- 气口音/呼吸声/叹气单独成句的（如 "嗐。"、"啧。"、"唉。"、"咳。"）
 - 明显卡壳/重复（如 "那个那个"、"对对对"、"我我"）
 - 长停顿后的开场词（如长停顿后单独一个 "好"、"那"）
 - 思考犹豫词（如 "怎么说呢"、"你知道吧"、"说实话"）
 
-**不要删除**的情况：
+**不要删除**的情况（宁可漏删，不可误删）：
 - 包含实质内容词（动词、名词、形容词）的句子
 - 衔接词单独出现（"然后"、"所以"、"因为"用作逻辑连接）
 - 上下文衔接片段
+- 语义完整的例子、类比、口头禅式表达（"你懂的"在正式讲解中可能是风格而非废话）
 
 **判断策略**：
 - aggressive 模式：宁可误删，不可漏删。1-5 字且语义单薄 → 倾向删除；含实质内容 → 永远保留
@@ -1167,61 +1346,115 @@ class VideoEditService:
         kept_segments: List[Tuple[float, float]],
         output_video: str,
     ) -> bool:
-        """FFmpeg 逐段剪切 + concat 拼接"""
+        """兼容包装：旧名保留（reapply 路径在用），实际走单次转码"""
+        return self._ffmpeg_cut_single_pass(input_video, kept_segments, output_video)
+
+    def _ffmpeg_cut_single_pass(
+        self,
+        input_video: str,
+        kept_segments: List[Tuple[float, float]],
+        output_video: str,
+    ) -> bool:
+        """FFmpeg 单次转码剪切拼接（filter_complex trim + concat）。
+
+        相比旧的"逐段转码 + concat 再转码"：
+        - 只转码一次，消除两代画质损失（CRF 20 保质量）
+        - 每段首尾 20ms 音频淡入淡出，拼接处防爆音
+        - 无临时分段文件，速度更快
+        """
         if not kept_segments:
             return False
-        temp_dir = os.path.join(self.upload_dir, f"temp_{uuid.uuid4().hex[:8]}")
-        os.makedirs(temp_dir, exist_ok=True)
+
+        filter_parts = []
+        concat_inputs = []
+        for idx, (start, end) in enumerate(kept_segments):
+            dur = max(end - start, 0.02)
+            fade_out_st = max(dur - 0.02, 0)
+            filter_parts.append(
+                f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS[v{idx}]"
+            )
+            filter_parts.append(
+                f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.02,afade=t=out:st={fade_out_st:.3f}:d=0.02[a{idx}]"
+            )
+            concat_inputs.append(f"[v{idx}][a{idx}]")
+
+        n = len(kept_segments)
+        if n == 1:
+            map_args = ["-map", "[v0]", "-map", "[a0]"]
+            filter_graph = ";".join(filter_parts)
+        else:
+            filter_graph = ";".join(filter_parts) + (
+                ";" + "".join(concat_inputs) + f"concat=n={n}:v=1:a=1[outv][outa]"
+            )
+            map_args = ["-map", "[outv]", "-map", "[outa]"]
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_video,
+            "-filter_complex", filter_graph,
+            *map_args,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:a", "aac",
+            "-movflags", "+faststart",
+            output_video,
+        ]
         try:
-            segment_files = []
-            for idx, (start, end) in enumerate(kept_segments):
-                seg_path = os.path.join(temp_dir, f"seg_{idx:04d}.mp4")
-                cmd = [
-                    "ffmpeg", "-y",
-                    "-ss", f"{start:.3f}",
-                    "-to", f"{end:.3f}",
-                    "-i", input_video,
-                    "-c:v", "libx264", "-preset", "fast",
-                    "-c:a", "aac",
-                    "-avoid_negative_ts", "make_zero",
-                    seg_path,
-                ]
-                result = subprocess.run(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300
-                )
-                if result.returncode != 0:
-                    logger.error(f"FFmpeg 剪切失败 idx={idx}: {result.stderr.decode(errors='ignore')[:300]}")
-                    return False
-                segment_files.append(seg_path)
-
-            # concat demuxer：list 里写 basename，ffmpeg 自动去同目录找
-            list_file = os.path.join(temp_dir, "concat_list.txt")
-            with open(list_file, "w", encoding="utf-8") as f:
-                for p in segment_files:
-                    f.write(f"file '{os.path.basename(p)}'\n")
-
-            cmd = [
-                "ffmpeg", "-y",
-                "-f", "concat", "-safe", "0",
-                "-i", list_file,
-                "-c:v", "libx264", "-preset", "fast",
-                "-c:a", "aac",
-                output_video,
-            ]
             result = subprocess.run(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=900
             )
             if result.returncode != 0:
-                full_err = result.stderr.decode(errors='ignore')
-                logger.error(f"FFmpeg 拼接失败: {full_err[:500]}")
+                err = result.stderr.decode(errors='ignore')[:500]
+                logger.error(f"FFmpeg 单次转码剪切失败: {err}")
                 return False
             return True
+        except subprocess.TimeoutExpired:
+            logger.error(f"FFmpeg 剪切超时: {input_video}")
+            return False
         except Exception as e:
             logger.error(f"FFmpeg 处理异常: {e}", exc_info=True)
             return False
-        finally:
-            import shutil
-            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    # ==================== 容器探测 & 切点保护 ====================
+
+    def _probe_duration(self, video_path: str) -> Optional[float]:
+        """ffprobe 读容器真实时长（秒），失败返回 None"""
+        try:
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", video_path],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+            )
+            return float(result.stdout.decode().strip())
+        except Exception as e:
+            logger.warning(f"ffprobe 读时长失败 {video_path}: {e}")
+            return None
+
+    def _pad_and_merge_segments(
+        self,
+        segments: List[Tuple[float, float]],
+        duration: float,
+        cfg: VideoEditConfig,
+    ) -> List[Tuple[float, float]]:
+        """切点保护：首尾外扩 cfg.cut_padding（防吃字）+ 相邻 < cfg.merge_gap 合并（防碎切）。
+
+        外扩后段与段可能重叠，统一做一遍排序+重叠/邻近合并。
+        """
+        if not segments:
+            return segments
+        padded = [
+            (max(0.0, s - cfg.cut_padding), min(duration, e + cfg.cut_padding))
+            for s, e in segments
+        ]
+        padded.sort()
+        merged = [list(padded[0])]
+        for s, e in padded[1:]:
+            last = merged[-1]
+            if s <= last[1] + cfg.merge_gap:
+                last[1] = max(last[1], e)
+            else:
+                merged.append([s, e])
+        return [(s, e) for s, e in merged]
 
     # ==================== 字幕 ====================
 
@@ -1232,7 +1465,20 @@ class VideoEditService:
         output_path: str,
         fmt: str = "srt",
     ) -> bool:
-        """生成 SRT 字幕"""
+        """生成 SRT 字幕（时间戳重映射到剪辑后时间轴，与成片严格同步）"""
+        # 时间重映射：原始时间 → 剪辑后时间（按保留段累计偏移）
+        offsets = []
+        acc = 0.0
+        for seg_s, seg_e in kept_segments:
+            offsets.append((seg_s, seg_e, acc))
+            acc += seg_e - seg_s
+
+        def remap(t: float) -> Optional[float]:
+            for seg_s, seg_e, seg_acc in offsets:
+                if seg_s <= t <= seg_e:
+                    return seg_acc + (t - seg_s)
+            return None
+
         kept_words: List[List[Any]] = []
         for entry in word_timestamps:
             _, start, end = entry[0], float(entry[1]), float(entry[2])
@@ -1247,6 +1493,7 @@ class VideoEditService:
         chunks = self._chunk_words_for_subtitle(kept_words)
 
         def fmt_time(sec: float) -> str:
+            sec = max(0.0, sec)
             h = int(sec // 3600)
             m = int((sec % 3600) // 60)
             s = int(sec % 60)
@@ -1255,16 +1502,21 @@ class VideoEditService:
 
         try:
             with open(output_path, "w", encoding="utf-8") as f:
-                for idx, chunk in enumerate(chunks, 1):
-                    start = float(chunk[0][1])
-                    end = float(chunk[-1][2])
+                seq = 0
+                for chunk in chunks:
+                    start = remap(float(chunk[0][1]))
+                    end = remap(float(chunk[-1][2]))
+                    # 词恰好落在被切掉的边界（padding 区）时跳过该块
+                    if start is None or end is None:
+                        continue
                     text = "".join(w[0] for w in chunk).strip()
                     if not text:
                         continue
-                    f.write(f"{idx}\n")
+                    seq += 1
+                    f.write(f"{seq}\n")
                     f.write(f"{fmt_time(start)} --> {fmt_time(end)}\n")
                     f.write(f"{text}\n\n")
-            return True
+            return seq > 0
         except Exception as e:
             logger.error(f"字幕生成失败: {e}")
             return False
@@ -1328,11 +1580,15 @@ class VideoEditService:
                 "转写引擎不可用：AI 剪辑必须依赖真实逐字稿 + 时间戳，"
                 "mock 数据会导致剪切错位。请检查 Whisper / 火山引擎配置。"
             )
+        # model/language 在底层引擎（WhisperLocalEngine）上，不在 Manager 上
+        inner = getattr(self.transcribe_engine, "engine", None)
+        model = getattr(inner, "model_name", None) or "base"
+        language = getattr(inner, "language", None) or "zh"
         return self.transcribe_engine.transcribe(
             audio_path,
             word_timestamps=True,
-            model=self.transcribe_engine.model_name,
-            language=self.transcribe_engine.language,
+            model=model,
+            language=language,
         )
 
     def task_exists(self, task_id: str) -> bool:
@@ -1551,7 +1807,11 @@ class VideoEditService:
     def _build_response(self, task: Any) -> VideoEditResponse:
         kept = None
         if task.kept_segments:
-            kept = [VideoEditSegment(start=s, end=e) for s, e in task.kept_segments]
+            # v5：保留段带上文字（从词时间戳聚合），前端不再显示「（无文字）」
+            kept = []
+            for s, e in task.kept_segments:
+                text = self._words_text_in_range(task.word_timestamps, s, e) if task.word_timestamps else ""
+                kept.append(VideoEditSegment(start=s, end=e, text=text or None))
         removed = None
         if task.removed_segments:
             removed = [
@@ -1563,6 +1823,15 @@ class VideoEditService:
                 )
                 for seg in task.removed_segments
             ]
+        # llm_reasoning 里附带的降质告警透出
+        warnings = None
+        if isinstance(task.llm_reasoning, dict):
+            warnings = task.llm_reasoning.get("warnings")
+        elif isinstance(task.llm_reasoning, list):
+            for item in task.llm_reasoning:
+                if isinstance(item, dict) and item.get("warnings"):
+                    warnings = item["warnings"]
+                    break
         return VideoEditResponse(
             task_id=task.task_id,
             status=task.status,
@@ -1578,4 +1847,75 @@ class VideoEditService:
             original_duration=task.original_duration,
             final_duration=task.final_duration,
             error=task.error,
+            progress=task.progress,
+            stage=task.stage,
+            warnings=warnings,
         )
+
+    @staticmethod
+    def _words_text_in_range(word_timestamps: List[List[Any]], start: float, end: float) -> str:
+        """聚合时间范围内所有词的文本（保留段补文字用）"""
+        words = [
+            w[0] for w in (word_timestamps or [])
+            if float(w[1]) >= start - 0.05 and float(w[2]) <= end + 0.05
+        ]
+        return "".join(words).strip()
+
+    async def extract_segment_audio(self, task: Any, start: float, end: float) -> Optional[str]:
+        """按需切出任务源视频某段的音频（逐段试听用），带磁盘缓存。
+
+        Returns: 生成的 m4a 路径；源文件缺失/切失败返回 None
+        """
+        src = task.source_video_path
+        if start < 0 or end <= start or end - start > 60:
+            raise ValueError("片段时长非法（0 < 时长 ≤ 60s）")
+        if not src or not os.path.isfile(src):
+            return None
+
+        seg_dir = os.path.join(self.upload_dir, "segments")
+        os.makedirs(seg_dir, exist_ok=True)
+        out_path = os.path.join(seg_dir, f"{task.task_id}_{start:.2f}_{end:.2f}.m4a")
+        if os.path.isfile(out_path):
+            return out_path
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{start:.3f}", "-to", f"{end:.3f}",
+            "-i", src,
+            "-vn", "-c:a", "aac", "-b:a", "96k",
+            out_path,
+        ]
+        ok = await asyncio.to_thread(
+            lambda: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60).returncode == 0
+        )
+        return out_path if ok and os.path.isfile(out_path) else None
+
+
+def cleanup_old_video_edit_files(db: Session, days: int = 7) -> int:
+    """清理过期剪辑任务的磁盘文件（源视频/成片/预览/字幕/分段音频）。
+
+    任务记录保留（历史可查），文件删除后下载/预览端点如实 404。
+    返回删除的文件数。
+    """
+    from datetime import datetime, timedelta
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    old_tasks = db.query(VideoEditTaskTable).filter(
+        VideoEditTaskTable.created_at < cutoff
+    ).all()
+    removed = 0
+    for t in old_tasks:
+        for attr in ("source_video_path", "output_video_path", "preview_video_path", "subtitle_path"):
+            path = getattr(t, attr, None)
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                    removed += 1
+                except OSError as e:
+                    logger.warning(f"清理文件失败 {path}: {e}")
+            # 源文件保留路径（可能与其它任务共享），产物路径清空
+            if attr != "source_video_path":
+                setattr(t, attr, None)
+    db.commit()
+    if removed:
+        logger.info(f"剪辑任务磁盘清理：删除 {removed} 个过期文件（{len(old_tasks)} 个任务）")
+    return removed

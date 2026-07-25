@@ -60,8 +60,9 @@ async def generate_shoot_script(
     """
     user = current_user
 
-    # 检查配额
-    if not auth_service.check_quota(db, user.id, "generate_shoot_script"):
+    # 预扣配额（失败在 except 里退款，消除 check/deduct 间隙）
+    deducted, _ = auth_service.deduct_quota(db, user.id, "generate_shoot_script")
+    if not deducted:
         return error_response(
             code=ErrorCode.RATE_LIMIT_EXCEEDED,
             message=f"配额不足，当前余额: {user.quota_balance}",
@@ -69,8 +70,8 @@ async def generate_shoot_script(
         )
 
     try:
-        # 生成脚本
-        result = await shoot_script_service.generate(request)
+        # 生成脚本（并落库）
+        result = await shoot_script_service.generate(request, db=db, user_id=user.id)
 
         # 保存到内容库
         try:
@@ -92,20 +93,19 @@ async def generate_shoot_script(
             # 内容库保存失败不影响脚本生成，只记录日志
             logger.warning(f"保存脚本到内容库失败: {e}")
 
-        # 扣减配额
-        auth_service.deduct_quota(db, user.id, "generate_shoot_script")
-
         return success_response(
             data=result,
             message="生成拍摄脚本成功"
         )
     except ValueError as e:
+        auth_service.refund_quota(db, user.id, "generate_shoot_script")
         return error_response(
             code=ErrorCode.INVALID_INPUT,
             message=str(e),
             status_code=status.HTTP_400_BAD_REQUEST
         )
     except Exception as e:
+        auth_service.refund_quota(db, user.id, "generate_shoot_script")
         logger.error(f"生成拍摄脚本失败: {e}")
         return error_response(
             code=ErrorCode.INTERNAL_ERROR,
@@ -140,7 +140,7 @@ async def generate_shoot_script_stream(
     async def event_stream():
         nonlocal quota_deducted
         try:
-            async for event in shoot_script_service.generate_stream(request):
+            async for event in shoot_script_service.generate_stream(request, db=db, user_id=current_user.id):
                 if event.get("type") == "content":
                     yield "data: " + json.dumps({
                         "choices": [{"delta": {"content": event["delta"]}}]
@@ -183,17 +183,18 @@ async def generate_shoot_script_stream(
 @router.get("/{script_id}")
 async def get_shoot_script(
     script_id: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
 ):
     """
-    获取拍摄脚本
+    获取拍摄脚本（仅归属用户可见）
     """
     try:
-        script = shoot_script_service.get_script(script_id)
+        script = shoot_script_service.get_script(script_id, db=db, user_id=current_user.id)
         if not script:
             return error_response(
                 code=ErrorCode.NOT_FOUND,
-                message="脚本不存在",
+                message="脚本不存在或无权访问",
                 status_code=status.HTTP_404_NOT_FOUND
             )
 
@@ -210,13 +211,55 @@ async def get_shoot_script(
         )
 
 
+@router.post("/regenerate-shot")
+async def regenerate_shot(
+    request: dict,
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
+):
+    """局部重生单个镜头（保留其它镜头，配额 2）"""
+    script_id = (request or {}).get("script_id", "")
+    shot_number = (request or {}).get("shot_number")
+    if not script_id or not isinstance(shot_number, int):
+        return error_response(
+            code=ErrorCode.INVALID_INPUT,
+            message="script_id 和 shot_number 必填",
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+    deducted, _ = auth_service.deduct_quota(db, current_user.id, "regenerate_shot")
+    if not deducted:
+        return error_response(
+            code=ErrorCode.RATE_LIMIT_EXCEEDED,
+            message=f"配额不足，当前余额: {current_user.quota_balance}",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS
+        )
+
+    try:
+        result = await shoot_script_service.regenerate_shot(
+            script_id, shot_number, db=db, user_id=current_user.id,
+        )
+        return success_response(data=result, message=f"镜头 {shot_number} 重生成功")
+    except ValueError as e:
+        auth_service.refund_quota(db, current_user.id, "regenerate_shot")
+        msg = str(e)
+        code = ErrorCode.NOT_FOUND if "不存在" in msg else ErrorCode.INVALID_INPUT
+        code_status = status.HTTP_404_NOT_FOUND if "不存在" in msg else status.HTTP_400_BAD_REQUEST
+        return error_response(code=code, message=msg, status_code=code_status)
+    except Exception as e:
+        auth_service.refund_quota(db, current_user.id, "regenerate_shot")
+        logger.error(f"镜头重生失败: {e}")
+        return error_response(code=ErrorCode.INTERNAL_ERROR, message=f"镜头重生失败: {e}", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 @router.post("/export")
 async def export_shoot_script(
     request: ScriptExportRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
 ):
     """
-    导出拍摄脚本
+    导出拍摄脚本（仅归属用户可导出）
 
     支持格式：
     - json: JSON格式
@@ -224,11 +267,11 @@ async def export_shoot_script(
     - csv: CSV格式
     """
     try:
-        script = shoot_script_service.get_script(request.script_id)
+        script = shoot_script_service.get_script(request.script_id, db=db, user_id=current_user.id)
         if not script:
             return error_response(
                 code=ErrorCode.NOT_FOUND,
-                message="脚本不存在",
+                message="脚本不存在或无权访问",
                 status_code=status.HTTP_404_NOT_FOUND
             )
 

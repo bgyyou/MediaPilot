@@ -10,7 +10,7 @@ export const getCurrentUser = () => {
   if (saved) {
     try {
       return JSON.parse(saved)
-    } catch (e) {
+    } catch {
       return null
     }
   }
@@ -130,7 +130,7 @@ export const refreshToken = async () => {
         logout()
         return null
       }
-    } catch (error) {
+    } catch {
       logout()
       return null
     } finally {
@@ -144,6 +144,32 @@ export const refreshToken = async () => {
 // 登出
 export const logout = () => {
   localStorage.removeItem('mediapilot-user')
+}
+
+// 从后端拉取最新用户信息（配额余额等），同步到本地存储
+// 未登录或请求失败时返回 null（不改变本地状态，由调用方决定如何处理）
+export const fetchCurrentUser = async () => {
+  const user = getCurrentUser()
+  if (!user || !user.token) return null
+  try {
+    const response = await fetch(`${AUTH_BASE}/me`, {
+      headers: { 'Authorization': `Bearer ${user.token}` },
+    })
+    const result = await response.json()
+    if (response.ok && result.success && result.data) {
+      const merged = {
+        ...user,
+        username: result.data.username ?? user.username,
+        email: result.data.email ?? user.email,
+        quota_balance: result.data.quota_balance ?? user.quota_balance,
+      }
+      saveUser(merged)
+      return merged
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 // 判断当前用户是否是管理员

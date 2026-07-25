@@ -2,35 +2,68 @@
  * MediaPilot 主应用组件
  *
  * 职责：
- * - 管理全局状态（登录、主题、页面切换）
- * - 处理滚动动画和页面导航
- * - 整合 Hero 页面和内容页面
+ * - 管理全局状态（登录、主题）
+ * - 路由：`/` = Hero 落地页，`/:tabId` = ContentPage 功能页（见 routes/route_paths.js）
+ * - 处理跨页跳转事件和登录弹窗
  */
 import { useState, useEffect } from 'react'
 import { AnimatePresence } from 'framer-motion'
+import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom'
 
 import HeroSection from './pages/HeroSection'
 import ContentPage from './components/layout/ContentPage'
 import LoginPage from './pages/LoginPage'
 import AIChat from './components/ai/AIChat'
+import Toast from './components/common/Toast'
 
 import TABS, { ROUTE_PATHS } from './routes'
-import { getCurrentUser, logout } from './services/auth'
+import { getCurrentUser, fetchCurrentUser, logout } from './services/auth'
 import { useHotTopic } from './contexts/HotTopicContext.jsx'
 
-const DEFAULT_TAB = ROUTE_PATHS.SHOOT_SCRIPT
+const VALID_TABS = Object.values(ROUTE_PATHS)
+
+/**
+ * 功能页路由：tabId 必须命中 ROUTE_PATHS，否则重定向回落地页
+ */
+function ContentRoute({ currentUser, onLoginClick, onLogout }) {
+  const { tabId } = useParams()
+  const navigate = useNavigate()
+
+  if (!VALID_TABS.includes(tabId)) {
+    return <Navigate to="/" replace />
+  }
+
+  return (
+    <ContentPage
+      tabs={TABS}
+      activeTab={tabId}
+      onTabChange={(tab) => navigate(`/${tab}`)}
+      currentUser={currentUser}
+      onLoginClick={onLoginClick}
+      onLogout={onLogout}
+      onLogoClick={() => {
+        navigate('/')
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }}
+    />
+  )
+}
 
 function App() {
-  const [activeTab, setActiveTab] = useState(DEFAULT_TAB)
-  const [isHeroPage, setIsHeroPage] = useState(true)
   const [currentUser, setCurrentUser] = useState(() => getCurrentUser())
   const [showLoginModal, setShowLoginModal] = useState(false)
+  const navigate = useNavigate()
+  const location = useLocation()
   const { setActiveHotTopic } = useHotTopic()
 
-  const handleFeatureClick = (tabId) => {
-    setActiveTab(tabId)
-    setIsHeroPage(false)
-  }
+  // 挂载时拉取最新用户信息（配额余额等），让 Header 显示真实余额
+  useEffect(() => {
+    if (!currentUser) return
+    fetchCurrentUser().then((fresh) => {
+      if (fresh) setCurrentUser(fresh)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // C1: 监听跨页面跳转事件（带 hot topic 数据）—— 热点卡点"去生成文案/脚本"触发
   useEffect(() => {
@@ -40,17 +73,11 @@ function App() {
       if (hotTopic) {
         setActiveHotTopic(hotTopic)
       }
-      setActiveTab(tab)
-      setIsHeroPage(false)
+      navigate(`/${tab}`)
     }
     window.addEventListener('tab-change-with-data', handler)
     return () => window.removeEventListener('tab-change-with-data', handler)
-  }, [setActiveHotTopic])
-
-  const scrollToHero = () => {
-    setIsHeroPage(true)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+  }, [navigate, setActiveHotTopic])
 
   const handleLogin = (user) => {
     setCurrentUser(user)
@@ -72,25 +99,29 @@ function App() {
   return (
     <div className="app">
       <AnimatePresence mode="wait">
-        {isHeroPage ? (
-          <HeroSection
-            key="hero"
-            currentUser={currentUser}
-            onLoginClick={() => setShowLoginModal(true)}
-            onFeatureClick={handleFeatureClick}
+        <Routes location={location} key={location.pathname === '/' ? 'hero' : 'content'}>
+          <Route
+            path="/"
+            element={
+              <HeroSection
+                currentUser={currentUser}
+                onLoginClick={() => setShowLoginModal(true)}
+                onFeatureClick={(tabId) => navigate(`/${tabId}`)}
+              />
+            }
           />
-        ) : (
-          <ContentPage
-            key="content"
-            tabs={TABS}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            currentUser={currentUser}
-            onLoginClick={() => setShowLoginModal(true)}
-            onLogout={handleLogout}
-            onLogoClick={scrollToHero}
+          <Route
+            path="/:tabId"
+            element={
+              <ContentRoute
+                currentUser={currentUser}
+                onLoginClick={() => setShowLoginModal(true)}
+                onLogout={handleLogout}
+              />
+            }
           />
-        )}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
       </AnimatePresence>
 
       {/* 登录弹窗 */}
@@ -160,6 +191,7 @@ function App() {
       </AnimatePresence>
 
       <AIChat />
+      <Toast />
     </div>
   )
 }

@@ -2,7 +2,7 @@
 E2E 测试 — 跨模块认证集成
 验证认证状态贯穿多个模块的正确行为
 """
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 class TestAuthFlowAcrossModules:
@@ -20,9 +20,10 @@ class TestAuthFlowAcrossModules:
         token = reg.json()["data"]["token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # 2. 内容生成（mock AI 避免真实 API 调用）
+        # 2. 内容生成（mock AI 避免真实 API 调用；AI 可用时正常 200）
         with patch("backend.api.content.ai_manager") as mock_ai:
-            mock_ai.is_available.return_value = False
+            mock_ai.is_available.return_value = True
+            mock_ai.generate_content_script = AsyncMock(return_value={"script": [], "copywriting": {}})
             gen = client.post("/api/v1/content/generate", json={
                 "topic": "测试主题"
             }, headers=headers)

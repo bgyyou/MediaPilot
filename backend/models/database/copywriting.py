@@ -32,6 +32,8 @@ class CopywritingTable(Base):
     content = Column(Text, nullable=True)
     mode = Column(String(20), nullable=True)  # from_zero, hotspot, rewrite
     persona = Column(String(500), nullable=True)
+    # 版本链：rewrite/局部重生产生的版本指向源文案 copywriting_id
+    parent_id = Column(String(100), nullable=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     created_at = Column(DateTime, server_default=func.now())
 

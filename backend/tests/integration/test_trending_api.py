@@ -333,7 +333,8 @@ class TestTrendingExportAPI:
         """测试导出CSV格式"""
         response = client.get(
             "/api/v1/trending/export",
-            params={"keyword": "AI", "format": "csv"}
+            params={"keyword": "AI", "format": "csv"},
+            headers=auth_headers,
         )
 
         # 导出可能成功或失败，取决于mock数据
@@ -345,7 +346,8 @@ class TestTrendingExportAPI:
         """测试导出Excel格式"""
         response = client.get(
             "/api/v1/trending/export",
-            params={"keyword": "AI", "format": "xlsx"}
+            params={"keyword": "AI", "format": "xlsx"},
+            headers=auth_headers,
         )
 
         # 导出可能成功或失败
@@ -358,7 +360,8 @@ class TestTrendingExportAPI:
         """测试无效的导出格式"""
         response = client.get(
             "/api/v1/trending/export",
-            params={"keyword": "AI", "format": "invalid"}
+            params={"keyword": "AI", "format": "invalid"},
+            headers=auth_headers,
         )
 
         # 无效格式应该返回错误
@@ -368,7 +371,8 @@ class TestTrendingExportAPI:
         """测试缺少关键词的导出"""
         response = client.get(
             "/api/v1/trending/export",
-            params={"format": "csv"}
+            params={"format": "csv"},
+            headers=auth_headers,
         )
 
         # 缺少必要参数应该返回错误

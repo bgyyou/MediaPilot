@@ -7,8 +7,9 @@
  * - 底部 10% 间隔的时间刻度
  *
  * 让用户一眼看出哪些时段被剪掉了、为什么剪。
+ * onSeek(sec)：点击某个段时回调（用于联动预览播放器 seek 到该段起点）
  */
-export function TimelineBar({ keptSegments, removedSegments, originalDuration }) {
+export function TimelineBar({ keptSegments, removedSegments, originalDuration, onSeek }) {
   if (!originalDuration || originalDuration <= 0) return null
 
   const totalSec = originalDuration
@@ -74,6 +75,7 @@ export function TimelineBar({ keptSegments, removedSegments, originalDuration })
         {keptPct.map((seg, idx) => (
           <div
             key={`kept-${idx}`}
+            onClick={() => onSeek?.(seg.start)}
             style={{
               position: 'absolute',
               left: `${seg.leftPct}%`,
@@ -81,6 +83,7 @@ export function TimelineBar({ keptSegments, removedSegments, originalDuration })
               top: 0,
               bottom: 0,
               background: 'rgba(34, 197, 94, 0.55)',
+              cursor: onSeek ? 'pointer' : 'default',
             }}
             title={`保留 ${formatTime(seg.start)} → ${formatTime(seg.end)}`}
           />
@@ -89,6 +92,7 @@ export function TimelineBar({ keptSegments, removedSegments, originalDuration })
         {removedPct.map((seg, idx) => (
           <div
             key={`removed-${idx}`}
+            onClick={() => onSeek?.(seg.start)}
             style={{
               position: 'absolute',
               left: `${seg.leftPct}%`,
@@ -98,7 +102,7 @@ export function TimelineBar({ keptSegments, removedSegments, originalDuration })
               background: 'rgba(239, 68, 68, 0.7)',
               borderLeft: '1px solid rgba(255,255,255,0.3)',
               borderRight: '1px solid rgba(255,255,255,0.3)',
-              cursor: 'help',
+              cursor: onSeek ? 'pointer' : 'help',
             }}
             title={
               seg.reason

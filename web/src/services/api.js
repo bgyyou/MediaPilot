@@ -35,7 +35,7 @@ export const getConfig = () => {
   if (saved) {
     try {
       return JSON.parse(saved)
-    } catch (e) {
+    } catch {
       return DEFAULT_CONFIG
     }
   }
@@ -92,9 +92,9 @@ export async function request(path, options = {}) {
       return retryResponse.json()
     }
 
-    // 刷新失败，跳转登录
+    // 刷新失败，清登录态并回落地页（登录走 Modal，无独立登录路由）
     logout()
-    window.location.href = '/login'
+    window.location.href = '/'
     throw new Error('登录已过期，请重新登录')
   }
 

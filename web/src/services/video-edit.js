@@ -92,6 +92,7 @@ export async function getVideoEditSegments(taskId) {
 
 /**
  * 轮询任务直到完成/失败
+ * maxAttempts 由调用方按视频时长动态估算（默认 300 次 × 2s = 10 分钟）
  */
 export async function pollVideoEditTask(taskId, { onProgress, intervalMs = 2000, maxAttempts = 300 } = {}) {
   for (let i = 0; i < maxAttempts; i++) {
@@ -103,7 +104,7 @@ export async function pollVideoEditTask(taskId, { onProgress, intervalMs = 2000,
     }
     await new Promise((r) => setTimeout(r, intervalMs))
   }
-  throw new Error('处理超时，请稍后重试')
+  throw new Error('处理时间较长，可稍后在下方剪辑历史中查看结果')
 }
 
 /**

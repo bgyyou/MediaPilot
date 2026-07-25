@@ -2,16 +2,30 @@
 数据库配置
 """
 import logging
+import os
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, Session
 from typing import Generator
 
-from backend.config.settings import settings
+from backend.config.settings import settings, PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
+
+def _resolve_db_url(url: str) -> str:
+    """SQLite 相对路径锚定到项目根，避免随启动 CWD 漂移（systemd/Docker）。"""
+    prefix = "sqlite:///"
+    if url.startswith(prefix):
+        path = url[len(prefix):]
+        if path != ":memory:" and not os.path.isabs(path):
+            return prefix + os.path.join(PROJECT_ROOT, path)
+    return url
+
+
+DATABASE_URL = _resolve_db_url(settings.DATABASE_URL)
+
 # 创建引擎（生产用 PostgreSQL 时启用连接池；SQLite 用静态池避免线程问题）
-_is_sqlite = "sqlite" in settings.DATABASE_URL
+_is_sqlite = "sqlite" in DATABASE_URL
 engine_kwargs = {
     "pool_pre_ping": True,
     "pool_recycle": 1800,
@@ -27,7 +41,7 @@ else:
     engine_kwargs["max_overflow"] = 20
     engine_kwargs["pool_timeout"] = 30
 
-engine = create_engine(settings.DATABASE_URL, **engine_kwargs)
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 # SQLite 开启 WAL 模式以提升并发
 if _is_sqlite:

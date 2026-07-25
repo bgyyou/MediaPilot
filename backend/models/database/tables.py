@@ -297,6 +297,10 @@ class VideoEditTaskTable(Base):
     preview_video_path = Column(String(500), nullable=True)
     preview_size_bytes = Column(Integer, nullable=True)
 
+    # 实时进度（v5：真实进度条，替代前端假进度）
+    progress = Column(Integer, nullable=True, default=0)  # 0-100
+    stage = Column(String(20), nullable=True)  # queued/transcribing/analyzing/cutting/finalizing
+
     # 剪辑配置
     edit_config = Column(JSONColumn, nullable=True)   # VideoEditConfig 完整配置
 
@@ -320,3 +324,9 @@ class VideoEditTaskTable(Base):
         Index('idx_vedit_user_deleted', 'user_id', 'is_deleted'),
         Index('idx_vedit_created_at', 'created_at'),
     )
+
+
+# 独立文件定义的表统一在此注册，确保任何只 import tables 的路径（测试/迁移）
+# 都能拿到完整 metadata
+from .copywriting import CopywritingTable  # noqa: E402,F401
+from .shoot_script import ShootScriptTable  # noqa: E402,F401

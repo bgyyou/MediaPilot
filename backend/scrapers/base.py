@@ -24,9 +24,14 @@ class BaseScraper(ABC):
         )
 
     def _get_headers(self) -> Dict[str, str]:
-        """获取请求头"""
+        """获取请求头（固定现代桌面 Chrome UA 池随机，比 fake_useragent 全库随机更不易触发反爬）"""
+        ua = random.choice([
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        ])
         return {
-            "User-Agent": self.ua.random,
+            "User-Agent": ua,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "Accept-Encoding": "gzip, deflate",
@@ -81,13 +86,16 @@ class BaseScraper(ABC):
 
         # 设置默认值
         now = datetime.now()
+        # 热度诚实语义：无真实热度（None）时保持 None，float(None) 会直接炸掉整条数据
+        heat = topic.get("heat_value", topic.get("heat_index"))
+        heat_value = float(heat) if heat is not None else None
         return {
             "title": topic.get("title", ""),
             "summary": topic.get("summary", topic.get("description", "")),
             "source": topic.get("source", self.__class__.__name__.replace("Scraper", "")),
             "source_url": topic.get("source_url", topic.get("url", "")),
             "category": topic.get("category", ""),
-            "heat_value": float(topic.get("heat_value", topic.get("heat_index", 0))),
+            "heat_value": heat_value,
             "trend_direction": topic.get("trend_direction", topic.get("trend", "same")),
             "published_at": topic.get("published_at", now),
             "crawled_at": now,

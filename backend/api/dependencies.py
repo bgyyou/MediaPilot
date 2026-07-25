@@ -35,8 +35,35 @@ async def get_current_user(
             detail="缺少认证凭据",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return _resolve_user_from_token(credentials.credentials, db)
 
-    token = credentials.credentials
+
+async def get_current_user_flexible(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: Session = Depends(get_db),
+) -> UserTable:
+    """文件服务类端点专用：<video>/<audio>/<img> 标签无法携带 Bearer，
+    允许以 ?token=<jwt> 查询参数传递（JWT 本身即凭证，HTTPS 下安全）。
+
+    仅用于 media 文件下载/预览/试听端点，普通 API 仍用 get_current_user。
+    """
+    token = None
+    if credentials and credentials.credentials:
+        token = credentials.credentials
+    elif request.query_params.get("token"):
+        token = request.query_params["token"]
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="缺少认证凭据",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return _resolve_user_from_token(token, db)
+
+
+def _resolve_user_from_token(token: str, db: Session) -> UserTable:
+    """验签 + 取用户（两个认证依赖共用）"""
     try:
         payload = decode_token(token, expected_type="access")
     except PyJWTError as e:

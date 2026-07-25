@@ -1,15 +1,14 @@
 /**
  * 内容库 Hook
  */
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback } from 'react'
 import { contentLibraryService } from '../services/content-library'
 
 const CONTENT_TYPES = [
   { id: '', name: '全部类型' },
-  { id: 'script', name: '拍摄脚本' },
+  { id: 'shoot_script', name: '拍摄脚本' },
   { id: 'copywriting', name: '口播文案' },
-  { id: 'video', name: '视频' },
-  { id: 'audio', name: '音频' }
+  { id: 'video_edit', name: '视频剪辑' }
 ]
 
 export function useContentLibrary() {
@@ -74,12 +73,11 @@ export function useContentLibrary() {
 
   // 按类型聚合统计——后端没提供 /stats 端点，用列表数据本地算
   const computeStats = useCallback((list) => {
-    const stats = { total: list.length, scripts: 0, copywritings: 0, videos: 0, audios: 0 }
+    const stats = { total: list.length, scripts: 0, copywritings: 0, videos: 0 }
     for (const c of list) {
-      if (c.content_type === 'script') stats.scripts++
+      if (c.content_type === 'shoot_script') stats.scripts++
       else if (c.content_type === 'copywriting') stats.copywritings++
-      else if (c.content_type === 'video') stats.videos++
-      else if (c.content_type === 'audio') stats.audios++
+      else if (c.content_type === 'video_edit') stats.videos++
     }
     return stats
   }, [])

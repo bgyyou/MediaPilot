@@ -11,9 +11,12 @@ export const TABS = [
   { id: ROUTE_PATHS.SHOOT_SCRIPT, name: '拍摄脚本', icon: '🎬' },
   { id: ROUTE_PATHS.SUBSCRIPTION, name: '话题订阅', icon: '📬' },
   { id: ROUTE_PATHS.CONTENT_LIBRARY, name: '内容库', icon: '📚' },
+  { id: ROUTE_PATHS.TOPIC_HISTORY, name: '选题历史', icon: '🕘' },
   { id: ROUTE_PATHS.TRANSCRIPTION, name: '智能转录', icon: '🎙️' },
   { id: ROUTE_PATHS.VIDEO_ANALYSIS, name: '视频分析', icon: '📺' },
   { id: ROUTE_PATHS.VIDEO_EDIT, name: 'AI 剪辑', icon: '✂️' },
+  { id: ROUTE_PATHS.ANALYTICS, name: '数据分析', icon: '📊' },
+  { id: ROUTE_PATHS.SETTINGS, name: '设置', icon: '⚙️' },
 ]
 
 export { ROUTE_PATHS }

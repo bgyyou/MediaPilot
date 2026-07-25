@@ -22,6 +22,7 @@ backend/.venv/
 .env.*.local
 *.env.local
 tok.txt
+test_token.txt
 
 # ===== Database (dev) =====
 *.db
@@ -74,3 +75,5 @@ backend/test_*.py
 !/backend/tests/
 check_users.py
 backend/trending_test_result.json
+prompt_smoke.py
+*_smoke.py

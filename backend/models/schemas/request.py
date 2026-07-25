@@ -43,6 +43,7 @@ class TrendingSearchRequest(BaseModel):
         default=[Platform.BAIDU, Platform.TOUTIAO]
     )
     days: int = Field(default=7, ge=1, le=30, description="搜索天数")
+    force_refresh: bool = Field(default=False, description="跳过缓存强制刷新")
 
 
 class VideoFetchRequest(BaseModel):

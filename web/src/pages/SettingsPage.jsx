@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import {
-  DEFAULT_PREFERENCES,
   getLocalPreferences,
   fetchPreferences,
   updatePreferences,
@@ -8,14 +7,11 @@ import {
 } from '../services/preferences'
 
 const THEME_OPTIONS = [
-  { value: 'dark', label: '深色' },
-  { value: 'light', label: '浅色' },
-  { value: 'auto', label: '跟随系统' },
+  { value: 'dark', label: '深色（当前版本仅支持深色）' },
 ]
 
 const LANGUAGE_OPTIONS = [
   { value: 'zh-CN', label: '简体中文' },
-  { value: 'en-US', label: 'English' },
 ]
 
 const PLATFORM_OPTIONS = [
@@ -23,6 +19,27 @@ const PLATFORM_OPTIONS = [
   { value: 'xiaohongshu', label: '小红书' },
   { value: 'bilibili', label: 'B站' },
 ]
+
+const styles = {
+  page: { padding: '24px', maxWidth: '768px', margin: '0 auto' },
+  title: { fontSize: '24px', fontWeight: '700', color: 'var(--text-primary)', marginBottom: '24px' },
+  sectionTitle: { fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)', marginBottom: '16px' },
+  stack: { display: 'flex', flexDirection: 'column', gap: '24px' },
+  fieldStack: { display: 'flex', flexDirection: 'column', gap: '16px' },
+  label: { display: 'block', fontSize: '13px', fontWeight: '500', color: 'var(--text-secondary)', marginBottom: '8px' },
+  select: {
+    width: '100%',
+    padding: '10px 14px',
+    fontSize: '14px',
+    background: 'var(--bg-secondary)',
+    color: 'var(--text-primary)',
+    border: '1px solid var(--border-color)',
+    borderRadius: '8px',
+    outline: 'none',
+  },
+  hint: { fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '6px' },
+  about: { fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.8' },
+}
 
 function SettingsPage() {
   const [prefs, setPrefs] = useState(getLocalPreferences())
@@ -67,38 +84,40 @@ function SettingsPage() {
   }
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
-      <h2 className="text-2xl font-bold mb-6">设置</h2>
+    <div style={styles.page}>
+      <h2 style={styles.title}>设置</h2>
 
-      <div className="space-y-6">
+      <div style={styles.stack}>
         <div className="card">
-          <h3 className="text-lg font-semibold mb-4">外观与语言</h3>
+          <h3 style={styles.sectionTitle}>外观与语言</h3>
 
-          <div className="space-y-4">
+          <div style={styles.fieldStack}>
             <Field label="主题">
               <Select
-                value={prefs.theme}
+                value="dark"
                 options={THEME_OPTIONS}
-                disabled={loading}
-                onChange={(v) => apply({ theme: v })}
+                disabled
+                onChange={() => {}}
               />
+              <p style={styles.hint}>浅色主题暂未开放，当前版本仅支持深色。</p>
             </Field>
 
             <Field label="语言">
               <Select
-                value={prefs.language}
+                value="zh-CN"
                 options={LANGUAGE_OPTIONS}
-                disabled={loading}
-                onChange={(v) => apply({ language: v })}
+                disabled
+                onChange={() => {}}
               />
+              <p style={styles.hint}>多语言暂未开放，当前版本仅支持简体中文。</p>
             </Field>
           </div>
         </div>
 
         <div className="card">
-          <h3 className="text-lg font-semibold mb-4">通知与编辑</h3>
+          <h3 style={styles.sectionTitle}>通知与编辑</h3>
 
-          <div className="space-y-4">
+          <div style={styles.fieldStack}>
             <Toggle
               label="开启推送通知"
               checked={prefs.notifications}
@@ -116,7 +135,7 @@ function SettingsPage() {
         </div>
 
         <div className="card">
-          <h3 className="text-lg font-semibold mb-4">创作默认</h3>
+          <h3 style={styles.sectionTitle}>创作默认</h3>
           <Field label="默认平台">
             <Select
               value={prefs.default_platform}
@@ -127,7 +146,7 @@ function SettingsPage() {
           </Field>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <button
             type="button"
             onClick={handleReset}
@@ -138,11 +157,10 @@ function SettingsPage() {
           </button>
           {status.text && (
             <span
-              className={
-                status.kind === 'ok'
-                  ? 'text-green-400 text-sm'
-                  : 'text-red-400 text-sm'
-              }
+              style={{
+                fontSize: '13px',
+                color: status.kind === 'ok' ? 'var(--success)' : 'var(--error)',
+              }}
             >
               {status.text}
             </span>
@@ -150,8 +168,8 @@ function SettingsPage() {
         </div>
 
         <div className="card">
-          <h3 className="text-lg font-semibold mb-4">关于</h3>
-          <div className="space-y-1 text-secondary text-sm">
+          <h3 style={styles.sectionTitle}>关于</h3>
+          <div style={styles.about}>
             <p>MediaPilot v3 — 新媒体一站式提效工具</p>
             <p>偏好设置跨设备同步，登录后自动加载。</p>
           </div>
@@ -164,7 +182,7 @@ function SettingsPage() {
 function Field({ label, children }) {
   return (
     <div>
-      <label className="block text-sm font-medium mb-2">{label}</label>
+      <label style={styles.label}>{label}</label>
       {children}
     </div>
   )
@@ -176,7 +194,7 @@ function Select({ value, options, onChange, disabled }) {
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full px-3 py-2 bg-bg-light border border-border rounded-lg focus:outline-none focus:border-primary disabled:opacity-50"
+      style={{ ...styles.select, opacity: disabled ? 0.6 : 1 }}
     >
       {options.map((o) => (
         <option key={o.value} value={o.value}>
@@ -189,14 +207,14 @@ function Select({ value, options, onChange, disabled }) {
 
 function Toggle({ label, checked, onChange, disabled }) {
   return (
-    <label className="flex items-center justify-between cursor-pointer">
-      <span className="text-sm">{label}</span>
+    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
+      <span style={{ fontSize: '14px', color: 'var(--text-primary)' }}>{label}</span>
       <input
         type="checkbox"
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="w-5 h-5 accent-primary"
+        style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }}
       />
     </label>
   )

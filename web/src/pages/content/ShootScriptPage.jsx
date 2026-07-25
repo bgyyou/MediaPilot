@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useEffect } from 'react'
+import { toast } from '../../utils/toast'
 import { useShootScript } from '../../hooks/use-shoot-script'
 import PageContainer from '../../components/common/PageContainer'
 import PlatformSelector from '../../components/content/PlatformSelector'
@@ -134,7 +135,7 @@ function ScriptInfo({ result, onCopy, onExport, onRegenerate }) {
                   key={idx}
                   onClick={() => {
                     navigator.clipboard.writeText(hook).then(() => {
-                      alert('钩子已复制')
+                      toast.success('钩子已复制')
                     })
                   }}
                   style={{
@@ -309,11 +310,14 @@ function ShootScriptPage() {
     duration, setDuration,
     style, setStyle,
     persona, setPersona,
-    result, setResult,
-    loading, error, setError,
+    result,
+    loading, error,
     generate,
     exportScript,
     regenerate,
+    regenerateShot,
+    regeneratingShot,
+    loadScript,
     copyScript,
     platforms,
     durations,
@@ -340,9 +344,17 @@ function ShootScriptPage() {
     exportScript(format)
   }
 
-  const handleShotClick = (shot) => {
-    // 可以添加更多交互，如编辑镜头等
-    console.log('Selected shot:', shot)
+  // 消费来自内容库的「在编辑器中打开」：加载脚本全文到结果区
+  useEffect(() => {
+    const pendingContent = sessionStorage.getItem('shoot_script:pending_content')
+    if (pendingContent) {
+      sessionStorage.removeItem('shoot_script:pending_content')
+      loadScript(pendingContent)
+    }
+  }, [loadScript])
+
+  const handleRegenerateShot = (shot) => {
+    regenerateShot(shot.shot_number)
   }
 
   // C1: 来自热点的来源 banner
@@ -621,7 +633,8 @@ function ShootScriptPage() {
               </div>
               <ShotList
                 shots={result.shots}
-                onShotClick={handleShotClick}
+                onRegenerateShot={handleRegenerateShot}
+                regeneratingShotNumber={regeneratingShot}
               />
             </div>
           </>

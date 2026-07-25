@@ -82,7 +82,8 @@ class TestBuildPrompt:
     def test_style_mapping(self, svc, req_bili):
         cfg = svc._get_platform_config(req_bili.platform, req_bili.style)
         p = svc._build_prompt(req_bili, cfg)
-        assert "专业分析" in p
+        # v5：风格描述展开为可执行差异（professional → 逻辑/数据/克制）
+        assert "逻辑清晰" in p or "数据" in p
 
 
 class TestMockGenerate:
@@ -197,17 +198,27 @@ class TestParseAIResult:
 
 
 class TestCalculateDuration:
+    """时长按台词字数估算（4.5 字/秒），不按镜头数拍脑袋"""
+
     def test_short_script(self, svc):
-        shots = [Shot(shot_number=i, duration="0:00-0:10",
-                      visual_description="x", dialogue="x") for i in range(5)]
-        assert svc._calculate_duration(shots) == "约60秒"
+        dialogue = "字" * 45  # 45 字 ≈ 10 秒
+        shots = [Shot(shot_number=1, duration="0:00-0:10",
+                      visual_description="x", dialogue=dialogue)]
+        assert svc._calculate_duration(shots) == "约10秒"
 
     def test_medium_script(self, svc):
-        shots = [Shot(shot_number=i, duration="0:00-0:10",
-                      visual_description="x", dialogue="x") for i in range(8)]
-        assert svc._calculate_duration(shots) == "约3分钟"
+        dialogue = "字" * 270  # 270 字 ≈ 60 秒
+        shots = [Shot(shot_number=1, duration="0:00-0:10",
+                      visual_description="x", dialogue=dialogue)]
+        assert svc._calculate_duration(shots) == "约60秒"
 
     def test_long_script(self, svc):
-        shots = [Shot(shot_number=i, duration="0:00-0:10",
-                      visual_description="x", dialogue="x") for i in range(15)]
-        assert svc._calculate_duration(shots) == "约5-10分钟"
+        dialogue = "字" * 810  # 810 字 ≈ 180 秒 = 3 分钟
+        shots = [Shot(shot_number=1, duration="0:00-0:10",
+                      visual_description="x", dialogue=dialogue)]
+        assert svc._calculate_duration(shots) == "约3分0秒"
+
+    def test_no_dialogue_returns_unknown(self, svc):
+        shots = [Shot(shot_number=1, duration="0:00-0:10",
+                      visual_description="x", dialogue="")]
+        assert svc._calculate_duration(shots) == "未知（无台词）"

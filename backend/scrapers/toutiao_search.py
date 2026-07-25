@@ -37,8 +37,42 @@ class ToutiaoSearchScraper(BaseScraper):
             return []
 
         topics = self._parse(html, keyword)
-        logger.info(f"头条搜索 [{keyword}] 找到 {len(topics)} 条")
-        return topics
+
+        # days 过滤：与百度源同一语义——解析到时间的按 cutoff 过滤，
+        # 解析不到时间的保留（不漏数据，前端显示「时间未知」）
+        from datetime import timedelta
+        cutoff = datetime.now() - timedelta(days=days)
+        filtered = [
+            t for t in topics
+            if t.get("published_at") is None or t["published_at"] >= cutoff
+        ]
+        logger.info(f"头条搜索 [{keyword}] 找到 {len(topics)} 条，days={days} 过滤后 {len(filtered)} 条")
+        return filtered
+
+    @staticmethod
+    def _extract_publish_time(html: str, pos: int) -> datetime | None:
+        """在 title 之后的 JSON 窗口里尽力解析发布时间。
+
+        头条 SSR JSON 常见字段：publish_time / display_time（unix 秒或 "YYYY-MM-DD HH:MM"）。
+        解析不到 → None（如实，不造假成 now()）。
+        """
+        window = html[pos:pos + 2000]
+        m = re.search(r'"(?:publish_time|display_time)"\s*:\s*"?(\d{10})"?', window)
+        if m:
+            try:
+                return datetime.fromtimestamp(int(m.group(1)))
+            except (ValueError, OSError):
+                return None
+        m = re.search(
+            r'"(?:publish_time|display_time|datetime)"\s*:\s*"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2})',
+            window,
+        )
+        if m:
+            try:
+                return datetime(*[int(m.group(i)) for i in range(1, 6)])
+            except ValueError:
+                return None
+        return None
 
     def _parse(self, html: str, keyword: str) -> List[Dict[str, Any]]:
         """从搜索结果 HTML 中抽 title + url。
@@ -86,9 +120,11 @@ class ToutiaoSearchScraper(BaseScraper):
                 "source": "今日头条",
                 "source_url": url,
                 "category": "搜索",
-                "heat_value": 30000.0,  # 头条搜索无热度字段，给固定中等值
+                # 头条搜索无真实热度字段，如实为 None（数据真实性原则）
+                "heat_value": None,
                 "trend_direction": "same",
-                "published_at": datetime.now(),
+                # 尽力从 SSR JSON 解析真实发布时间；解析不到为 None，禁止造假成 now()
+                "published_at": self._extract_publish_time(html, t_match.start()),
                 "image_url": "",
                 "keywords": keyword,
             }

@@ -443,8 +443,8 @@ class AIServiceManager:
                 max_retries=max_retries
             )
         elif provider == "openai":
-            resolved_url = base_url or "https://apihub.agnes-ai.com/v1"
-            resolved_model = model or "agnes-2.0-flash"
+            resolved_url = base_url or "https://api.openai.com/v1"
+            resolved_model = model or "gpt-4o-mini"
             logger.info(f"配置OpenAI服务: base_url={resolved_url}, model={resolved_model}")
             service = OpenAIService(
                 api_key,
@@ -454,8 +454,8 @@ class AIServiceManager:
                 max_retries
             )
         elif provider == "ark":
-            resolved_url = base_url or "https://apihub.agnes-ai.com/v1"
-            resolved_model = model or "agnes-2.0-flash"
+            resolved_url = base_url or "https://ark.cn-beijing.volces.com/api/v3"
+            resolved_model = model or "doubao-pro-32k"
             logger.info(f"配置Ark服务: base_url={resolved_url}, model={resolved_model}")
             service = ArkService(
                 api_key,

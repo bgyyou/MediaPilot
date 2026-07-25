@@ -65,6 +65,8 @@ class VideoEditRepository(BaseRepository[VideoEditTaskTable]):
         edit_config: Optional[dict] = None,
         preview_video_path: Optional[str] = None,
         preview_size_bytes: Optional[int] = None,
+        progress: Optional[int] = None,
+        stage: Optional[str] = None,
     ) -> Optional[VideoEditTaskTable]:
         """更新任务状态和结果"""
         task = self.get_by_task_id(task_id)
@@ -99,6 +101,10 @@ class VideoEditRepository(BaseRepository[VideoEditTaskTable]):
             task.preview_video_path = preview_video_path
         if preview_size_bytes is not None:
             task.preview_size_bytes = preview_size_bytes
+        if progress is not None:
+            task.progress = progress
+        if stage is not None:
+            task.stage = stage
         self.db.commit()
         self.db.refresh(task)
         return task

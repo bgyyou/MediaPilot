@@ -3,7 +3,7 @@
  *
  * 用 request() 统一加 Authorization header，避免后端 401 静默失败。
  */
-import { request, downloadFile, API_BASE_URL } from './api'
+import { request, API_BASE_URL } from './api'
 import { getToken } from './auth'
 
 export const shootScriptService = {
@@ -54,13 +54,21 @@ export const shootScriptService = {
       body.hot_topic_source = options.hotTopic.source
     }
 
+    const token = getToken()
     const response = await fetch(`${API_BASE_URL}/api/v1/shoot-script/generate/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       credentials: 'include',
       body: JSON.stringify(body),
     })
 
+    if (response.status === 401) {
+      throw new Error('登录已过期，请重新登录')
+    }
     if (!response.ok) {
       throw new Error(`API请求失败: ${response.status}`)
     }
@@ -97,7 +105,7 @@ export const shootScriptService = {
             if (parsed.meta) {
               yield { type: 'meta', meta: parsed.meta }
             }
-          } catch (e) {
+          } catch {
             // 忽略 JSON 解析错误（SSE 行可能不完整）
           }
         }
@@ -110,6 +118,19 @@ export const shootScriptService = {
    */
   async get(scriptId) {
     return request(`/api/v1/shoot-script/${scriptId}`)
+  },
+
+  /**
+   * 局部重生单个镜头（返回完整脚本，被替换的镜头为最新版）
+   */
+  async regenerateShot(scriptId, shotNumber) {
+    return request('/api/v1/shoot-script/regenerate-shot', {
+      method: 'POST',
+      body: JSON.stringify({
+        script_id: scriptId,
+        shot_number: shotNumber,
+      }),
+    })
   },
 
   /**

@@ -21,6 +21,21 @@ export default function Header({ currentUser, onLoginClick, onLogout, onLogoClic
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           {currentUser ? (
             <>
+              {currentUser.quota_balance != null && (
+                <span
+                  title="剩余配额"
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '999px',
+                    padding: '3px 10px',
+                  }}
+                >
+                  ⚡ {currentUser.quota_balance}
+                </span>
+              )}
               <span style={{
                 fontSize: '13px',
                 color: 'var(--text-secondary)',

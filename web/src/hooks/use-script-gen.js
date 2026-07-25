@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react'
+import { toast } from '../utils/toast'
 import { useRequest } from './use-request'
 import { contentService } from '../services/content'
 import { getCurrentUser } from '../services/auth'
@@ -36,14 +37,14 @@ export function useScriptGen() {
   const generate = useCallback(() => {
     if (!topic.trim()) return
     run({ topic, platform, style, duration }).catch(err => {
-      alert(`生成失败: ${err.message || '未知错误'}`)
+      toast.error(`生成失败: ${err.message || '未知错误'}`)
     })
   }, [topic, platform, style, duration, run])
 
   const copyResult = useCallback(() => {
     if (!data) return
     navigator.clipboard.writeText(JSON.stringify(data, null, 2))
-    alert('脚本已复制到剪贴板！')
+    toast.success('脚本已复制到剪贴板')
   }, [data])
 
   return {

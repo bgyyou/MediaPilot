@@ -44,7 +44,8 @@ class HotTopicResponse(BaseModel):
     """热点话题响应"""
     id: Optional[str] = Field(default=None, description="稳定 ID（hash 自 source+title）")
     title: str
-    heat_value: float = Field(description="热度值")
+    # 无真实热度数据时如实为 None（前端显示「—」），禁止硬编码假热度
+    heat_value: Optional[float] = Field(default=None, description="热度值（无真实数据为 None）")
     source: str = Field(description="来源平台")
     trend_direction: str = Field(default="same", description="趋势方向: up/down/same")
     summary: Optional[str] = Field(default=None, description="摘要")
@@ -134,6 +135,7 @@ class TrendingSearchResponse(BaseModel):
     used_cache: bool = Field(default=False, description="是否全部命中缓存")
     cached_at: Optional[datetime] = Field(default=None, description="缓存命中时的缓存时间")
     freshness: str = Field(default="fresh", description="fresh | stale | degraded")
+    hint: Optional[str] = Field(default=None, description="空结果等情况给用户的引导文案")
 
 
 class VideoEditSegment(BaseModel):
@@ -184,6 +186,10 @@ class VideoEditResponse(BaseModel):
     original_duration: Optional[float] = None
     final_duration: Optional[float] = None
     error: Optional[str] = None
+    # v5：真实进度 + 阶段 + 降质告警
+    progress: Optional[int] = None  # 0-100
+    stage: Optional[str] = None  # queued/transcribing/analyzing/cutting/finalizing
+    warnings: Optional[List[str]] = None  # LLM 批次失败等降质告警
 
 
 class VideoEditSegmentsResponse(BaseModel):

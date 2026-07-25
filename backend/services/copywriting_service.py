@@ -183,8 +183,14 @@ class CopywritingService:
             },
         }
 
-    async def rewrite(self, copywriting_id: str, direction: str, persona: str, db: Session) -> CopywritingResponse:
-        """改写文案（再改改功能，异步）"""
+    async def rewrite(self, copywriting_id: str, direction: str, persona: str, db: Session,
+                      custom_instruction: str = None) -> CopywritingResponse:
+        """改写文案（再改改功能，异步）
+
+        direction: more_colloquial / add_emotion / add_opinion / custom
+        custom 时 custom_instruction 必填（如"把结尾改得更尖锐"）。
+        改写结果通过 parent_id 挂到版本链上（可追溯、可回退）。
+        """
         repo = self._get_repo(db)
         original = repo.get_by_id(copywriting_id)
         if not original:
@@ -195,7 +201,12 @@ class CopywritingService:
             "add_emotion": "加情绪",
             "add_opinion": "加观点"
         }
-        direction_text = direction_map.get(direction, direction)
+        if direction == "custom":
+            if not custom_instruction or not custom_instruction.strip():
+                raise ValueError("自定义改写指令不能为空")
+            direction_text = f"按以下指令改写：{custom_instruction.strip()}"
+        else:
+            direction_text = direction_map.get(direction, direction)
 
         prompt = f"""你是{persona}，正在改写一条已有的口播文案。
 
@@ -242,7 +253,7 @@ xxx
             created_at=datetime.utcnow()
         )
 
-        # 保存改写结果
+        # 保存改写结果（挂版本链：parent_id 指向被改写的版本）
         repo.create(
             copywriting_id=result.id,
             title=title,
@@ -250,10 +261,59 @@ xxx
             content=content,
             mode=original.mode or "rewrite",
             persona=persona,
-            user_id=original.user_id
+            user_id=original.user_id,
+            parent_id=copywriting_id,
         )
 
         return result
+
+    async def regenerate_hooks(self, copywriting_id: str, db: Session) -> list:
+        """局部重生：只为已有文案重新生成钩子（便宜调用，不动正文）。
+
+        更新 DB 记录的 hooks 并返回新钩子列表。
+        """
+        from backend.services.prompt_lib import HOOK_FORMULAS, format_persona
+        repo = self._get_repo(db)
+        cw = repo.get_by_id(copywriting_id)
+        if not cw:
+            raise ValueError("文案不存在")
+        if not ai_manager.is_available():
+            raise RuntimeError("AI 服务未配置或不可用，无法重生钩子")
+
+        prompt = f"""你是{format_persona(cw.persona or '口播创作者')}。
+为以下口播文案重新写 3 个开头钩子（不要解释，只要钩子）。
+
+【标题】{cw.title}
+【正文开头】{(cw.content or '')[:200]}
+
+{HOOK_FORMULAS}
+
+【硬约束】
+- 每个钩子 ≤ 30 字，口语化，能 3 秒抓人
+- 禁止使用"#"符号
+- 禁用"大家好""你知道吗"这类烂大街开场
+
+【输出格式】（只要 3 行，别加任何前缀说明）
+1. xxx
+2. xxx
+3. xxx
+"""
+        ai_result = await ai_manager.generate(prompt, max_tokens=500)
+        hooks = []
+        for line in (ai_result or "").split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            import re as _re
+            m = _re.match(r"^[123][.、)]\s*(.+)$", line)
+            if m:
+                hooks.append(m.group(1).strip().replace("#", ""))
+        if not hooks:
+            raise RuntimeError("AI 返回的钩子为空，请重试")
+        hooks = hooks[:3]
+        repo.update(cw, hooks=hooks)
+        logger.info(f"钩子局部重生完成 copywriting_id={copywriting_id} hooks={len(hooks)}")
+        return hooks
 
     async def get_copywriting(self, copywriting_id: str, db: Session) -> Optional[CopywritingResponse]:
         """从数据库获取文案（同步，不经过 AI）"""
@@ -284,8 +344,31 @@ xxx
                 raise RuntimeError("AI 服务未配置或不可用，无法生成文案")
             logger.info("USE_MOCK_AI=True，走 mock 生成")
             return self._mock_generate(request)
+
+        from backend.services.prompt_lib import validate_generated_text, word_target_for
+        duration = getattr(request, "duration", 60) or 60
+        target_words = word_target_for(duration)
+
+        # 自检回路：第一次生成 → 程序化校验 → 违规则带违规清单重试一次
         ai_result = await ai_manager.generate(prompt, max_tokens=2000)
         parsed = self._parse_ai_result(ai_result)
+        violations = validate_generated_text(parsed.get("content", ""), target_words=target_words)
+        if parsed.get("title") and "#" in parsed["title"]:
+            violations.append("标题含 # 符号")
+        if violations:
+            logger.info(f"AI 初稿自检违规 {len(violations)} 项，带清单重试: {violations}")
+            retry_prompt = (
+                prompt
+                + f"\n\n【重要 — 你的上一稿有以下问题，必须全部修正】\n"
+                + "\n".join(f"- {v}" for v in violations)
+            )
+            ai_result = await ai_manager.generate(retry_prompt, max_tokens=2000)
+            parsed = self._parse_ai_result(ai_result)
+            remaining = validate_generated_text(parsed.get("content", ""), target_words=target_words)
+            if remaining:
+                # 重试仍违规：如实记录并随结果透出，不静默（由上层决定展示）
+                logger.warning(f"AI 重试后仍违规: {remaining}")
+
         title = parsed.get("title", "")
         hooks = parsed.get("hooks", [])
         content = parsed.get("content", "")
@@ -314,14 +397,24 @@ xxx
     def _build_prompt(self, request: CopywritingGenerateRequest, reference_content: str = "") -> str:
         """构建AI生成提示词
 
-        口语化硬约束（v4 D 任务强化）：
-        - 短句为主，单句 ≤ 25 字
-        - 禁用书面连接词（然而/因此/综上所述）
-        - 禁用"大家好/今天我们来/接下来"等AI开场套话
-        - 段落过渡用口语词（说回来/讲到这儿/对了）
-        - 结尾强引导（抛问题/争议/悬念），不写"记得点赞关注"套话
+        口语化硬约束（v4 D 任务强化）+ v5 质量升级：
+        - 结构化人设分维度展开（prompt_lib.format_persona）
+        - 钩子公式库（至少覆盖 2 类）
+        - 时长→字数目标（30s/60s/90s → 130/260/400 字 ±10%）
+        - few-shot 黄金示例
         """
-        base_prompt = f"""你是{request.persona}，正在拍一条短视频口播。
+        from backend.services.prompt_lib import (
+            format_persona, HOOK_FORMULAS, FEW_SHOT_COPYWRITING, word_target_for,
+        )
+        persona_text = format_persona(request.persona)
+        duration = getattr(request, "duration", 60) or 60
+        target_words = word_target_for(duration)
+
+        base_prompt = f"""你是一位口播创作者，正在拍一条{duration}秒的短视频口播。
+
+【人设】
+{persona_text}
+（全程保持这个人设的语气、词汇和视角，不是只在开头提一嘴）
 
 【写作要求 — 口语化硬约束】
 1. 像在跟朋友聊天：短句为主，单句尽量 ≤ 25 字；忌长句堆砌
@@ -334,6 +427,15 @@ xxx
    ❌ 禁用："记得点赞关注""下期更精彩""我们下期再见"
 6. 禁止使用"#"符号
 7. 格式工整：标题 + 钩子 + 正文清晰分段
+
+【钩子要求】
+{HOOK_FORMULAS}
+
+【篇幅要求】
+这条口播是{duration}秒的，正文严格控制在 {target_words} 字左右（±10%），
+这是朗读时长硬指标，超了念不完，短了撑不满。
+
+{FEW_SHOT_COPYWRITING}
 
 【输出格式】
 标题：xxx

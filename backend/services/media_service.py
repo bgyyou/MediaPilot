@@ -156,3 +156,8 @@ class MediaService:
             任务是否存在
         """
         return self.task_repo.task_exists(task_id)
+
+    def get_task_owner(self, task_id: str) -> Optional[int]:
+        """获取任务归属用户 ID；任务不存在返回 None"""
+        task = self.task_repo.get_by_task_id(task_id)
+        return task.user_id if task else None

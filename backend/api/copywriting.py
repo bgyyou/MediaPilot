@@ -253,6 +253,13 @@ async def generate_copywriting_stream(
                         "meta": event.get("meta", {})
                     }, ensure_ascii=False) + "\n\n"
                 elif event.get("type") == "error":
+                    # 生成失败（含 AI 返回不可解析的空结果）→ 退还预扣配额
+                    if not quota_refunded:
+                        try:
+                            auth_service.refund_quota(db, current_user.id, "generate_copywriting")
+                            quota_refunded = True
+                        except Exception as refund_err:
+                            logger.error(f"退还配额失败: {refund_err}")
                     yield "data: " + json.dumps({"error": event.get("delta", "")}, ensure_ascii=False) + "\n\n"
 
             yield "data: [DONE]\n\n"
@@ -286,10 +293,11 @@ async def rewrite_copywriting(
     """
     改写文案（再改改功能）
 
-    支持三个方向：
+    支持四个方向：
     - more_colloquial: 更口语化
     - add_emotion: 加情绪
     - add_opinion: 加观点
+    - custom: 自定义指令（需传 custom_instruction，如"把结尾改得更尖锐"）
     """
     # 获取原文案
     original = await copywriting_service.get_copywriting(request.copywriting_id, db)
@@ -298,6 +306,13 @@ async def rewrite_copywriting(
             code=ErrorCode.NOT_FOUND,
             message="文案不存在",
             status_code=status.HTTP_404_NOT_FOUND
+        )
+
+    if request.direction == "custom" and not (request.custom_instruction or "").strip():
+        return error_response(
+            code=ErrorCode.INVALID_INPUT,
+            message="自定义改写指令不能为空",
+            status_code=status.HTTP_400_BAD_REQUEST
         )
 
     # 配额检查 + 预扣
@@ -323,7 +338,8 @@ async def rewrite_copywriting(
             request.copywriting_id,
             request.direction,
             original.persona,
-            db
+            db,
+            custom_instruction=request.custom_instruction,
         )
 
         return success_response(
@@ -351,6 +367,51 @@ async def rewrite_copywriting(
             message=f"改写文案失败: {str(e)}",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+@router.post("/regenerate-hooks")
+async def regenerate_hooks(
+    request: dict,
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
+):
+    """局部重生钩子（便宜调用，配额 1）"""
+    copywriting_id = (request or {}).get("copywriting_id", "")
+    if not copywriting_id:
+        return error_response(
+            code=ErrorCode.INVALID_INPUT,
+            message="copywriting_id 不能为空",
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+    # 归属校验
+    from backend.repository.copywriting_repo import CopywritingRepository
+    cw = CopywritingRepository(db).get_by_id(copywriting_id)
+    if not cw or cw.user_id != current_user.id:
+        return error_response(
+            code=ErrorCode.NOT_FOUND,
+            message="文案不存在或无权访问",
+            status_code=status.HTTP_404_NOT_FOUND
+        )
+
+    deducted, _ = auth_service.deduct_quota(db, current_user.id, "regenerate_hooks")
+    if not deducted:
+        return error_response(
+            code=ErrorCode.RATE_LIMIT_EXCEEDED,
+            message=f"配额不足，当前余额: {current_user.quota_balance}",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS
+        )
+
+    try:
+        hooks = await copywriting_service.regenerate_hooks(copywriting_id, db)
+        return success_response(data={"id": copywriting_id, "hooks": hooks}, message="钩子重生成功")
+    except ValueError as e:
+        auth_service.refund_quota(db, current_user.id, "regenerate_hooks")
+        return error_response(code=ErrorCode.INVALID_INPUT, message=str(e), status_code=status.HTTP_400_BAD_REQUEST)
+    except Exception as e:
+        auth_service.refund_quota(db, current_user.id, "regenerate_hooks")
+        logger.error(f"钩子重生失败: {e}")
+        return error_response(code=ErrorCode.INTERNAL_ERROR, message=f"钩子重生失败: {e}", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @router.get("/health")
@@ -408,3 +469,100 @@ async def get_reference_content(
             message=f"获取参考内容失败: {str(e)}",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+@router.get("/{copywriting_id}")
+async def get_copywriting_by_id(
+    copywriting_id: str,
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
+):
+    """获取单条口播文案全文（仅归属用户可见）。
+
+    路由必须放在 /personas /health /reference 等字面路径之后，避免被吞。
+    用途：内容库「查看全文/在编辑器中打开」。
+    """
+    from backend.repository.copywriting_repo import CopywritingRepository
+    repo = CopywritingRepository(db)
+    cw = repo.get_by_id(copywriting_id)
+    if not cw or cw.user_id != current_user.id:
+        return error_response(
+            code=ErrorCode.NOT_FOUND,
+            message="文案不存在或无权访问",
+            status_code=status.HTTP_404_NOT_FOUND
+        )
+    return success_response(
+        data={
+            "id": cw.copywriting_id,
+            "title": cw.title,
+            "hooks": cw.hooks or [],
+            "content": cw.content or "",
+            "mode": cw.mode or "",
+            "persona": cw.persona or "",
+            "parent_id": cw.parent_id,
+            "created_at": cw.created_at.isoformat() if cw.created_at else None,
+        },
+        message="获取文案成功"
+    )
+
+
+@router.get("/{copywriting_id}/versions")
+async def get_copywriting_versions(
+    copywriting_id: str,
+    db: Session = Depends(get_db),
+    current_user: UserTable = Depends(get_current_user),
+):
+    """获取文案的完整版本链（改写链，含所有衍生版本，按时间序）。
+
+    从任意一个版本出发：先沿 parent_id 走到根，再向下收集全部后代。
+    """
+    from backend.repository.copywriting_repo import CopywritingRepository
+    repo = CopywritingRepository(db)
+    cw = repo.get_by_id(copywriting_id)
+    if not cw or cw.user_id != current_user.id:
+        return error_response(
+            code=ErrorCode.NOT_FOUND,
+            message="文案不存在或无权访问",
+            status_code=status.HTTP_404_NOT_FOUND
+        )
+
+    # 向上找根（带环保护）
+    root = cw
+    seen = {cw.copywriting_id}
+    while root.parent_id and root.parent_id not in seen:
+        parent = repo.get_by_id(root.parent_id)
+        if not parent:
+            break
+        seen.add(root.parent_id)
+        root = parent
+
+    # 向下收集全链（BFS，按创建时间排序）
+    versions = []
+    queue = [root]
+    visited = set()
+    while queue:
+        node = queue.pop(0)
+        if node.copywriting_id in visited:
+            continue
+        visited.add(node.copywriting_id)
+        versions.append(node)
+        queue.extend(repo.get_children(node.copywriting_id))
+    versions.sort(key=lambda v: v.created_at or 0)
+
+    return success_response(
+        data={
+            "root_id": root.copywriting_id,
+            "versions": [
+                {
+                    "id": v.copywriting_id,
+                    "title": v.title,
+                    "parent_id": v.parent_id,
+                    "mode": v.mode,
+                    "created_at": v.created_at.isoformat() if v.created_at else None,
+                }
+                for v in versions
+            ],
+            "total": len(versions),
+        },
+        message="获取版本链成功"
+    )

@@ -1,6 +1,10 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useVideoEdit } from '../../hooks/use-video-edit'
 import { VideoPreviewPlayer } from '../../components/video-edit/VideoPreviewPlayer'
 import { TimelineBar } from '../../components/video-edit/TimelineBar'
+import { API_BASE_URL } from '../../services/api'
+import { getToken } from '../../services/auth'
+import { toast } from '../../utils/toast'
 
 function formatTime(sec) {
   if (sec == null) return '--:--'
@@ -9,9 +13,30 @@ function formatTime(sec) {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-function SegmentList({ title, segments, state, onToggle, accent }) {
+// 后端任务阶段 → 进度条上方文案
+const STAGE_TEXT = {
+  queued: '排队中（同时只处理 1 个任务）',
+  transcribing: '转写中（Whisper）',
+  analyzing: 'AI 分析片段中',
+  cutting: 'FFmpeg 剪切中',
+  finalizing: '生成预览和字幕',
+}
+
+const nudgeBtnStyle = {
+  padding: '2px 6px',
+  fontSize: '11px',
+  lineHeight: 1.4,
+  color: 'var(--text-secondary)',
+  background: 'var(--bg-tertiary)',
+  border: '1px solid var(--border-color)',
+  borderRadius: 'var(--radius-sm)',
+  cursor: 'pointer',
+  flexShrink: 0,
+}
+
+function SegmentList({ title, segments, state, onToggle, onAdjust, onPlaySegment, playingKey }) {
   // 通用列表组件：kept / removed 两态通用
-  // segments: 数组（kept: [[s,e]...], removed: [{start, end, text, reason}...]）
+  // segments: [{start, end, text, reason?}...]（reason 仅 removed 有）
   if (!segments || segments.length === 0) {
     return null
   }
@@ -24,21 +49,47 @@ function SegmentList({ title, segments, state, onToggle, accent }) {
       </div>
       <div style={{ padding: '12px 16px', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', background: 'var(--bg-secondary)', maxHeight: '240px', overflow: 'auto' }}>
         {segments.map((seg, idx) => {
-          const start = Array.isArray(seg) ? seg[0] : seg.start
-          const end = Array.isArray(seg) ? seg[1] : seg.end
-          const text = Array.isArray(seg) ? '' : (seg.text || '')
-          const reason = Array.isArray(seg) ? '' : (seg.reason || '')
+          const start = seg.start
+          const end = seg.end
+          const text = seg.text || ''
+          const reason = seg.reason || ''
+          const segKey = `${start}-${end}`
+          const isPlaying = playingKey === segKey
           const toggleLabel = state === 'kept' ? '🗑️ 删除' : '✓ 恢复'
           const toggleColor = state === 'kept' ? 'var(--error)' : 'var(--success)'
           return (
             <div key={idx} style={{ padding: '8px 0', borderBottom: idx < segments.length - 1 ? '1px solid var(--border-color)' : 'none', fontSize: '13px' }}>
-              <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', flexWrap: 'wrap' }}>
                 <span style={{ color: 'var(--text-tertiary)', fontFamily: 'monospace', flexShrink: 0, fontSize: '12px' }}>
                   {formatTime(start)} → {formatTime(end)}
                 </span>
-                <span style={{ color: 'var(--text-primary)', flex: 1 }}>
+                <span style={{ color: 'var(--text-primary)', flex: 1, minWidth: '120px' }}>
                   {text || reason || <span style={{ color: 'var(--text-tertiary)' }}>（无文字）</span>}
                 </span>
+                {/* 逐段试听（共享单个 Audio 对象，再点一次停止） */}
+                <button
+                  onClick={() => onPlaySegment?.(start, end)}
+                  title={isPlaying ? '停止试听' : '试听该片段'}
+                  style={{
+                    ...nudgeBtnStyle,
+                    minWidth: '26px',
+                    color: isPlaying ? 'var(--primary)' : 'var(--text-secondary)',
+                    borderColor: isPlaying ? 'var(--primary)' : 'var(--border-color)',
+                  }}
+                >
+                  {isPlaying ? '⏸' : '▶'}
+                </button>
+                {/* 仅保留片段支持起止点微调（±0.5s） */}
+                {state === 'kept' && onAdjust && (
+                  <span style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
+                    <span style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>起点</span>
+                    <button title="起点 -0.5s" style={nudgeBtnStyle} onClick={() => onAdjust(idx, 'start', -0.5)}>‹</button>
+                    <button title="起点 +0.5s" style={nudgeBtnStyle} onClick={() => onAdjust(idx, 'start', 0.5)}>›</button>
+                    <span style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginLeft: '4px' }}>终点</span>
+                    <button title="终点 -0.5s" style={nudgeBtnStyle} onClick={() => onAdjust(idx, 'end', -0.5)}>‹</button>
+                    <button title="终点 +0.5s" style={nudgeBtnStyle} onClick={() => onAdjust(idx, 'end', 0.5)}>›</button>
+                  </span>
+                )}
                 <button
                   onClick={() => onToggle(idx, state)}
                   style={{
@@ -66,19 +117,76 @@ function SegmentList({ title, segments, state, onToggle, accent }) {
 function VideoEditPage() {
   const {
     videoFile, fileInputRef, handleFileChange, handleDrop,
-    taskId, status, progress, result, error,
+    taskId, status, progress, stage, result, error,
     strength, setStrength,
     startEdit, clearAll, downloadVideo, downloadSubtitle,
     // B1: 历史任务
     history, historyLoading, loadHistory, viewHistoryTask,
     // B3: 微调 segments
-    segmentsState, toggleSegment, isDirty, reapplySegments, reapplying, resetSegments,
+    segmentsState, toggleSegment, adjustSegment, isDirty, reapplySegments, reapplying, resetSegments,
   } = useVideoEdit()
 
   // B1: 历史任务区展开/折叠
   const [historyOpen, setHistoryOpen] = useState(false)
   const isProcessing = status === 'uploading' || status === 'processing'
   const hasResult = status === 'completed' && result
+
+  // 时间轴联动：保存预览播放器暴露出的 video 元素
+  const videoElRef = useRef(null)
+  const handleVideoReady = useCallback((el) => {
+    videoElRef.current = el
+  }, [])
+  const handleSeek = useCallback((sec) => {
+    const v = videoElRef.current
+    if (!v || typeof sec !== 'number') return
+    v.currentTime = sec
+    v.play().catch(() => {})
+  }, [])
+
+  // 逐段试听：单个共享 Audio 对象，点另一段停止上一段，再点一次停止
+  const audioRef = useRef(null)
+  const [playingKey, setPlayingKey] = useState(null)
+
+  const stopSegmentAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current.currentTime = 0
+    }
+    setPlayingKey(null)
+  }, [])
+
+  const playSegment = useCallback((start, end) => {
+    if (!taskId) return
+    const key = `${start}-${end}`
+    if (playingKey === key) {
+      stopSegmentAudio()
+      return
+    }
+    if (!audioRef.current) {
+      audioRef.current = new Audio()
+      audioRef.current.addEventListener('ended', () => setPlayingKey(null))
+      audioRef.current.addEventListener('error', () => {
+        setPlayingKey(null)
+        toast.error('片段音频加载失败')
+      })
+    }
+    const audio = audioRef.current
+    audio.pause()
+    audio.src = `${API_BASE_URL}/api/v1/media/video-edit/${taskId}/segment-audio?start=${start}&end=${end}&token=${encodeURIComponent(getToken() || '')}`
+    setPlayingKey(key)
+    audio.play().catch(() => {
+      setPlayingKey(null)
+      toast.error('片段音频播放失败')
+    })
+  }, [taskId, playingKey, stopSegmentAudio])
+
+  // 切换任务 / 卸载时停止试听
+  useEffect(() => {
+    stopSegmentAudio()
+  }, [taskId, stopSegmentAudio])
+  useEffect(() => {
+    return () => audioRef.current?.pause()
+  }, [])
 
   return (
     <div style={{ padding: '24px 0', minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
@@ -131,7 +239,7 @@ function VideoEditPage() {
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '13px' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>
-                      {status === 'uploading' ? '上传中...' : 'AI 分析中（转写 + LLM 判断 + FFmpeg 剪切）...'}
+                      {status === 'uploading' ? '上传中...' : (STAGE_TEXT[stage] || 'AI 分析中（转写 + LLM 判断 + FFmpeg 剪切）...')}
                     </span>
                     <span style={{ fontWeight: '500' }}>{progress}%</span>
                   </div>
@@ -175,7 +283,7 @@ function VideoEditPage() {
 
           {error && (
             <div className="alert alert-error">
-              <p style={{ fontWeight: '500' }}>处理失败</p>
+              <p style={{ fontWeight: '500' }}>{error.startsWith('处理时间较长') ? '任务仍在后台处理' : '处理失败'}</p>
               <p style={{ fontSize: '13px', marginTop: '4px' }}>{error}</p>
               {taskId && <p style={{ fontSize: '12px', marginTop: '4px', color: 'var(--text-tertiary)' }}>任务 ID: {taskId}</p>}
             </div>
@@ -208,7 +316,7 @@ function VideoEditPage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* v3 改造：360p preview 视频（v3 用户先预览，满意再下载） */}
               {result.preview_video_path && (
-                <VideoPreviewPlayer taskId={taskId} sourceVideoName={result.source_video_name} />
+                <VideoPreviewPlayer taskId={taskId} sourceVideoName={result.source_video_name} onReady={handleVideoReady} />
               )}
 
               {/* 统计卡片 */}
@@ -227,12 +335,27 @@ function VideoEditPage() {
                 </div>
               </div>
 
-              {/* v3 改造：剪辑时间轴可视化（绿=保留 / 红=删除） */}
+              {/* 降质告警：LLM 批次失败等，已保守保留对应片段 */}
+              {result.warnings?.length > 0 && (
+                <div style={{
+                  padding: '8px 12px',
+                  background: 'rgba(245, 158, 11, 0.1)',
+                  border: '1px solid rgba(245, 158, 11, 0.3)',
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: '12px',
+                  color: '#b45309',
+                }}>
+                  ⚠️ 部分分析未能完成（{result.warnings.length} 段），已保守保留这些片段
+                </div>
+              )}
+
+              {/* v3 改造：剪辑时间轴可视化（绿=保留 / 红=删除，点击 seek 预览） */}
               {(result.kept_segments?.length || result.removed_segments?.length) && (
                 <TimelineBar
                   keptSegments={result.kept_segments || []}
                   removedSegments={result.removed_segments || []}
                   originalDuration={result.original_duration}
+                  onSeek={handleSeek}
                 />
               )}
 
@@ -249,7 +372,7 @@ function VideoEditPage() {
                       🎯 分段精细调整
                     </p>
                     <p style={{ fontSize: '11px', color: 'var(--text-tertiary)', margin: '4px 0 0' }}>
-                      点击「删除」或「恢复」切换片段状态，然后应用修改重新生成
+                      点击「删除」或「恢复」切换片段状态，或用 ‹ › 微调起止点（±0.5s），然后应用修改重新生成
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '8px' }}>
@@ -290,12 +413,15 @@ function VideoEditPage() {
                   </div>
                 </div>
 
-                {/* 保留片段列表（B3 可切换） */}
+                {/* 保留片段列表（B3 可切换 + 起止点微调） */}
                 <SegmentList
                   title="✓ 保留片段"
                   segments={segmentsState.kept}
                   state="kept"
                   onToggle={toggleSegment}
+                  onAdjust={adjustSegment}
+                  onPlaySegment={playSegment}
+                  playingKey={playingKey}
                   accent="var(--success)"
                 />
 
@@ -305,6 +431,8 @@ function VideoEditPage() {
                   segments={segmentsState.removed}
                   state="removed"
                   onToggle={toggleSegment}
+                  onPlaySegment={playSegment}
+                  playingKey={playingKey}
                   accent="var(--error)"
                 />
 
@@ -353,7 +481,6 @@ function VideoEditPage() {
           )}
         </div>
       </div>
-    </div>
 
       {/* B1: 历史任务区 (折叠) */}
       <div style={{ maxWidth: '1200px', margin: '32px auto 0', padding: '0 24px', width: '100%' }}>
@@ -448,8 +575,8 @@ function VideoEditPage() {
           </div>
         )}
       </div>
-
-    )
+    </div>
+  )
 }
 
 export default VideoEditPage

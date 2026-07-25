@@ -42,6 +42,9 @@ class CopywritingGenerateRequest(BaseModel):
     hot_topic_title: Optional[str] = Field(None, description="关联的热点标题")
     hot_topic_source: Optional[str] = Field(None, description="关联的热点来源")
 
+    # 口播时长（秒）：决定字数目标（30s≈130字 / 60s≈260字 / 90s≈400字）
+    duration: int = Field(default=60, description="口播时长（秒），30/60/90")
+
     # 流式生成选项
     enable_reasoning: bool = Field(default=True, description="是否启用深度思考（reasoning_content）。仅当模型为推理模型且中转透传 reasoning_content 时有效。")
 
@@ -49,7 +52,8 @@ class CopywritingGenerateRequest(BaseModel):
 class CopywritingRewriteRequest(BaseModel):
     """文案改写请求"""
     copywriting_id: str = Field(..., description="文案ID")
-    direction: str = Field(..., pattern="^(more_colloquial|add_emotion|add_opinion)$", description="改写方向")
+    direction: str = Field(..., pattern="^(more_colloquial|add_emotion|add_opinion|custom)$", description="改写方向")
+    custom_instruction: Optional[str] = Field(None, max_length=200, description="自定义改写指令（direction=custom 时必填）")
 
 
 class CopywritingResponse(BaseModel):

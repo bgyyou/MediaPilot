@@ -31,6 +31,7 @@ class CopywritingRepository:
         mode: str,
         persona: str,
         user_id: int,
+        parent_id: str = None,
     ) -> CopywritingTable:
         cw = CopywritingTable(
             copywriting_id=copywriting_id,
@@ -40,11 +41,18 @@ class CopywritingRepository:
             mode=mode,
             persona=persona,
             user_id=user_id,
+            parent_id=parent_id,
         )
         self.db.add(cw)
         self.db.commit()
         self.db.refresh(cw)
         return cw
+
+    def get_children(self, parent_id: str) -> List[CopywritingTable]:
+        """取某版本的直接子版本（改写链的下一级）"""
+        return self.db.query(CopywritingTable).filter(
+            CopywritingTable.parent_id == parent_id
+        ).order_by(CopywritingTable.created_at).all()
 
     def update(self, cw: CopywritingTable, **kwargs) -> CopywritingTable:
         for field, value in kwargs.items():

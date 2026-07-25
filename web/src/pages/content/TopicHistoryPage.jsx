@@ -1,8 +1,8 @@
+import { motion } from 'framer-motion'
 /**
  * 话题历史页面
  */
 import { useState, useEffect } from 'react'
-import { motion } from 'framer-motion'
 import { useTopicHistory } from '../../hooks/use-topic-history'
 
 function TopicHistoryPage() {
@@ -12,9 +12,7 @@ function TopicHistoryPage() {
     trendData,
     topicContents,
     topicHotspots,
-    loading,
     error,
-    setError,
     fetchTopics,
     selectTopic,
     timeRanges

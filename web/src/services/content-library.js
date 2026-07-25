@@ -49,5 +49,19 @@ export const contentLibraryService = {
       method: 'POST',
       body: JSON.stringify(payload)
     })
+  },
+
+  /**
+   * 内容库详情：按内容 UUID 拉取口播文案全文（hooks + content）
+   */
+  async getCopywritingFull(contentId) {
+    return request(`/api/v1/copywriting/${contentId}`)
+  },
+
+  /**
+   * 内容库详情：按内容 UUID 拉取拍摄脚本全文（shots 列表）
+   */
+  async getShootScriptFull(contentId) {
+    return request(`/api/v1/shoot-script/${contentId}`)
   }
 }

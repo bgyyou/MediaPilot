@@ -20,8 +20,11 @@ class AuthService:
         "rewrite_transcript": 5,
         "generate_outline": 3,
         "search_trending": 2,
+        "ai_summary": 2,
         "transcribe_audio": 10,
         "transcribe_video": 10,
+        "regenerate_hooks": 1,
+        "regenerate_shot": 2,
     }
 
     # 默认配额
