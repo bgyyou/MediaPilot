@@ -129,7 +129,8 @@
 |------|------|------|
 | POST | `/api/v1/media/upload` | 上传音视频 → 返回 task_id |
 | GET | `/api/v1/media/task/{task_id}` | 轮询任务状态/结果 |
-| GET | `/api/v1/media/health` | 健康检查 |
+
+> 注：本模块没有 `/health` 端点（依赖 `GET /health` 总入口检查 DB + Redis + AI + transcribe）。
 
 ### 配额
 
@@ -367,16 +368,276 @@
 | FE-003 | 实现时间范围选择器 | 前端 | ✅已完成 |
 | FE-004 | 实现热度指标和趋势展示 | 前端 | ✅已完成 |
 | BE-001 | 设计热点数据结构 | 后端 | ✅已完成 |
-| BE-002 | 实现百度新闻搜索爬虫 | 后端 | ✅已完成 |
-| BE-003 | 实现微博热搜爬虫 | 后端 | ✅已完成 |
-| BE-004 | 实现知乎热榜爬虫 | 后端 | ✅已完成 |
-| BE-005 | 实现抖音热榜爬虫 | 后端 | ✅已完成 |
-| BE-006 | 实现小红书趋势爬虫 | 后端 | ✅已完成 |
+| BE-002 | 实现百度新闻搜索爬虫 | 后端 | ✅已上线 |
+| BE-002b | 实现头条搜索爬虫 | 后端 | ✅已上线 |
+| BE-002c | 实现内容参考爬虫（小红书/B站/知乎真实内容拉取） | 后端 | ✅已上线 |
+| BE-003~006 | 实现微博/知乎/抖音/小红书趋势爬虫 | 后端 | ⛔ **已下线**（v3 工程化阶段清理，原因：反爬与数据真实性原则——这些源抓不到时宁可降级，不回退假数据。当前热点搜索仅走百度/头条 + 内容参考） |
+| BE-007 | 实现数据聚合与去重逻辑 | 后端 | ✅已完成 |
 | BE-007 | 实现数据聚合与去重逻辑 | 后端 | ✅已完成 |
 | BE-008 | 实现热点搜索API (POST /api/v1/trending/search) | 后端 | ✅已完成 |
 | QA-001 | 单元测试（爬虫解析逻辑） | 测试 | ✅已完成 |
 | QA-002 | 集成测试（搜索 API） | 测试 | ✅已完成 |
 | QA-003 | 端到端测试（完整搜索流程） | 测试 | ✅已完成 |
+
+> 注：BE-002~006 历史标"已完成"——微博/知乎/抖音/小红书四个 scraper 在 2026-07-22 工程化阶段全栈下线，**仅百度新闻 + 头条搜索 + 内容参考三个真实源**在用。原因：反爬与数据真实性原则——抓不到时宁可降级，不回退假数据。TaskList 状态已对应更新为 ⛔ 已下线。
+
+---
+
+## 已完成任务：需求 9 - 视频分析 ✅
+
+### 功能说明
+
+输入 B 站/抖音视频链接 → 抓元信息（标题/作者/播放/点赞/弹幕）+ 逐字稿 → 一键改写为新文案。视频元信息走 Playwright（小红书走 `core/xhs_playwright.py`，其他平台走通用视频抓取）；逐字稿复用需求 6 的转写服务。
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/v1/video/fetch` | 抓视频元信息（标题/作者/统计） |
+| POST | `/api/v1/video/transcript` | 拿逐字稿（复用转写服务） |
+| POST | `/api/v1/video/rewrite` | 基于逐字稿改写为新文案 |
+| GET | `/api/v1/video/proxy-image` | SSRF 白名单图片代理（B 站图床域名） |
+
+### 任务清单
+
+| ID | 任务 | 负责人 | 状态 |
+|----|------|--------|------|
+| BE-050 | 设计视频元信息数据模型 | 后端 | ✅已完成 |
+| BE-051 | 实现 B 站/抖音视频抓取（Playwright） | 后端 | ✅已完成 |
+| BE-052 | 小红书视频解析（`core/xhs_playwright.py`，应对 X-S/X-T 加密签名） | 后端 | ✅已完成 |
+| BE-053 | 实现视频改写（复用转写 + copywriting rewrite 链路） | 后端 | ✅已完成 |
+| BE-054 | 图片代理 SSRF 白名单 | 后端 | ✅已完成（仅 B 站图床域名放行） |
+| FE-040 | 设计视频分析页面 | 前端 | ✅已完成 |
+| FE-041 | 实现链接输入 + 元信息展示 | 前端 | ✅已完成 |
+| FE-042 | 实现逐字稿 + 改写 CTA | 前端 | ✅已完成 |
+| QA-022 | 单元测试（视频解析逻辑） | 测试 | ✅已完成 |
+
+### 测试覆盖
+
+- `backend/tests/e2e/test_video_edit_flow.py` 间接覆盖（视频分析改写链路）
+- `backend/tests/unit/test_video_edit_service.py` 部分覆盖（共用转写引擎）
+
+---
+
+## 已完成任务：需求 10 - 数据看板 ✅
+
+### 功能说明
+
+按时间范围（7/30/90 天）聚合用户的内容产出（口播文案 / 拍摄脚本 / 转写 / 剪辑），返回数据看板（按类型分布 + 按热点来源分布 + 趋势线）。
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| GET | `/api/v1/analytics/dashboard` | 数据看板（按时间范围聚合） |
+| GET | `/api/v1/analytics/health` | 健康检查 |
+
+### 任务清单
+
+| ID | 任务 | 负责人 | 状态 |
+|----|------|--------|------|
+| BE-060 | 设计数据看板聚合查询 | 后端 | ✅已完成 |
+| BE-061 | 实现 dashboard 接口（按类型/热点分组） | 后端 | ✅已完成 |
+| FE-050 | 设计数据看板页面 | 前端 | ✅已完成 |
+| FE-051 | 时间范围切换 + 数据可视化 | 前端 | ✅已完成 |
+| QA-025 | e2e 测试（看板聚合正确性） | 测试 | ✅已完成 |
+
+### 测试覆盖
+
+`backend/tests/e2e/test_analytics_flow.py` — 覆盖按时间范围聚合、按类型分布
+
+---
+
+## 已完成任务：需求 11 - AI 助手 + 产品导师 ✅
+
+### 功能说明
+
+两件事：
+
+1. **AI Chat** — 多轮对话，流式 SSE 响应。复用 copywriting 的流式协议（reasoning_content 透传）
+2. **产品导师 (Tutor)** — 用户提问产品使用问题，先用 FAQ 关键词命中（无需 LLM 兜底），命中失败再走 AI 流式兜底。零成本优先
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/v1/ai/chat` | AI 多轮对话（非流式） |
+| POST | `/api/v1/ai/stream` | AI 流式 SSE 对话 |
+| POST | `/api/v1/ai/tutor` | 产品导师问答（FAQ 优先 + AI 兜底） |
+| GET | `/api/v1/ai/tutor/faqs` | FAQ 关键词列表 |
+| POST | `/api/v1/ai/configure` | 配置 AI provider（admin only） |
+| POST | `/api/v1/ai/summary` | 内容摘要（视频/文章） |
+| POST | `/api/v1/ai/article/content` | 文章正文抓取 + 摘要 |
+
+### 任务清单
+
+| ID | 任务 | 负责人 | 状态 |
+|----|------|--------|------|
+| BE-070 | 设计 AI Chat 会话数据模型 | 后端 | ✅已完成 |
+| BE-071 | 实现 AI 流式对话（reasoning_content 透传） | 后端 | ✅已完成 |
+| BE-072 | 设计产品导师 FAQ 库 | 后端 | ✅已完成 |
+| BE-073 | 实现 FAQ 关键词匹配 + AI 兜底 | 后端 | ✅已完成 |
+| BE-074 | 实现 AI provider 配置接口（admin） | 后端 | ✅已完成 |
+| BE-075 | 实现内容摘要 + 文章正文抓取 | 后端 | ✅已完成 |
+| FE-060 | 设计 AI Chat 组件 | 前端 | ✅已完成 |
+| FE-061 | 实现流式对话 UI + reasoning 折叠 | 前端 | ✅已完成 |
+| QA-030 | e2e 测试（chat + tutor） | 测试 | ✅已完成 |
+
+### 测试覆盖
+
+- `backend/tests/e2e/test_tutor_flow.py` — FAQ 命中 / AI 兜底 / 401 / 流式
+- `backend/tests/e2e/test_security_hardening.py` — `/ai/configure` 需 admin
+
+---
+
+## 已完成任务：需求 12 - 用户偏好与认证 ✅
+
+### 功能说明
+
+两件事合一（共享数据层）：
+
+1. **认证 + 配额** — register / login / refresh / me / quota / recharge；admin 路由（users / admin recharge / cleanup-tokens）
+2. **用户偏好与人设** — 存储用户最近使用的 3 个人设（persona）用于快捷选取；通用偏好（语言/主题/通知）
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/v1/auth/register` | 注册 |
+| POST | `/api/v1/auth/login` | 登录 → access + refresh |
+| POST | `/api/v1/auth/refresh` | 刷新 access token |
+| POST | `/api/v1/auth/logout` | 登出（撤销 refresh） |
+| GET | `/api/v1/auth/me` | 当前用户信息 |
+| GET | `/api/v1/auth/quota` | 配额余额 |
+| POST | `/api/v1/auth/recharge` | 配额充值（普通用户） |
+| POST | `/api/v1/auth/admin/recharge` | 配额充值（admin） |
+| GET | `/api/v1/auth/admin/users` | 用户列表（admin） |
+| POST | `/api/v1/auth/admin/cleanup-tokens` | 清理过期 token（admin） |
+| GET | `/api/v1/user/preferences` | 读偏好 |
+| PUT | `/api/v1/user/preferences` | 写偏好 |
+| GET | `/api/v1/user/preferences/personas` | 读最近 3 个人设 |
+| POST | `/api/v1/user/preferences/personas` | 加人设 |
+| DELETE | `/api/v1/user/preferences/personas/{id}` | 删人设 |
+
+### 配额扣减规则
+
+见 `backend/services/auth_service.py::QUOTA_COSTS`：trending_search / generate_copywriting / generate_shoot_script / transcribe_video / video_edit / search_competitors（已删）/ export_* 等
+
+### 任务清单
+
+| ID | 任务 | 负责人 | 状态 |
+|----|------|--------|------|
+| BE-080 | 设计 User / Token 数据模型 | 后端 | ✅已完成 |
+| BE-081 | 实现 register / login / refresh / me / quota | 后端 | ✅已完成 |
+| BE-082 | 实现配额扣减与充值（含 admin） | 后端 | ✅已完成 |
+| BE-083 | 实现 admin 路由（users / cleanup-tokens） | 后端 | ✅已完成 |
+| BE-084 | 设计 Preferences / Persona 数据模型 | 后端 | ✅已完成 |
+| BE-085 | 实现偏好 CRUD + 最近人设（最多 3 个） | 后端 | ✅已完成 |
+| FE-070 | 设计登录页 | 前端 | ✅已完成 |
+| FE-071 | 设计设置页（偏好 + 人设 + 配额） | 前端 | ✅已完成 |
+| FE-072 | Header 配额徽章 + 触发充值 | 前端 | ✅已完成 |
+| QA-035 | 单元测试（认证 + 配额扣减） | 测试 | ✅已完成 |
+| QA-036 | e2e 测试（JWT refresh / 用户隔离） | 测试 | ✅已完成 |
+
+### 测试覆盖
+
+- `backend/tests/unit/test_auth_service.py`（23 cases）— 配额扣减/退费/防越权
+- `backend/tests/integration/test_e2e_jwt_refresh.py`（24 cases）— refresh 流转
+- `backend/tests/integration/test_e2e_auth_integration.py` — register/login 集成
+- `backend/tests/e2e/test_preferences_flow.py` — 偏好 + 人设 CRUD
+- `backend/tests/unit/test_persona_repo.py` — 人设 LRU 排序
+
+---
+
+## 已完成任务：需求 13 - Agent 智能体 ✅（后端，前端未挂载）
+
+### 功能说明
+
+Tool-use 风格的 agent：接收用户任务描述，自动选择可用工具（搜索/生成/转写）执行，支持流式输出中间步骤。后端 `/agent/run`（同步） + `/agent/stream`（SSE） + `/agent/tools`（可用工具清单）。
+
+> 前端未做独立页面。CLI 调试或后续接入用。
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/v1/agent/run` | 同步跑 agent 任务 |
+| GET | `/api/v1/agent/stream` | 流式跑 agent（看中间步骤） |
+| GET | `/api/v1/agent/tools` | 可用工具清单 |
+
+### 任务清单
+
+| ID | 任务 | 负责人 | 状态 |
+|----|------|--------|------|
+| BE-090 | 设计 agent executor + 工具注册中心 | 后端 | ✅已完成 |
+| BE-091 | 实现 run / stream / tools 端点 | 后端 | ✅已完成 |
+
+---
+
+## 已完成任务：需求 14 - 任务队列 ✅（后端，需 Redis）
+
+### 功能说明
+
+基于 ARQ 的异步任务队列。Redis 7+ 必填（worker 通过 `arq backend.worker.Worker` 注册）。`/queue/health` 在 `main.py:415` 直接挂载（非 router）。
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/v1/tasks/submit` | 提交异步任务（生成转写 / 热点搜索） |
+| GET | `/api/v1/tasks/{task_id}` | 查任务状态 |
+| GET | `/api/v1/tasks/history` | 任务历史 |
+| GET | `/queue/health` | 队列健康（main.py 直挂） |
+
+### Worker 注册函数
+
+- `generate_copywriting_job`
+- `search_trending_job`
+- （其他任务按需注册）
+
+---
+
+## 已完成任务：需求 15 - 内容日历（事件 CRUD） ⚠️ 残留
+
+### 功能说明
+
+> **本节为代码现状补录**。2026-05-14 更新日志曾声明「清理发布日历」，但代码里 `api/calendar.py` + `services/calendar_service.py` + 前端 `CalendarContext.jsx` 完整存活。事件 CRUD 8 个端点全部可用。
+
+**待决策**：要么真正清理掉（删 API + service + context + 3 个测试文件），要么正式文档化为活功能。本次审计（2026-07-25）暂保留，待用户决策。
+
+### 端点
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| GET | `/api/v1/calendar/health` | 健康检查 |
+| GET | `/api/v1/calendar/events` | 事件列表 |
+| GET | `/api/v1/calendar/events/upcoming` | 即将到来 |
+| GET | `/api/v1/calendar/events/{id}` | 详情 |
+| POST | `/api/v1/calendar/events` | 创建（201） |
+| PUT | `/api/v1/calendar/events/{id}` | 更新 |
+| DELETE | `/api/v1/calendar/events/{id}` | 删除 |
+
+### 测试覆盖
+
+`backend/tests/e2e/test_calendar_flow.py` + `backend/tests/unit/test_calendar_service.py` — 完整 CRUD + 用户隔离
+
+---
+
+## 已完成任务：需求 16 - 数据导入/导出 ⚠️ 残留
+
+### 功能说明
+
+> 同上，2026-05-14 声明「清理数据导入」但 `services/import_export_service.py` 仍在使用（13 个单测在跑）。Excel 导出（`core/excel_exporter.py`）也存活。
+
+**待决策**：保留 OR 清理。
+
+### 端点（当前实现）
+
+`POST /api/v1/content/export` — 内容库导出（json/csv）
+
+### 测试覆盖
+
+`backend/tests/unit/test_import_export_service.py`（13 cases）
 
 ---
 
@@ -421,6 +682,19 @@
 ---
 
 ## 更新日志
+
+### 2026-07-25 文档-代码同步审计 + v3 上线收口
+
+- **代码 vs MD 差异审计**：PROGRESS.md / CLAUDE.md / CHANGELOG.md 三份文档系统性偏离代码现实（PROGRESS.md 标 main=69dfa32，实际 e6c47b1；CLAUDE.md 端点表 `/media/health` 不存在；calendar/import_export 实际未被清理；6 大功能模块无对应章节）
+- **PROGRESS.md 全文重写**：对齐 e6c47b1 + 553 passed / 4 skip；引用 plan 文件从 `vivid-gliding-river.md`（丢失）改为实际存在的 `synchronous-skipping-lantern.md`
+- **CLAUDE.md 端点表修正**：删不存在的 `/api/v1/media/health`；需求 1 BE-002~006 拆为「在线源 (baidu/toutiao/content_reference)」+「已下线源 (weibo/zhihu/douyin/xiaohongshu)」
+- **CLAUDE.md 新增 8 个章节**：需求 9 视频分析 / 10 数据看板 / 11 AI 助手+产品导师 / 12 用户偏好与认证 / 13 Agent 智能体 / 14 任务队列 / 15 内容日历（残留） / 16 数据导入导出（残留）——前 6 个未文档化，后 2 个标记为待用户决策（清理 OR 文档化）
+- **CHANGELOG.md 补 3 个 commit 条目**（见下）
+- **测试 docstring 修正**：`backend/tests/integration/test_e2e_core_modules.py` 顶部「四大核心模块（含已删的对标账号）」更新为「核心模块契约（含历史备注）」
+- **commit `e6c47b1`** — feat(v3): production hardening + content workflow（189 文件 +11k/-8k）：新增 AGENTS.md / Dockerfile 重写 / alembic v3_full_schema_sync + video_edit_progress_stage 2 个迁移 / 后端 ai/content/copywriting/media/shoot_script/system 等大量安全加固 / 前端删 whisper.js+notion.css+theme.js 死代码、增 toast.js+video-edit service
+- **commit `3bbf6c9`** — fix(data-truthfulness): BCDEF F+D 收尾 + C1 跨需求链路：transcribe_engine 不可用 raise RuntimeError（不再偷偷返 mock）；copywriting/shoot_script/rewrite prompt 加口语化硬约束；hot_topic_id 跨需求链路落地（CopywritingPage / ShootScriptPage 自动填）
+- **commit `7b43e82`** — fix(test-debt): 清 12 处 v3 测试 fail 归零 + 修 rewrite 500 真 bug（copywriting_service.get_copywriting 缺 def 函数头）
+- ⚠️ 残留（不影响功能）：`backend/scrapers/__pycache__/` 有 5 个已删 .py 文件的 .pyc 缓存（weibo/douyin/xiaohongshu/zhihu/sixtys），下次大清理时一并 `find -name __pycache__ -exec rm -rf {} +`
 
 ### 2026-07-22（下）四核心功能「做到非常好」升级
 

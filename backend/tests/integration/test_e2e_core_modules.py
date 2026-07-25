@@ -1,7 +1,11 @@
 """
-E2E 测试 — 四大核心模块
-热点搜索、脚本生成、对标账号、数据分析
+E2E 测试 — 核心模块契约
+热点搜索 / 文案生成 / 视频分析 / 日历事件 / 系统端点
 验证接口可用性和响应格式
+
+> 历史备注：旧版包含"对标账号、数据分析"两个模块。
+> 对标账号 2026-07-09 全栈下线（路由/service/repo/domain/测试/前端样式 全部删除）。
+> 数据分析已更名为 Analytics（dashboard + health），独立测试见 test_analytics_flow.py。
 """
 from unittest.mock import AsyncMock, patch
 

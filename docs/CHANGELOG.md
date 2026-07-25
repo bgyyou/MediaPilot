@@ -54,6 +54,86 @@
 
 ---
 
+## [v3.0.0] - 2026-07-25（v3 工程化上线版）
+
+### 新增（commit `e6c47b1`）
+- **AGENTS.md**：贡献者/AI 协作快速上手（setup commands / project layout / code style / testing / deployment / security / project rules）
+- **`.harness/agent.md` + reins/dev.{be,fe,qa}/agent.md**：harness 角色定义
+- **`backend/Dockerfile` 重写**：代码以 `backend` 包装入 `/app/backend` 修复绝对导入；`requirements-server.txt` 精简镜像；启动先跑 `alembic upgrade head`
+- **alembic 迁移 `ce61b4138c40_v3_full_schema_sync`**：v3 全 schema 同步，`alembic check` 零漂移；生产关闭 `create_all`（仅 DEV_MODE）
+- **alembic 迁移 `16db50f4d821_video_edit_progress_stage`**：视频剪辑任务新增 `progress` / `stage` 字段
+- **alembic 迁移 `966627cc5484_copywriting_parent_id_version_chain`**：口播文案版本链 `parent_id`
+- **`backend/api/copywriting.py`**：`/copywriting/{id}/versions` 版本链端点 + `GET /copywriting/{id}` 全文端点 + 流式 parse 失败退费
+- **`backend/api/shoot_script.py`**：`regenerate-hooks` / `regenerate-shot` 端点 + 配额 1/2；脚本落库 `ShootScriptTable`（重启不丢）
+- **`backend/api/media.py`**：`<video>/<audio>` 标签 `?token=` flexible 认证；上传落地扩展名白名单 + `MAX_UPLOAD_SIZE` 分块校验；`/video-edit/{id}/segment-audio` 端点
+- **安全加固**（来自 `e6c47b1` + Phase B）：
+  - `/ai/configure` 加认证 + admin
+  - `/video/proxy-image` SSRF 改 B 站图床域名白名单
+  - `/media/task/{id}` 加归属校验
+  - `/ai/chat|stream|tutor`、`/content/*`、`/video/*` 全部加认证
+  - JWT 过期时间改读 settings
+- **内容工作流升级（Phase E）**：
+  - 时长按台词字数估算（4.5 字/秒）
+  - prompt 工程大升级（few-shot + 结构化人设 + 字数目标 + 钩子公式 + pacing 规则 + 运镜词表）
+  - 生成后程序化自检 + 违规带清单重试一次
+  - 前端：钩子/单镜头局部重生 + 版本下拉回退 + 正文可编辑 + 内容库全文查看 + 在编辑器中打开
+- **数据真实性原则**（commit `3bbf6c9`）：
+  - `MediaProcessor.transcribe_audio` / `video_edit_service._transcribe_with_words` 不再隐式降级 mock 假数据，transcribe_engine 不可用直接 raise RuntimeError
+  - mock 路径走显式 `USE_MOCK_TRANSCRIBE=True` + `MockMediaProcessor`
+  - copywriting / shoot_script / rewrite 三处 prompt 加口语化硬约束（短句 ≤25 字、禁用 AI 开场套话、结尾强引导代替"记得点赞关注"）
+- **跨需求 hot_topic_id 链路**（commit `3bbf6c9`）：
+  - 后端 `hot_topic_id` 入参（copywriting / shoot_script / video-edit）
+  - 前端 `HotTopicContext` + Provider + 热点卡"去生成口播文案/去生成拍摄脚本"两个按钮 + CopywritingPage/ShootScriptPage 自动填
+- **`docs/CHANGELOG.md`**：本节补录（之前三个 commit 未记）
+- **CLAUDE.md + PROGRESS.md 同步**：本次审计后全文对齐代码现实
+
+### 变更（commit `e6c47b1`）
+- **部署工程化**：
+  - 相对路径全部锚定项目根（`settings.PROJECT_ROOT`）；容器内数据在 `/app/data`
+  - `AI_BASE_URL` 默认去掉第三方 relay 改 provider 官方端点
+  - `main.py` 改 lifespan、删重复异常处理器、启动时把中断任务标记 failed
+  - nginx 补 `/api` 反代（SSE 关缓冲 + 100m 上传上限）
+  - compose 数据卷改 `/app/data`、JWT_SECRET 改为必填
+- **CI 硬门禁**：ESLint 不再 `|| true`、backend 用精简依赖 + Redis service、docker/deploy 不再软失败
+- **前端产品化**：
+  - 启用 react-router v7（`/` + `/:tabId`，支持刷新/深链/前进后退）
+  - 流式 fetch 补 Bearer + 修错路径
+  - Settings / TopicHistory / Analytics 三页接入导航
+  - 删演示残留（Footer 假链接/AIChat 演示 alert/`server.js` 假库/`whisper.js` + @xenova/transformers/notion.css 及 Notion 死组件）
+  - 主题/语言开关如实标注"暂未开放"
+  - 原生 alert 全部换 `utils/toast.js`
+  - Header 加配额徽章
+  - ESLint 168 → 0 error（补 eslint-plugin-react 的 jsx-uses-vars 防误伤）
+
+### 修复（commit `7b43e82`）
+- **P0 真 bug**：`copywriting_service.get_copywriting` 缺 `def` 函数头（孤儿代码），导致前端「再改改」改写 500。修复：补全函数签名 + body
+- **`content.py` / `video.py` 模板假数据兜底删除**改如实 503
+- **mock 转写引擎回退**改如实降级
+- **上传落地配置错误**：`.env` 把 `MAX_UPLOAD_SIZE` 写成 100 字节的存量 bug 修复（改为按需分块校验）
+- **内容库类型筛选 bug**：`'script'` ≠ 后端 `'shoot_script'` 的存量 bug
+
+### 验证
+
+- 后端 pytest **553 passed / 4 skipped**（基线 433 → +120，含 test_security_hardening 25 / test_video_edit_upgrade 12 / test_stream_flow 6 / test_cache 14 等）
+- 前端 27 passed + lint 0 error + build 通过
+- 真服务冒烟：百度新闻 + 头条搜索 2 源 2026-07-09 当天真新闻；粗剪 96s 视频走 Whisper + FFmpeg 全流程通过
+
+### 移除（commit `e6c47b1`）
+
+- 前端死代码：`web/src/services/whisper.js` + `web/src/styles/notion.css` + `web/src/styles/theme.js` + Notion 死组件
+- **scrapers/**：微博/知乎/抖音/小红书 4 个老爬虫（v3 工程化阶段清理，原因：反爬 + 数据真实性原则）
+
+### 遗留
+
+- 百度新闻源受反爬验证码影响间歇性 degraded（如实黄条提示）
+- `TimelineBar` seek 用原始时间轴 vs 预览的剪辑后时间轴未换算（后续统一）
+- ARQ 迁移（media 任务 in-process → 队列）列入后续迭代
+- desktop/ PyQt5 端冻结
+- 内容日历（`api/calendar.py`）/ 数据导入导出（`services/import_export_service.py`）：代码存活但历史日志声明已清理，待用户决策
+- `backend/scrapers/__pycache__/` 残留 5 个已删 .py 的 .pyc 缓存（gitignored，下次大清理时清）
+
+---
+
 ## [v3.0.0] - 2026-06-26（开发中）
 
 ### 新增
