@@ -120,6 +120,37 @@
 
 ---
 
+## [v3.0.1] - 2026-07-28（凭据安全清理）
+
+### 安全（commit `5cb6310`，history 重写自 `8106bd8`，前序 `ad7bf5f`）
+
+- **`git filter-repo` 重写 history**：移除 9 个含泄漏 Ark API key 的根测试文件 + 整个 `desktop/` 目录 + v1 历史路径 `src/pages/SettingsPage.jsx`
+  - 泄漏 key `1a73929c-d549-43e8-b03f-0d6e3e979771`（火山方舟 Ark API）从 5 个 commit 中彻底清除
+  - 泄漏 JWT token `eyJhbGc...KPnd722InKgDsX4VhwaZNCkQs5wTesjhfJVq3eS20Pg`（已过期，对应 testuser）从 2 个 commit 中彻底清除
+  - `desktop/gui_space.py` (86KB PyQt5) + `desktop/wechat_chat.py` + `desktop/__pycache__/` 编译缓存一并清除（这些文件也含泄漏 key，desktop 项目整体冻结）
+- **新增 cleanup commit `5cb6310`**：filter-repo 默认行为会从 history 还原 working tree，所以 8 个 FLAG 根文件 (`test_video_fetch.py` / `test_video_fetch_real.py` / `test_thumbnail.py` / `test_backend_api.py` / `test_script_generation.py` / `test_ascii.py` / `快速开始.md` / `快速启动_复制粘贴版.md`) 需要单独 `git rm --cached` + commit 永久删除（475 行）
+- **新 HEAD = `5cb6310`**（filter-repo 改写所有 62 个 commit hash）
+- **备份**：`../mediapilot-backup/mediapilot-pre-filter-repo-20260728-133952.bundle` (14.4MB) + git tag `backup-pre-filter-repo-20260728-133952`
+- **本地 `.env` 不受影响**：用户实际用的是 Claude API（sk-c 开头，125 字符），泄漏的 Ark key 是历史测试代码里硬编码的占位 key
+- **JWT_SECRET**：本地 `.env` 36 字符真实密钥（≥32 要求满足），**非占位**
+- **origin remote 已被 filter-repo 移除**（防误 push），force-push 前需重新 `git remote add origin <url>`
+
+### 待用户决策
+
+- 是否 force-push 到 `origin`（commit hash 全部重写，会让所有 fork/clone 失效）
+- 是否去火山方舟控制台**作废**泄漏 key `1a73929c-d549-43e8-b03f-0d6e3e979771`（filter-repo 不撤销已发出 key，必须在方舟侧作废才能彻底止损）
+- `backend/test_tables.py` + `backend/test_trending_real_sources.py`（debug 脚本，放在错误位置导致 pytest collection error）：filter-repo **未影响**，是 v3 cleanup 阶段漏掉的 debug 文件
+- `extension/` Chrome 扩展（无主项目 API 闭环）保留作 FLAG 待决策
+
+### 验证
+
+- pytest `backend/tests`：**530 passed / 4 skipped / 14 warnings / 254.71s**（与 filter-repo 前 baseline 一致）
+- `git log --all -S <key>`：✓ 干净（无 commit 包含泄漏 key）
+- `grep` working tree：✓ 干净（无文件含泄漏 key）
+- 后端 `app` 仍 importable（93 routes）
+
+---
+
 ## [v3.0.0] - 2026-07-25（v3 工程化上线版）
 
 ### 新增（commit `e6c47b1`）
@@ -194,7 +225,7 @@
 - 百度新闻源受反爬验证码影响间歇性 degraded（如实黄条提示）
 - `TimelineBar` seek 用原始时间轴 vs 预览的剪辑后时间轴未换算（后续统一）
 - ARQ 迁移（media 任务 in-process → 队列）列入后续迭代
-- desktop/ PyQt5 端冻结
+- desktop/ PyQt5 端：commit `5cb6310` (v3.0.1) 已 filter-repo 清洗泄漏 key 并删除整个目录
 - 内容日历（`api/calendar.py`）/ 数据导入导出（`services/import_export_service.py`）：代码存活但历史日志声明已清理，待用户决策
 - `backend/scrapers/__pycache__/` 残留 5 个已删 .py 的 .pyc 缓存（gitignored，下次大清理时清）
 

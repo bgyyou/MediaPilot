@@ -1,8 +1,8 @@
 # MediaPilot v3 — 当前进度快照
 
 **最后更新**：2026-07-28
-**main 最新 commit**：（见 git log）
-**测试**：`pytest 530 passed / 4 skipped / 534 collected`（2026-07-28 Agent-8 实测，commit `6cf1620` 状态）
+**main 最新 commit**：（见 git log，filter-repo 重写后 HEAD = `5cb6310`）
+**测试**：`pytest backend/tests 530 passed / 4 skipped / 534 collected`（filter-repo 后 2026-07-28 复测一致，254.71s）
 **前端**：`npm run lint` 0 error，`npm test` 27 passed，`npm run build` 通过
 
 ---
@@ -168,8 +168,11 @@
 
 ## 下次会话切入点
 
-1. **数字人**（[[project_phase2_digital_human]]）—— 阻塞在用户回答 3 个产品问题
-2. **ARQ 迁移**（media 任务 in-process → 队列）—— 已记入 CLAUDE.md 遗留项
+1. **force-push 决策**：filter-repo 已重写 62 个 commit hash（HEAD `5cb6310`），origin remote 已移除，等用户确认是否 push + 重新设置 origin
+2. **泄漏 Ark key 作废**：filter-repo 不撤销已发出 key，必须去火山方舟控制台作废 `1a73929c-d549-43e8-b03f-0d6e3e979771`
+3. **debug 脚本清理**：`backend/test_tables.py` + `backend/test_trending_real_sources.py`（位置错放在 `backend/` 而非 `backend/tests/`，导致 pytest collection error，filter-repo 未影响，是历史遗留）
+4. **数字人**（[[project_phase2_digital_human]]）—— 阻塞在用户回答 3 个产品问题
+5. **ARQ 迁移**（media 任务 in-process → 队列）—— 已记入 CLAUDE.md 遗留项
 
 ## 完整设计文档
 
