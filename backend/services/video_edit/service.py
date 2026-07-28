@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from backend.config.database import SessionLocal
 from backend.core.media_processor import MediaProcessor
 from backend.core.transcribe_engine import TranscribeEngineManager
 from backend.models.database.tables import VideoEditTaskTable

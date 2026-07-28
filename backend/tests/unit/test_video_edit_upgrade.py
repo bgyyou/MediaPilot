@@ -118,8 +118,8 @@ class TestFailureRefund:
         mock_auth = MagicMock()
         mock_auth.refund_quota.return_value = (True, 99)
 
-        with patch("backend.services.video_edit_service.SessionLocal") as mock_sl, \
-             patch("backend.services.video_edit_service.VideoEditRepository", return_value=mock_repo), \
+        with patch("backend.services.video_edit.service.SessionLocal") as mock_sl, \
+             patch("backend.services.video_edit.service.VideoEditRepository", return_value=mock_repo), \
              patch("backend.services.auth_service_typed.auth_service", mock_auth), \
              patch.object(svc, "_do_edit_pipeline", new=AsyncMock(side_effect=RuntimeError("转写失败"))):
             mock_sl.return_value = MagicMock()
