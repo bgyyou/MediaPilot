@@ -1,8 +1,8 @@
 # MediaPilot v3 — 当前进度快照
 
-**最后更新**：2026-07-26
-**main 最新 commit**：`e6c47b1`（feat(v3): complete production hardening and content workflow upgrades，189 文件 +11k/-8k）
-**测试**：`pytest 553 passed / 4 skipped`（CLAUDE.md 2026-07-22 验证数）
+**最后更新**：2026-07-28
+**main 最新 commit**：（见 git log）
+**测试**：`pytest 530 passed / 4 skipped / 534 collected`（2026-07-28 Agent-8 实测，commit `6cf1620` 状态）
 **前端**：`npm run lint` 0 error，`npm test` 27 passed，`npm run build` 通过
 
 ---
