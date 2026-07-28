@@ -77,3 +77,14 @@ check_users.py
 backend/trending_test_result.json
 prompt_smoke.py
 *_smoke.py
+
+# ===== Jupyter / IDE checkpoints =====
+.ipynb_checkpoints/
+
+# ===== Agent scratch space =====
+.harness/scratch/
+
+# ===== Debug artifacts =====
+board_dbg.html
+debug_*.html
+*.dbg.html
