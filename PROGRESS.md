@@ -1,8 +1,8 @@
 # MediaPilot v3 — 当前进度快照
 
 **最后更新**：2026-07-28
-**main 最新 commit**：（见 git log，filter-repo 重写后 HEAD = `5cb6310`）
-**测试**：`pytest backend/tests 530 passed / 4 skipped / 534 collected`（filter-repo 后 2026-07-28 复测一致，254.71s）
+**main 最新 commit**：`3770201`（filter-repo 56 commits 重写 + force-push 完成，本地/远端一致）
+**测试**：`pytest backend/tests 530 passed / 4 skipped / 534 collected`（filter-repo + force-push 后三次复测一致，254-338s）
 **前端**：`npm run lint` 0 error，`npm test` 27 passed，`npm run build` 通过
 
 ---
