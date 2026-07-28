@@ -38,7 +38,7 @@
 
 ---
 
-## Phase 2 开发计划（#6/#8 已完成，#7 待开始）
+## Phase 2 开发计划（#6/#8 已完成，#7 暂缓）
 
 ### 总览
 
@@ -51,8 +51,106 @@
 | # | 需求 | 优先级 | 任务数 | 状态 |
 |---|------|--------|--------|------|
 | 6 | 音视频转写 | P1 | 14 | ✅已完成 |
-| 7 | 数字人视频生成 | P2 | 14 | 待开始 |
+| 7 | 数字人视频生成 | P2 | 14 | ⏸️ 暂缓（v4 重构优先级二选一，详见 Phase 3） |
 | 8 | 视频剪辑 | P2 | 15 | ✅已完成 |
+
+---
+
+## Phase 3 - v4 重构（2026-07-26 战略定调，**未开始实施**）
+
+> ⚠️ 本章节是 v4 产品重构的**战略定调**，不是开发任务清单。v3 已上线收口（main=e6c47b1），但产品需要从「通用新媒体人工具集」演进为「AI 科普博主的自动驾驶系统」，否则在小豆芽（newrank）等全平台玩家面前无差异化。详见 `PROGRESS.md`「v4 重构战略」章节 + `memory/project_v4_restructure_strategy.md`。
+
+### 产品新定位
+
+> **AI 科普博主的自动驾驶系统**——把「日更 5 条短视频」的人工成本压到每天 30 分钟。
+
+核心用户场景：用户刷 AI 圈热点 → 选 5 条 → 系统自动生成文案 + TTS + 卡片动效 + 字幕 → 一键导出 / 上传。
+
+### 三模板体系（核心）
+
+| 模板 | 形态 | 出镜 | 制作 | 频率 | 作用 |
+|---|---|---|---|---|---|
+| 1 知识科普 | "3 分钟理解 RAG" | 不出镜 | 全自动 | 高 | 拉新 |
+| 2 AI 新闻 | "Kimi K3 登顶" | 不出镜 | 全自动 | 中 | 留存 |
+| 3 AI 应用 | "用 Codex 搭知识库" | **必须出镜** | 半自动 | 中 | **转化** |
+
+**关键洞察**：模板 1/2 = 工具型内容（不出镜/可规模化）；模板 3 = 人设型内容（出镜/不可规模化 = 护城河）。
+
+### 闭环定义（5 步 / 用户每天 30 分钟）
+
+1. **AI 圈热点搜索**（量子位 / GitHub Trending / Hacker News / arxiv）
+2. 展示 10-20 条候选 → 用户选 5 条
+3. 系统并行处理：文案（结构化分镜）+ TTS 配音 + 卡片动效 + ffmpeg 合成 + 字幕
+4. 视频库排队 5 条 1080p 视频
+5. 一键导出 / 多平台上传
+
+### 流水线 A vs B
+
+**流水线 A**（模板 1/2 全自动）：
+
+```
+AI 圈热点 → AI 文案（结构化分镜）→ TTS 配音 → 卡片动效 → ffmpeg 合成 → 一键导出
+```
+
+**流水线 B**（模板 3 半自动）：
+
+```
+用户填「案例素材卡」→ AI 改写为爆款口播稿 → 真人出镜录制 → MediaPilot 智能剪辑 → 发布
+```
+
+### Template 3 = 现有 copywriting 的垂直应用（**重要**）
+
+不是新产品，是现有 copywriting 引擎加：
+- `mode="experience_to_script"` 入参（话题→文案 升级为 经验→文案）
+- AI 赛道专属 prompt（few-shot + 结构化人设）
+- persona 绑定 `account_id`
+
+**结论**：不需要重写 copywriting 引擎，只升级 prompt + 加模板即可。
+
+### 改造工作量（3-4 个月 MVP）
+
+| 模块 | 周期 | 工作性质 |
+|---|---|---|
+| trending 源切换（→ AI 圈垂直） | 1-2 周 | scraper 重写 |
+| copywriting AI 垂直 prompt + 多模板 | 2-3 周 | 升级 + 新增 |
+| 文生视频（TTS + 卡片 + ffmpeg）| 4-6 周 | **全新搭建** |
+| 视觉模板库 3-5 套 | 2-3 周 | 设计 + 实现 |
+| 一键导出 / 多平台上传 | 2-3 周 | MVP=本地导出，第二阶段=平台 API |
+
+### 对现有功能的影响
+
+| 现有功能 | 在 v4 里的角色 |
+|---|---|
+| trending 搜索（baidu + toutiao） | **切换源**（→ 量子位/GitHub/HN/arxiv）|
+| copywriting 文案 | **升级** prompt + 加垂直模板 1/2 |
+| shoot_script 脚本 | 用作分镜卡片结构化输出 |
+| video_edit 剪辑 | **简化版**（不需 LLM 判断磕巴）|
+| media 转写 | ❌ 不需要 |
+| 数字人 #7 | **暂缓**（v4 不需要不出镜的内容） |
+
+### 关键决策记录
+
+- **不重写 copywriting 引擎**，只升级 + 加模板
+- **不重写产品定位文档**，只在 PROGRESS/CLAUDE/CHANGELOG 同步新增
+- **「一键上传」分两阶段**：MVP = 本地导出；第二阶段 = 多平台 API
+- **视频质量分三阶段**：MVP 80 分（TTS+卡片+字幕）→ 第二阶段 90 分（Manim/AI 视频片段）→ 第三阶段 95 分（用户素材混剪）
+- **视觉风格 = 账号护城河**：3-5 套预设模板（科技蓝/极简白/活泼橙/暗色赛博），用户选一套作为账号视觉身份
+- **内容差异化 = 内容护城河**：同热点 3 种文案角度（事实/解读/对比），用户选 1 个
+
+### 风险/约束
+
+- **平台 API 限制**：抖音需创作者认证、视频号最难（微信生态）、小红书/B 站相对开放
+- **数据真实性原则仍适用**：AI 圈源抓不到就如实 degraded，**不能**用「AI 大事盘点」模板糊弄
+- **核心痛点**：「做新媒体博主很累」→ 产品要让用户感受到「系统替我工作」
+
+### 优先级切入点
+
+1. **热点源切换**（1-2 周可开工）→ 验证「AI 圈垂直定位」是否成立
+2. **文案多模板 + 案例素材卡设计** → Template 3 的核心
+3. **文生视频 MVP**（TTS + 卡片 + ffmpeg）→ 真正的增量开发
+4. **视觉模板库设计** → 区分「自动化内容」和「个人化账号」的核心
+
+---
 
 ---
 
@@ -572,6 +670,34 @@ Tool-use 风格的 agent：接收用户任务描述，自动选择可用工具�
 | BE-090 | 设计 agent executor + 工具注册中心 | 后端 | ✅已完成 |
 | BE-091 | 实现 run / stream / tools 端点 | 后端 | ✅已完成 |
 
+### CLI 调用示例
+
+后端服务地址：`http://localhost:8000`（统一 8000 端口，详见 §端口配置）。所有 agent 端点均需 JWT 认证。
+
+```bash
+# 0. 登录拿 token（首次调用前）
+TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"<your_user>","password":"<your_pwd>"}' | jq -r .data.access_token)
+
+# 1) 列出可用工具（GET，无需 body）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8000/api/v1/agent/tools
+
+# 2) 同步跑任务（POST，请求体字段为 message 而非 task）
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"搜索最近的 AI 热点并生成 3 条文案","max_iterations":5}' \
+  http://localhost:8000/api/v1/agent/run
+
+# 3) 流式跑任务（GET，SSE 格式；每步推送一条 event）
+#    event 类型: tools → thought → action → observation → answer
+curl -N -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8000/api/v1/agent/stream?message=搜索最近的AI热点"
+```
+
+# 注：当前无前端 UI，使用 CLI / curl 调用
+
 ---
 
 ## 已完成任务：需求 14 - 任务队列 ✅（后端，需 Redis）
@@ -594,6 +720,42 @@ Tool-use 风格的 agent：接收用户任务描述，自动选择可用工具�
 - `generate_copywriting_job`
 - `search_trending_job`
 - （其他任务按需注册）
+
+### CLI 调用示例
+
+Redis 7+ 必填；Worker 通过 `arq backend.worker.Worker` 启动。所有任务端点（除 `/queue/health`）需 JWT 认证。
+
+```bash
+# 1) 提交任务（POST；请求体字段为 task_type 而非 type）
+#    task_type 取值: generate_copywriting | search_trending
+#    - generate_copywriting: params 需含 mode/persona + topic|hotspot_content|original_text
+#    - search_trending:      params 需含 keyword/platforms/days
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "task_type":"generate_copywriting",
+        "params":{"mode":"from_scratch","persona":"AI 科普博主","topic":"RAG 入门"}
+      }' \
+  http://localhost:8000/api/v1/tasks/submit
+# 立即返回: {"data":{"task_id":"<uuid>","status":"pending"}, ...}
+
+# 2) 查任务状态（GET；按 task_id 轮询）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8000/api/v1/tasks/<task_id>
+# 状态: pending | processing | completed | failed
+# completed 时: response_data.data 含任务结果；failed 时: response_data.error 含原因
+
+# 3) 任务历史（GET；分页 page/size）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8000/api/v1/tasks/history?page=1&size=20"
+
+# 4) 队列健康（GET，无需认证；Redis ping + 注册的 worker 函数列表）
+curl -s http://localhost:8000/queue/health
+# 返: {"status":"ok","redis":"connected","registered_functions":[...], ...}
+#     或 {"status":"down","redis":"disconnected",...}（Redis 未起时）
+```
+
+# 注：当前无前端 UI，使用 CLI / curl 调用
 
 ---
 
