@@ -13,12 +13,12 @@
 
 | # | Domain | Primary Pick | Fallback / Degradation Tier | Status | License Gate | Biggest Empirical Trap / Redline |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | Agent Base | `@earendil-works/pi-coding-agent` `0.86.0` via `node <bundle>/cli.js --mode rpc` | Direct OpenAI-compatible planner (current offline mode in `backend/`) | **PASS** | MIT | Invoking `pi.cmd` under Python `subprocess.Popen` **hangs on Windows pipes**; must invoke `node dist/bundle/cli.js --mode rpc`. |
-| 2 | Trend Discovery & ASR | `yt-dlp` (YT/Bilibili/public) + Bilibili Popular API + YT RSS + `Douyin_TikTok_Download_API` (self-hosted, Apache-2.0) + Bailian `paraformer-v2` ASR | Local `faster-whisper` (`medium`/`large-v3-turbo` on AVX2 host; `tiny` only for draft timing) + manual transcript import | **CONDITIONAL** | Unlicense / Apache-2.0 / MIT (**`MediaCrawler` BANNED**) | `MediaCrawler` is **archived + `license: None`**. Reddit RSS returns **404/429**. Douyin/XHS unauthenticated `yt-dlp` hits login walls. `faster-whisper tiny` garbles CN/EN proper nouns (`HyperFrames` -> `Hyper Friends`). |
-| 3 | Parent Store + `LightRAG` 5-Ammo Vault | Local untruncated JSON/Markdown Parent Store + `lightrag-hku` `1.5.8` (per-ammo `workspace` + real dense embedding API) | SQLite FTS5 / BM25 + keyword/tag filter (zero AVX / zero vector runtime) | **CONDITIONAL** | MIT (`nano-vectordb` MIT, `networkx` BSD-3-Clause) | Cheap hash embedding only recalled **1/3** cross-industry docs — real multilingual dense embedding is **mandatory**. Windows lacks shared file locks (single-writer only). `chromadb`/`hnswlib`/`onnxruntime`/`ctranslate2` risk `SIGILL` on Xeon X5670. |
+| 1 | Agent Base & Default LLM | `@earendil-works/pi-coding-agent` `0.86.0` via `node <bundle>/cli.js --mode rpc` + **Gemini 主控 (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`, optional `DeepSeek`)** | Deterministic offline stub (`DeterministicStubPiBridge`) when keys unset; keys loaded from `~/.mediapilot/.env` (fallback `.env`) | **PASS** | MIT | Invoking `pi.cmd` under Python `subprocess.Popen` **hangs on Windows pipes**; must invoke `node dist/bundle/cli.js --mode rpc`. |
+| 2 | 5-Platform Trend Discovery & ASR (抖音/小红书/视频号/X/Reddit) | **OSS Default**: `DailyHotApi` + `Reddit Official Free OAuth (100 QPM)` + `xiaohongshu-mcp` (local QR login) + single-URL / local MP4 feed deconstruction + Bailian `paraformer-v2` ASR; **Advanced Optional**: `TikHub API` + X official `xurl` pay-as-you-go API | Local `faster-whisper` (`medium`/`large-v3-turbo` on AVX2 host; `tiny` only for draft timing) + manual transcript/MP4 import | **CONDITIONAL** (Helium 5-platform re-probe before Stage 2) | Unlicense / Apache-2.0 / MIT (**`MediaCrawler` BANNED**; **B 站方向已彻底移除**) | `MediaCrawler` is **archived + `license: None`**. Anonymous Reddit RSS returns **404/429** (use official 100 QPM OAuth). Douyin/XHS/Channels unauthenticated scraping hits login walls (use dual-channel + local MP4 feed). `faster-whisper tiny` garbles CN/EN proper nouns. |
+| 3 | Parent Store + `LightRAG` 5-Ammo Vault | Local untruncated JSON/Markdown Parent Store + `lightrag-hku` `1.5.8` + **Gemini Embedding (`gemini-embedding-001` / `gemini-embedding-2`, 3072-dim MRL)** | Pluggable Bailian `text-embedding-v4` / SiliconFlow `bge-m3` / Zero-Key `SQLite FTS5` (zero AVX / zero vector runtime) | **CONDITIONAL** | MIT (`nano-vectordb` MIT, `networkx` BSD-3-Clause) | Cheap hash embedding only recalled **1/3** cross-industry docs — real 3072-dim Gemini MRL (or pluggable `text-embedding-v4` / `bge-m3`) dense embedding is **mandatory**. Windows lacks shared file locks (single-writer only). |
 | 4 | Expressive Voice Cloning & Alignment | 3-Tier Voice Capsule: Prod = Bailian `cosyvoice-v3.5-plus`/`flash` or Fish Audio `s3-pro`; Free GPU = `Fun-CosyVoice3-0.5B` / `IndexTTS-2-Demo` (ZeroGPU) | `edge-tts` (`7.4.3`) draft fallback + FFmpeg 2-pass/limiter `loudnorm` | **CONDITIONAL** | Apache-2.0 (CosyVoice3/IndexTTS-2/VoxCPM) / `LGPL-3.0-only AND MIT` (`edge-tts`) | `CosyVoice2-0.5B` and `F5-TTS` Spaces return **401**. `fish-speech-1` is **RUNTIME_ERROR + CC-BY-NC-SA-4.0**. `IndexTTS-2.5` uses custom Bilibili license (100M MAU / 100M RMB cap). `Fun-CosyVoice3` `prompt_text` mismatch truncates output (~1s). Raw `edge-tts` is `-24.2 LUFS`! |
 | 5 | Visuals, Code Render & Human Capture | `hyperframes` `0.10.81` (Apache-2.0, 451 catalog items, 22 blueprints) + Gemini Nano Banana 2.1/3 + Playwright/Edge CDP capture | Static archival slate + Ken Burns CSS motion; Veo 3.1 Lite/Fast or Seedance 2.0 Mini only for hero B-roll | **PASS** (Render) / **CONDITIONAL** (Capture & GenAI) | Apache-2.0 (HyperFrames) / Apache-2.0 (Playwright) (**Remotion = source-available, paid at 4+ seats**) | Playwright `record_video_dir` caps at **25 fps VP8 `.webm`** (not 30fps H.264). HyperFrames has ~11.3s Chromium setup overhead per CLI call. `gemini-2.5-flash-image` is deprecated (sunset 2027-03-15); standalone Imagen endpoints discontinued. |
-| 6 | Intent Routing & QA/Compliance Gates | LLM JSON Router (`deepseek-chat`, `{active_stage, focused_shot_id, playback_sec, selected_text}`) + `pyahocorasick` `2.3.1` + FFmpeg `ebur128`/`blackdetect`/`freezedetect` | Rule-based regex/keyword router when offline; mandatory 1-pass limiter + 2-pass `loudnorm` | **PASS** | BSD-3-Clause & Public-Domain (`pyahocorasick`) | Without a pre-limiter/compressor, 2-pass `loudnorm` capped at `-1.0 dBFS` Peak landed at `-15.2 LUFS` (not `-14.0 LUFS`). `hyperframes doctor` warns loudness numbers differ between FFmpeg `9.0.2` and `8.1.2`. |
+| 6 | Intent Routing & QA/Compliance Gates | LLM JSON Router (**Gemini default `gemini-3-flash-preview` / `gemini-3.5-flash-lite`**, optional `deepseek-chat`, `{active_stage, focused_shot_id, playback_sec, selected_text}`) + `pyahocorasick` `2.3.1` + FFmpeg `ebur128`/`blackdetect`/`freezedetect` | Rule-based deterministic offline stub (`DeterministicStubPiBridge`) when offline; mandatory 1-pass limiter + 2-pass `loudnorm` | **PASS** | BSD-3-Clause & Public-Domain (`pyahocorasick`) | Without a pre-limiter/compressor, 2-pass `loudnorm` capped at `-1.0 dBFS` Peak landed at `-15.2 LUFS` (not `-14.0 LUFS`). `hyperframes doctor` warns loudness numbers differ between FFmpeg `9.0.2` and `8.1.2`. |
 
 ---
 
@@ -88,34 +88,41 @@
 
 ---
 
-## Section 2: Trend Discovery & Viral Script Deconstruction (Compliant OSS Route)
+## Section 2: 5-Platform Trend Discovery & Viral Script Deconstruction (Dual-Channel Architecture)
+
+> **Owner Baseline Alignment (2026-12-30)**: Target platforms are strictly locked to **抖音 (Douyin) / 小红书 (Xiaohongshu) / 微信视频号 (WeChat Channels) / X / Reddit** (the B 站 / Bilibili direction has been completely removed). Before Stage 2 begins, Helium will execute a dedicated 5-platform verification pass (`H-03b`) against the dual-channel matrix below.
+
+### Target Dual-Channel Matrix (5 Platforms Only)
+- **Channel A — Open-Source Default (Zero Commercial Scraper Cost)**:
+  1. `DailyHotApi` (MIT, self-hosted/public hot-list aggregation across domestic platforms);
+  2. `Reddit Official Free OAuth API` (`100 QPM` authenticated tier, replacing blocked anonymous RSS);
+  3. `xiaohongshu-mcp` (creator's own local QR-code session on localhost; **never commit cookies or bypass auth walls**);
+  4. **Universal Single-URL / Local MP4 Feed Deconstruction**: Direct creator paste of a single compliant link or local `.mp4` drop (primary compliant path for **微信视频号**, **抖音**, **小红书**, **X**, and **Reddit** benchmark videos) -> audio extraction -> ASR transcript & rhythm analysis.
+- **Channel B — Advanced Optional (Pay-As-You-Go Official/Commercial APIs)**:
+  1. `TikHub API` (compliant pay-per-request data endpoints covering **抖音 / 小红书 / 微信视频号 / X**);
+  2. `X Official API` via `xurl` pay-as-you-go endpoints.
 
 ### Expected Input
-- Public topic keyword, channel URL, or single public video URL (YouTube, Bilibili, Douyin, Xiaohongshu, X, Reddit).
-- Zero hardcoded cookies, zero CAPTCHA solving, zero login-wall bypasses.
+- Public topic keyword, creator-authorized MCP query, single video URL, or local `.mp4` file across **抖音 / 小红书 / 微信视频号 / X / Reddit**.
+- Zero hardcoded cookies, zero CAPTCHA solving, zero login-wall bypasses; private API keys loaded strictly from `~/.mediapilot/.env` (fallback `.env`).
 
 ### Expected Output
-- Normalized trend record `{platform, source_url, title, duration_s, view_count, published_at, transcript_text, segments[{start, end, text}]}`.
+- Normalized trend record `{platform, source_url, title, duration_s, view_count, published_at, transcript_text, segments[{start, end, text}]}` where `platform in {"douyin", "xiaohongshu", "weixin_channels", "x", "reddit"}`.
 
 ### Satisfaction Bar
-- Discovery fetch `< 5 s` per query/feed with `>= 90%` uptime on public APIs.
+- Discovery fetch `< 5 s` per query/feed with `>= 90%` uptime on configured dual-channel endpoints.
 - ASR transcription RTF `< 0.5x` (local draft) or `< 10 s` per 60s clip (cloud API).
 - Production transcript error rate `< 3%` CER on Mandarin + English proper nouns (`AI Agent`, `HyperFrames`, `B2B`, `SaaS`, `ROI`), with clean sentence punctuation.
 
-### Empirical Verification (`CONDITIONAL`)
-- **Platform & Feed Probes** (no cookies, no auth):
+### Empirical Verification (`CONDITIONAL` — Stage 2 Pre-Gate `H-03b` Scheduled)
+- **Initial Unauthenticated & Compliance Probes**:
 
-| Source / Tool | Latency | Result | Notes & Pitfalls |
+| Source / Tool | Latency | Result | Notes & Dual-Channel Resolution |
 | :--- | :--- | :--- | :--- |
-| `yt-dlp` YouTube search (`ytsearch2:...`) | `2,559.8 ms` | **PASS** (`rc=0`, 3,975 B JSON) | Returns `title`, `duration`, `view_count`, `channel`. |
-| `yt-dlp` YouTube single w/ subs (`jNQXAC9IVRw`) | `3,708.0 ms` | **PASS** (`rc=0`) | Extracted subtitles languages `['de', 'en']`. |
-| `yt-dlp` Bilibili single (`BV1GJ411x7h7`) | `2,807.9 ms` | **PASS** (`rc=0`, 18,177 B JSON) | Returns `duration=212.393`, `view_count=110035013`; no native subtitle tracks on MV. |
-| Bilibili public popular API (`/x/web-interface/popular?ps=5&pn=1`) | **`138.8 ms`** | **PASS** (HTTP 200, `code=0`) | Fastest zero-auth Chinese trend feed; returns 5 items w/ `stat.view`. |
-| YouTube channel RSS (`/feeds/videos.xml`) | **`366.0 ms`** | **PASS** (HTTP 200, 33,981 B) | Zero-quota, zero-auth monitoring for benchmark channels. |
-| HN Algolia public API (`/api/v1/search`) | `2,939.7 ms` | **PASS** (HTTP 200, 7,574 B) | Clean JSON for English tech/AI topics. |
-| Reddit RSS (`hot.rss?limit=3`) | `489.5 ms` / `957.1 ms` | **FAIL** (HTTP `404` default UA / HTTP `429` custom UA) | Aggressive rate-limiting; requires official OAuth API or manual ingest. |
-| `yt-dlp` Douyin / XiaoHongShu extractors | — | **CONDITIONAL** | Built-in extractors exist (`Douyin`, `XiaoHongShu`), but unauthenticated requests hit `Fresh cookies are needed` / risk control. Must NOT bypass; require user-provided local file/URL paste or self-hosted Apache-2.0 `Evil0ctal/Douyin_TikTok_Download_API` within legal/ToS bounds. |
-| `NanmiCoder/MediaCrawler` | — | **BANNED** | Verified via GitHub API: `archived: true`, `license: None` (71,676 stars). |
+| Anonymous Reddit RSS (`hot.rss?limit=3`) | `489.5 ms` / `957.1 ms` | **FAIL** (HTTP `404` default UA / HTTP `429` custom UA) | Anonymous RSS is aggressively blocked -> **Locked to Reddit Official Free OAuth API (`100 QPM`)**. |
+| Unauthenticated `yt-dlp` on Douyin / Xiaohongshu | — | **CONDITIONAL** | Unauthenticated requests hit `Fresh cookies are needed` / risk control. Must NOT bypass -> **Locked to `DailyHotApi` + `xiaohongshu-mcp` local QR + local MP4 feed (OSS Default), or `TikHub API` / self-hosted Apache-2.0 `Douyin_TikTok_Download_API` (Optional)**. |
+| WeChat Channels (微信视频号) & X | — | **SCHEDULED (`H-03b`)** | WeChat Channels uses **local MP4 feed deconstruction + `DailyHotApi`** by default (`TikHub API` optional); X uses **single-link/MP4 feed** by default (**X official `xurl` pay-as-you-go API** optional). Helium to benchmark in `H-03b` prior to Stage 2. |
+| `NanmiCoder/MediaCrawler` | — | **BANNED** | Verified via GitHub API: `archived: true`, `license: None` (71,676 stars). Permanently excluded. |
 
 - **ASR Benchmark** (`edge-tts` generated 11.74s Chinese+English speech -> `ffmpeg` 16kHz mono -> `faster-whisper 1.2.1` `tiny` CPU `int8`, `cuda_count=0`):
   - `edge-tts` gen: `1,322.7 ms` | `faster-whisper` model load/download: `8,559.8 ms` | **Inference: `1,439.7 ms` (`RTF = 0.123`)** | Word timestamps: **37 words**.
@@ -162,7 +169,10 @@
   - Instantiate LightRAG with **`workspace=<ammo_type>`** (verified directory isolation: `<working_dir>/viral_script/graph_chunk_entity_relation.graphml`, `vdb_*.json`, `kv_store_*.json`). Never mix `redline_negative` negative samples into the `viral_script` retrieval workspace!
 - **Xeon X5670 (No AVX) Mitigation**:
   - Wrap `lightrag` and `numpy` imports lazily behind a feature flag (`AMMO_BACKEND=lightrag|sqlite_fts5`). On SSE4.2-only CPUs, either set `OPENBLAS_CORETYPE=Penryn` (or build numpy from source) or gracefully degrade to pure-stdlib **SQLite FTS5 + metadata filter** over the untruncated Parent Store.
-- **Prerequisite for `PASS`**: Replace hash-trigram embedding with a real multilingual dense embedding API (e.g., Bailian `text-embedding-v4`, OpenAI `text-embedding-3-small`, or `gemini-embedding-001`) and re-verify cross-industry recall `>= 3/3`.
+- **Owner-Locked Embedding & LLM Stack (`2026-12-30`)**:
+  - **Default Master LLM**: **Gemini (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`)**, with optional switch to **DeepSeek** (`deepseek-chat`).
+  - **Default Embedding**: **Gemini Embedding (`gemini-embedding-001` / `gemini-embedding-2`, 3072-dim Matryoshka Representation Learning / MRL)**; pluggable alternatives: **Alibaba Cloud Bailian `text-embedding-v4`**, **SiliconFlow `bge-m3`**, and zero-key offline **`SQLite FTS5`**.
+  - **Secret Key Loading**: Keys are read from out-of-repo `~/.mediapilot/.env` (falling back to project `.env`), never committed to git. Helium `H-03` will re-verify cross-industry recall `>= 3/3` with `gemini-embedding-001` / `gemini-embedding-2` (3072-dim MRL) before Stage 2.
 
 ---
 
@@ -316,11 +326,18 @@
 
 ---
 
-## Top 3 Hard Decisions Required Before Carbon Implementation (for Owner / Neon Plan)
+## Owner Baseline Decisions & Remaining Stage Gates
 
-1. **Multilingual Dense Embedding Provider for `LightRAG` (Section 3)**: Our live probe proved hash-based local embeddings only recall **1/3** cross-industry docs, while `chromadb`/`onnxruntime` risk `SIGILL` on Xeon X5670. Which cloud embedding API should become the default `EMBEDDING_PROVIDER` (e.g., Bailian `text-embedding-v4`, OpenAI `text-embedding-3-small`, or Gemini `gemini-embedding-001`), with SQLite FTS5 as the zero-key offline fallback?
-2. **Default Cloud Keys & Cost Budget for Voice + ASR (Sections 2 & 4)**: Free HF ZeroGPU (`Fun-CosyVoice3-0.5B`) works anonymously (~`21s`/shot) but has unverified daily IP quotas and strict `prompt_text` matching requirements, while `edge-tts` is only draft quality (`-24.2 LUFS`). Confirm whether **Alibaba Cloud Bailian (`paraformer-v2` + `cosyvoice-v3.5-plus`)** is the primary commercial provider (`~¥0.065` per 60s episode) with Fish Audio `s3-pro` optional, keeping ZeroGPU + `edge-tts` as free fallback tiers.
-3. **HyperFrames Runtime Packaging & Capture FPS Policy (Section 5)**: Decide whether `hyperframes` runs via global/local `node_modules` pin (faster startup than `npx` and reproducible offline) + explicit `frames cache` env var redirected away from `C:`, and confirm switching `ComputerUseOperator` from Playwright `record_video_dir` (`25 fps` VP8) to **CDP screencast -> FFmpeg `30 fps` H.264** for true crisp `30 fps` screen demos.
+1. **[LOCKED 2026-12-30] Default LLM + Multilingual Dense Embedding Stack (Sections 1, 3, 6)**:
+   - **Master LLM**: **Gemini (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`)** as default director & intent router, with **DeepSeek (`deepseek-chat`)** supported as an optional provider.
+   - **Embedding**: **Gemini Embedding (`gemini-embedding-001` / `gemini-embedding-2`, 3072-dim MRL)** locked as default `EMBEDDING_PROVIDER` for `LightRAG`, with pluggable switching to **Alibaba Cloud Bailian `text-embedding-v4`**, **SiliconFlow `bge-m3`**, and zero-key **`SQLite FTS5`** offline fallback.
+   - **Out-of-Repo Credentials**: Loaded from `~/.mediapilot/.env` (fallback `.env`), guarded by `scripts/secret_guard.py` (including Google `AIza` and Vertex/Express `AQ.` key detection).
+2. **[LOCKED 2026-12-30] Target 5-Platform Dual-Channel Architecture (Section 2)**:
+   - B 站 (Bilibili) direction is permanently dropped. Scope is strictly **抖音 / 小红书 / 微信视频号 / X / Reddit**:
+     - **Open-Source Default**: `DailyHotApi` + `Reddit Official Free OAuth (100 QPM)` + `xiaohongshu-mcp` local QR scan + universal single-link / local MP4 feed deconstruction.
+     - **Advanced Optional**: `TikHub API` + X official `xurl` pay-as-you-go API.
+   - Helium will complete the 5-platform verification pass (`H-03b`) prior to Stage 2.
+3. **Voice + ASR & HyperFrames Capture Gates (Sections 2, 4, 5 — Pre-Stage 3/4)**: Confirm **Alibaba Cloud Bailian (`paraformer-v2` + `cosyvoice-v3.5-plus`)** primary commercial tier with ZeroGPU + `edge-tts` fallback (`H-04`), and **CDP screencast -> FFmpeg `30 fps` H.264** + off-`C:` HyperFrames frame cache (`H-05`, `H-06`).
 
 ---
 

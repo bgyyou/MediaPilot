@@ -20,6 +20,7 @@ def test_secret_guard_catches_synthetic_api_keys() -> None:
     # Construct synthetic keys dynamically so this test file itself stays 100% clean.
     fake_openai = "sk" + "-" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
     fake_google = "AI" + "za" + "SyDummyTestKey1234567890abcdefghij"
+    fake_google_aq = "A" + "Q." + "Ab9_Cd8-Ef7Gh6Ij5Kl4Mn3Op2Qr1St0UvWx"
     fake_gh = "gh" + "p_" + "1234567890abcdefABCDEF1234567890abcd"
     fake_aws = "AK" + "IA" + "IOSFODNN7EXAMPLE"
 
@@ -27,6 +28,7 @@ def test_secret_guard_catches_synthetic_api_keys() -> None:
         [
             f"OPENAI={fake_openai}",
             f"GEMINI={fake_google}",
+            f"VERTEX_EXPRESS={fake_google_aq}",
             f"GITHUB={fake_gh}",
             f"AWS={fake_aws}",
         ]
@@ -35,8 +37,17 @@ def test_secret_guard_catches_synthetic_api_keys() -> None:
     rules = {f.rule for f in findings}
     assert "secret.openai_key" in rules
     assert "secret.google_api_key" in rules
+    assert "secret.google_vertex_express_key" in rules
     assert "secret.github_token" in rules
     assert "secret.aws_access_key" in rules
+
+
+def test_secret_guard_catches_google_aq_key_variants() -> None:
+    prefix = "A" + "Q" + "."
+    token_body = "ZxCvBnMaSdFgHjKlQwErTyUiOp1234567890_-"
+    raw_line = f'Authorization: Bearer "{prefix}{token_body}"'
+    findings = secret_guard.scan_text(raw_line, file_label="headers.txt")
+    assert any(f.rule == "secret.google_vertex_express_key" for f in findings)
 
 
 def test_secret_guard_catches_host_absolute_paths_and_pii() -> None:

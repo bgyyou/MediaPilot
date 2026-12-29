@@ -26,6 +26,7 @@ from typing import Iterable, Sequence
 # Constructed dynamically so this scanner file never embeds raw trigger literals.
 _P_OPENAI = "sk" + "-"
 _P_GOOGLE = "AI" + "za"
+_P_GOOGLE_AQ = "A" + "Q."
 _P_GH_PAT = "gh" + "p_"
 _P_GH_OAUTH = "gh" + "o_"
 _P_GH_FINE = "github_" + "pat_"
@@ -64,6 +65,11 @@ RULES: tuple[Rule, ...] = (
         "secret.google_api_key",
         "Potential Google/Gemini API key",
         re.compile(rf"\b{re.escape(_P_GOOGLE)}[0-9A-Za-z_-]{{30,}}\b"),
+    ),
+    Rule(
+        "secret.google_vertex_express_key",
+        "Potential Google Vertex/Express API key (AQ. prefix)",
+        re.compile(rf"\b{re.escape(_P_GOOGLE_AQ)}[A-Za-z0-9_-]{{30,}}(?:\b|(?![A-Za-z0-9_-]))"),
     ),
     Rule(
         "secret.github_token",

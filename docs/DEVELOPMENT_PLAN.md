@@ -15,13 +15,14 @@
 
 ### 1.2 公开开源仓四条硬红线
 
-1. **严禁隐私与密钥入库**：全仓启用四道防泄密锁（`.gitignore`、`.env.example`、`scripts/secret_guard.py`、GitHub Actions CI）。任何 PR 合并前必须通过 `python scripts/secret_guard.py` 且结果为 **`0 findings`**，严禁出现 API Key、Token、本机用户名绝对路径、个人邮箱/手机号或内部私有域名。
+1. **严禁隐私与密钥入库**：全仓启用四道防泄密锁（`.gitignore`、`.env.example`、`scripts/secret_guard.py`、GitHub Actions CI，含 Google `AIza` 与新版 Vertex/Express `AQ.` 前缀密钥拦截）。私密 Key 支持优先从仓库外 `~/.mediapilot/.env`（回退项目根目录 `.env`）读取，严禁入库；任何 PR 合并前必须通过 `python scripts/secret_guard.py` 且结果为 **`0 findings`**，严禁出现 API Key、Token、本机用户名绝对路径、个人邮箱/手机号或内部私有域名。
 2. **遗留代码清零**：历史 2026-07 原型代码已退休，严禁从旧提交回抄代码或恢复旧依赖。
 3. **小 PR + Tech Lead 审核制**：主人扮演 Tech Lead 审 PR 并亲自点合并。全研发拆为 **7 个高内聚小阶段（`PR #1` – `PR #7`）**，单个 PR 职责单一、改动边界清晰，并在文末提供 5 分钟内可审完的 Tech Lead Review Checklist。
-4. **核心四大技术路线锁死，不反复摇摆**：
+4. **核心技术路线与模型基线锁死，不反复摇摆**：
    - Agent 底座 = **`Pi`**（Extensions + `pi.registerTool()` + 3 类隔离临时会话 + `SessionManager ↔ CAS` 1:1 绑定，零内核 Fork，不用 DSH）；
+   - 默认主控 LLM + Embedding 组合 = **Gemini 主控（`gemini-3-flash-preview` / `gemini-3.5-flash-lite`，可选切换 DeepSeek）+ Gemini Embedding（`gemini-embedding-001` / `gemini-embedding-2` 3072 维 MRL，可插拔切阿里云百炼 `text-embedding-v4` / 硅基流动 `bge-m3` / 零 Key `SQLite FTS5`）**；
    - 产品形态 = **`Web-First`**（前端业务层零 `window.electronAPI`）+ Stage 6 极薄 `Electron` 壳；
-   - 知识库 = **整篇原文 Parent 存储 + `LightRAG` 5 类弹药库双层检索**（绝不切碎爆款逐字稿）；
+   - 知识库与热点信源 = **整篇原文 Parent 存储 + `LightRAG` 5 类弹药库双层检索**（绝不切碎爆款逐字稿），信源彻底去掉 B 站方向，锁定 **抖音 / 小红书 / 微信视频号 / X / Reddit** 五平台双通道架构（开源默认：`DailyHotApi` + `Reddit 官方免费 OAuth 100 QPM` + `xiaohongshu-mcp` 本地扫码 + 全平台单链接/本地 MP4 投喂拆解；进阶可选：`TikHub API` + X 官方 `xurl` 按量 API）；
    - 上下文工程 = **KV-Cache 冻结前缀 + 尾部按需 Skill + 文件系统指针卸载 + 复用 Pi 原生 Compaction / `transformContext()`**。
 
 ---
@@ -43,7 +44,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Stage 0** | `feat/stage0-minimal-stage-and-contracts` | `PR #1` | 开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台改造 + Gemini 封面生图 | 无（立即可开工） | `NOT_STARTED` | `-` | `-` |
 | **Stage 1** | `feat/stage1-pi-runtime-and-intent` | `PR #2` | `Pi` 扩展底座 + WorkBuddy 记忆 + KV-Cache 安全上下文 + `Session↔CAS` + 4 层意图引擎 | `H-01`, `H-02` | `NOT_STARTED` | `-` | `-` |
-| **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 热点/爆款采集与选题生成 | `H-03` | `NOT_STARTED` | `-` | `-` |
+| **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 五平台（抖/红/视/X/Reddit）双通道采集与选题生成 | `H-03`, `H-03b`（五平台补测） | `NOT_STARTED` | `-` | `-` |
 | **Stage 3** | `feat/stage3-script-and-expressive-voice` | `PR #4` | 老板大白话脚本工坊（划词直改/气口）+ 开源高情感语音克隆胶囊 | `H-04` | `NOT_STARTED` | `-` | `-` |
 | **Stage 4** | `feat/stage4-visual-factory-and-hyperframes` | `PR #5` | 5 路视觉素材工厂 + 拟人 Computer-Use 真录屏 + HyperFrames 动效引擎 | `H-05`, `H-06`, `H-07` | `NOT_STARTED` | `-` | `-` |
 | **Stage 5** | `feat/stage5-ripple-hotfix-and-critic-gate` | `PR #6` | 成片级联导出 + 单镜定向波纹热修 + 双同步回退 + 独立审片门禁 | `H-08` | `NOT_STARTED` | `-` | `-` |
@@ -72,7 +73,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **`H-01`** | **`Pi` 运行时桥接模式（SDK vs `--mode rpc`）与分支树恢复** | Python FastAPI 调起 Pi 会话 + 注册 3 个自定义工具 + 触发 `SessionManager.branch()` 回退 + 杀进程重启恢复 | 单次工具往返控制面额外延迟 `< 150ms`；回退后 `leafId` 与上下文消息 100% 一致；异常崩溃后可自动重连并恢复会话树 | Stage 1 |
 | **`H-02`** | **KV-Cache 冻结前缀命中率实测** | 同一会话连续 8 轮对话，中间动态调用 `load_skill()` 追加至尾部 | 第 2–8 轮 `cached_input_tokens / prompt_tokens >= 75%`；不因 Skill 加载触发全量重算 | Stage 1 |
-| **`H-03`** | **整篇 Parent + `LightRAG` 中文短剧/爆款检索** | 20 篇 350–500 字中文爆款逐字稿与老板吐槽入库，发起 5 个跨行业主题检索 | Top-3 召回全部返回完整未切分 `parent_doc_id`；跨行业痛点/钩子同构匹配准确率 `>= 80%`；单次检索耗时 `< 3s` | Stage 2 |
+| **`H-03`** | **整篇 Parent + `LightRAG` 中文短剧/爆款检索（Gemini Embedding 基线）** | 20 篇 350–500 字中文爆款逐字稿与老板吐槽入库，默认绑定 `gemini-embedding-001` / `gemini-embedding-2`（3072 维 MRL，对比 `text-embedding-v4` / `bge-m3` / `SQLite FTS5` 降级）发起 5 个跨行业主题检索 | Top-3 召回全部返回完整未切分 `parent_doc_id`；跨行业痛点/钩子同构匹配准确率 `>= 80%`；单次检索耗时 `< 3s` | Stage 2 |
+| **`H-03b`** | **五平台双通道热点与投喂拆解补测（彻底去除 B 站方向）** | 面向 **抖音 / 小红书 / 微信视频号 / X / Reddit** 五平台验证双通道（开源默认：`DailyHotApi` + `Reddit 官方免费 OAuth 100 QPM` + `xiaohongshu-mcp` 本地扫码 + 全平台单链接/本地 MP4 投喂拆解；进阶可选：`TikHub API` + X 官方 `xurl` 按量 API） | Stage 2 开工前由 Helium 完成五平台补测：开源默认通道零违规绕过且单次拉取 `< 5s`，MP4/单链投喂转写 CER `< 3%`，可选付费接口契约对齐 | Stage 2 |
 | **`H-04`** | **开源高情感中文语音克隆引擎选型** | 10–15 秒干声样本 + 5 句带 `PAUSE 0.4S`/`SILENCE 0.9S` 的老板大白话口播 | 自然口语度无明显电音/播音腔、标点与停顿可控、单句 15–30 字合成耗时 `< 8s`（含本地或零成本池降级方案） | Stage 3 |
 | **`H-05`** | **拟人速度真实 Computer-Use 录屏** | 目标 Web/桌面单据页 + 3 步操作指令（滚动、聚焦高亮、对比点击） | 光标轨迹呈自然 Bézier 速度曲线、关键行停顿 `650–1100ms`、输出清晰 30fps 无掉帧 `.mp4`、Windows/macOS 权限路径清晰 | Stage 4 |
 | **`H-06`** | **HyperFrames 渲染管线与 WebGL/Shader 确定性** | 2 个官方蓝图 + 1 个 Registry 块 + Three.js/Shader 转场，渲染 1080×1920 @ 30fps（5 秒片段） | `hyperframes check` 零错、无随机抖动（seek-safe）、单 5 秒片段本机渲染耗时 `< 25s`、音画同步误差 `< 30ms` | Stage 4 |
@@ -184,13 +186,13 @@
 
 ---
 
-### Stage 2（`PR #3`）：整篇 Parent + `LightRAG` 5 类弹药库与真实选题生成
+### Stage 2（`PR #3`）：整篇 Parent + `LightRAG` 5 类弹药库与五平台双通道选题生成
 
 - **分支名**：`feat/stage2-parent-lightrag-vault`
 - **PR 编号**：`PR #3`
-- **前置依赖**：Stage 1 `QA PASS` + Helium **`H-03`**（LightRAG 整篇 Parent 双层检索实测）结论落地。
-- **阶段目标**：建成「整篇原文 Parent 存储 + `LightRAG` 知识图谱双层检索」引擎，落地 5 类核心知识资产，让 `选题` 页面从静态 Sample Slate 升级为基于真实弹药库、老板原话与自身交付账本的跨行业选题生成器。
-- **明确不做什么**：不做重型爬虫群控（仅提供单条粘贴/Markdown 导入/合规网页抓取入口）；不做音频或视频合成。
+- **前置依赖**：Stage 1 `QA PASS` + Helium **`H-03`**（LightRAG + Gemini Embedding 3072 维 MRL 整篇 Parent 双层检索实测）+ **`H-03b`**（**Stage 2 前由 Helium 按抖音 / 小红书 / 微信视频号 / X / Reddit 五平台双通道完成补测**，彻底移除 B 站方向）。
+- **阶段目标**：建成「整篇原文 Parent 存储 + `LightRAG` 知识图谱双层检索」引擎（默认绑定 `gemini-embedding-001` / `gemini-embedding-2` 3072 维 MRL，支持可插拔切阿里云百炼 `text-embedding-v4` / 硅基流动 `bge-m3` / 零 Key `SQLite FTS5`），落地 5 类核心知识资产与五平台双通道合规信源接入（开源默认：`DailyHotApi` + `Reddit 官方免费 OAuth 100 QPM` + `xiaohongshu-mcp` 本地扫码 + 全平台单链接/本地 MP4 投喂拆解；进阶可选：`TikHub API` + X 官方 `xurl` 按量 API），让 `选题` 页面升级为基于真实弹药库、老板原话与自身交付账本的跨行业选题生成器。
+- **明确不做什么**：不做违规黑灰产爬虫群控或绕过平台风控登录墙（不做 B 站方向）；不做音频或视频合成。
 
 #### Carbon 开发任务清单
 

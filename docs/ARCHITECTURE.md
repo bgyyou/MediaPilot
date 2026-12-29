@@ -23,6 +23,13 @@ MediaPilot 是 **AI-Native 内容营销创作台**。首批落地场景为创作
 | `frontend/src/App.tsx`、`ScreeningRoom.tsx`、`DirectorsMonitor.tsx`、`CinemaMonitor.tsx`、`MemoryVault.tsx` | **大幅瘦身重构** | 砍掉主界面 80% 工程黑话，按根目录 `DESIGN.md` v2.0 重构为「5 步极简主舞台 + 底部 `Pilot Bar` + 右上角唯一动态主按钮 + 默认折叠开发者抽屉」，并接入 Gemini 生图视觉槽位。 |
 | 历史 2026-07 遗留代码 | **完全忽略** | 已于 `442a618` 退休，不参考、不复用、不迁移。 |
 
+### 1.2 主人拍板默认模型基线与仓库外密钥加载规范
+
+1. **默认主控 LLM**：锁定 **Gemini 主控（`gemini-3-flash-preview` / `gemini-3.5-flash-lite`）** 为默认推理与 4 层意图路由底座，支持通过环境变量可选切换 **DeepSeek**（如 `deepseek-chat`）或其他兼容接口；未配置有效 Key 时自动回退确定性离线桩（`DeterministicStubPiBridge` / `deterministic_offline`）。
+2. **默认 Embedding 与可插拔检索层**：锁定 **Gemini Embedding（`gemini-embedding-001` / `gemini-embedding-2`，3072 维 MRL 多语言稠密向量）** 为 `LightRAG` 默认向量源；支持配置可插拔切换 **阿里云百炼 `text-embedding-v4`**、**硅基流动 `bge-m3`**，在零 Key 离线环境或无 AVX 指令集宿主机上自动平滑降级为纯标准库 **`SQLite FTS5`** 全文检索。
+3. **目标内容平台范围**：面向 **抖音 / 小红书 / 微信视频号 / X / Reddit** 五平台双通道合规架构（开源默认：`DailyHotApi` + `Reddit 官方免费 OAuth 100 QPM` + `xiaohongshu-mcp` 本地扫码 + 全平台单链接/本地 MP4 投喂拆解；进阶可选：`TikHub API` + X 官方 `xurl` 按量 API），不包含 B 站方向。
+4. **仓库外私密 Key 安全加载链**：后端配置层按 **`进程显式环境变量 > 仓库外 ~/.mediapilot/.env > 项目根目录 .env`** 顺序读取密钥配置；真实 Key 严禁入库（由 `scripts/secret_guard.py` 强制拦截 `AIza...`、`AQ....`、`sk-...` 等前缀），且严禁在任何 API 响应、健康检查或日志中回显真实密钥明文。
+
 ---
 
 ## 2. 全局系统拓扑
@@ -181,8 +188,8 @@ export interface PlatformBridge {
 
 | 阶段 | 端点 | 职责 |
 | :--- | :--- | :--- |
-| Stage 0 | `GET /healthz`、`GET/PUT /api/v1/memory/{tier}`、`GET /api/v1/proposals`、`GET/POST /api/v1/episodes/*`、`GET /api/v1/events` | 开源地基、显式记忆、分镜读写与 SSE 事件流 |
-| Stage 1 | `POST /api/v1/intent`、`POST /api/v1/intent/confirm`、`POST /api/v1/episodes/{id}/fork`、`GET /api/v1/episodes/{id}/tree` | 4 层强意图路由、三档爆炸半径确认、Session↔CAS 树查询 |
+| Stage 0 | `GET /healthz`、`GET/PUT /api/v1/memory/{tier}`、`GET /api/v1/proposals`、`GET/POST /api/v1/episodes/*`、`POST /api/v1/intent`、`POST /api/v1/intent/confirm`、`GET /api/v1/events` | 开源地基、显式记忆、分镜读写、4 层意图离线桩闭环与 SSE 事件流 |
+| Stage 1 | `POST /api/v1/intent`（升级真实 Pi 桥接）、`POST /api/v1/episodes/{id}/fork`、`GET /api/v1/episodes/{id}/tree` | 真实 Pi 4 层强意图路由、Session↔CAS 分叉树查询与双同步回退 |
 | Stage 2 | `POST /api/v1/knowledge/ingest`、`POST /api/v1/knowledge/query`、`GET /api/v1/knowledge/parents/{doc_id}`、`POST /api/v1/topics/generate` | 整篇 Parent 入库、LightRAG 检索与基于弹药库的真实选题生成 |
 | Stage 3 | `POST /api/v1/voices/profiles`、`POST /api/v1/episodes/{id}/beats/{beat_id}/synthesize`、`GET /api/v1/media/cas/{sha256}` | 声音样本管理、单句高情感语音克隆与 `-14.0 LUFS` 音频流 |
 | Stage 4 | `POST /api/v1/episodes/{id}/beats/{beat_id}/visual`、`POST /api/v1/capture/record`、`GET /api/v1/hyperframes/catalog` | 5 路视觉素材生成、拟人录屏任务与 HyperFrames 渲染 |
@@ -236,7 +243,7 @@ flowchart LR
 
 | 序号 | 资产类别（`category`） | 核心字段（`structured_meta`） | 在创作链路中的强约束作用 |
 | :--- | :--- | :--- | :--- |
-| **01** | `viral_scripts`（整篇爆款帖与逐字稿） | `hook_type`、`turn_timestamp_ratio`、`word_count`、`audience_role`、`source_platform` | 跨行业结构检索（通过 LightRAG 找同构痛点/钩子），始终返回**完整原文**供脚本起稿参考结构而非抄字 |
+| **01** | `viral_scripts`（整篇爆款帖与逐字稿） | `hook_type`、`turn_timestamp_ratio`、`word_count`、`audience_role`、`source_platform`（`douyin \| xiaohongshu \| weixin_channels \| x \| reddit`） | 跨行业结构检索（通过 LightRAG + Gemini Embedding 3072 维 MRL 找同构痛点/钩子），始终返回**完整原文**供脚本起稿参考结构而非抄字 |
 | **02** | `boss_quotes`（老板原话/访谈/评论区吐槽） | `speaker_industry`、`raw_slang_terms[]`、`pain_intensity`、`source_channel` | 为「老板听得懂的大白话」提供真实口语锚点，防止模型退化成互联网黑话 |
 | **03** | `delivery_ledger`（自身交付账本与 SKU 能力边界） | `sku_name`、`deliverable_scope`、`real_case_metrics`、`hard_boundaries[]`（明确不能做什么） | **绝对事实锚点**：脚本文案、实操录屏展示数字与承诺必须在能力边界内可溯源 |
 | **04** | `risk_blacklist`（平台风控红线与毙稿负样本） | `severity ("block" \| "warn")`、`banned_patterns[]`、`platform`、`rejection_reason` | 被 `RuthlessCritic` 与脚本实时检查强引用，命中 `block` 级红线禁止进入导出 |
