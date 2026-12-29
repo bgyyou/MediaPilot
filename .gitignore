@@ -1,0 +1,66 @@
+# Environment & secrets (never commit real credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+id_rsa
+id_rsa.*
+tok.txt
+*token*.txt
+cookies*.json
+
+# Media & render binaries
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.flac
+*.aac
+*.m4a
+*.ogg
+
+# Local runtime state & CAS storage
+runtime_data/
+cas/
+episodes/
+shots/
+screenshots/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+web_dist/
+*.tsbuildinfo
+
+# Logs & OS artifacts
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
