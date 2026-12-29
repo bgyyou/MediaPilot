@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --mp-canvas: oklch(0.145 0.004 85);
+  --mp-surface: oklch(0.182 0.005 85);
+  --mp-surface-elevated: oklch(0.208 0.006 80);
+  --mp-hairline: rgba(244, 241, 234, 0.10);
+  --mp-hairline-strong: rgba(244, 241, 234, 0.22);
+  --mp-ink-primary: oklch(0.955 0.011 85);
+  --mp-ink-secondary: oklch(0.625 0.014 82);
+  --mp-ink-telemetry: oklch(0.440 0.011 80);
+  --mp-signal-rec: oklch(0.568 0.198 31);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0A0A09;
+    color: #F4F1EA;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  .font-editorial {
+    font-family: 'Instrument Serif', 'Noto Serif SC', Georgia, serif;
+    letter-spacing: -0.02em;
+  }
+
+  .telemetry-label {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--mp-hairline);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--mp-hairline);
+}
+
+.hairline-l {
+  border-left: 1px solid var(--mp-hairline);
+}
+
+.hairline-r {
+  border-right: 1px solid var(--mp-hairline);
+}
+
+.hairline-all {
+  border: 1px solid var(--mp-hairline);
+}
+
+.hairline-interactive {
+  border: 1px solid var(--mp-hairline);
+  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+
+.hairline-interactive:hover {
+  border-color: var(--mp-hairline-strong);
+}
+
+/* Subtle darkroom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0A09;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 241, 234, 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 241, 234, 0.28);
+}
