@@ -2,12 +2,17 @@ import type {
   EpisodeDetailResponse,
   EpisodeProposal,
   FlightPlan,
+  FocusContext,
   HealthResponse,
+  IntentResponse,
   MemoryDocument,
   MemoryTier,
+  PauseCue,
+  RuntimeStatusResponse,
   SkillDefinition,
   SpecialistArtifact,
   VaultResponse,
+  VisualSourceKind,
 } from '../types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -20,13 +25,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`API ${res.status}: ${detail || res.statusText}`);
+    throw new Error(`请求失败 (${res.status}): ${detail || res.statusText}`);
   }
   return (await res.json()) as T;
 }
 
 export const api = {
   health: () => request<HealthResponse>('/healthz'),
+  runtimeStatus: () => request<RuntimeStatusResponse>('/api/v1/runtime/status'),
   getProposals: () => request<EpisodeProposal[]>('/api/v1/proposals'),
   getEpisode: (episodeId: string) =>
     request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}`),
@@ -35,8 +41,11 @@ export const api = {
     beatId: string,
     body: {
       spoken_text?: string;
+      pause_cues?: PauseCue[];
       visual_directive?: string;
       active_variant_id?: string;
+      source_kind?: VisualSourceKind;
+      voice_mood?: string;
       note?: string;
     },
   ) =>
@@ -51,6 +60,16 @@ export const api = {
     request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/rollback`, {
       method: 'POST',
       body: JSON.stringify({ target_rev: targetRev, beat_id: beatId ?? null }),
+    }),
+  sendIntent: (body: { episode_id: string; utterance: string; focus: FocusContext }) =>
+    request<IntentResponse>('/api/v1/intent', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  confirmIntent: (body: { episode_id: string; confirm_token: string }) =>
+    request<IntentResponse>('/api/v1/intent/confirm', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   getFlightPlan: (episodeId: string) =>
     request<FlightPlan>(`/api/v1/director/plan/${encodeURIComponent(episodeId)}`),

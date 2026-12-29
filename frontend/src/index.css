@@ -3,15 +3,16 @@
 @tailwind utilities;
 
 :root {
-  --mp-canvas: oklch(0.145 0.004 85);
-  --mp-surface: oklch(0.182 0.005 85);
-  --mp-surface-elevated: oklch(0.208 0.006 80);
+  --mp-canvas: #0A0A09;
+  --mp-surface: #121210;
+  --mp-surface-elevated: #181715;
   --mp-hairline: rgba(244, 241, 234, 0.10);
   --mp-hairline-strong: rgba(244, 241, 234, 0.22);
-  --mp-ink-primary: oklch(0.955 0.011 85);
-  --mp-ink-secondary: oklch(0.625 0.014 82);
-  --mp-ink-telemetry: oklch(0.440 0.011 80);
-  --mp-signal-rec: oklch(0.568 0.198 31);
+  --mp-ink-primary: #F4F1EA;
+  --mp-ink-secondary: #8C887E;
+  --mp-ink-telemetry: #56534C;
+  --mp-signal-rec: #D9381E;
+  --mp-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
@@ -28,6 +29,12 @@
   .font-editorial {
     font-family: 'Instrument Serif', 'Noto Serif SC', Georgia, serif;
     letter-spacing: -0.02em;
+  }
+
+  .timecode-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
   }
 
   .telemetry-label {
@@ -60,7 +67,10 @@
 
 .hairline-interactive {
   border: 1px solid var(--mp-hairline);
-  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+  transition:
+    border-color 200ms var(--mp-ease),
+    background-color 200ms var(--mp-ease),
+    color 200ms var(--mp-ease);
 }
 
 .hairline-interactive:hover {
@@ -69,8 +79,8 @@
 
 /* Subtle darkroom scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {

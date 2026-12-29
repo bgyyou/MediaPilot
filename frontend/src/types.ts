@@ -1,5 +1,16 @@
 export type MemoryTier = 'soul' | 'taste' | 'flight_log';
 
+export type StageName = 'topics' | 'script' | 'voice' | 'visual' | 'reel';
+
+export type ExecutionTier = 'tier1_silent' | 'tier2_fork' | 'tier3_confirm';
+
+export type VisualSourceKind =
+  | 'computer_use_capture'
+  | 'hyperframes_motion'
+  | 'ai_image_still'
+  | 'ai_video_clip'
+  | 'user_footage';
+
 export interface MemoryDocument {
   tier: MemoryTier;
   filename: string;
@@ -55,6 +66,8 @@ export interface Beat {
   active_variant_id: string;
   variants: BeatVariant[];
   source_evidence: string;
+  source_kind?: VisualSourceKind;
+  voice_mood?: string;
 }
 
 export interface EpisodeProposal {
@@ -65,6 +78,7 @@ export interface EpisodeProposal {
   estimated_duration: string;
   source_material: string;
   angle_tag: string;
+  cover_image?: string;
   is_sample_slate: boolean;
   beat_count: number;
 }
@@ -73,6 +87,7 @@ export interface EpisodeSnapshot {
   episode_id: string;
   title: string;
   slate_label: string;
+  cover_image?: string;
   is_sample_slate: boolean;
   fps: number;
   aspect_ratio: string;
@@ -82,8 +97,12 @@ export interface EpisodeSnapshot {
 }
 
 export interface RevisionRecord {
+  rev_id: string;
   rev_number: number;
   rev_label: string;
+  branch_id: string;
+  parent_rev_id: string | null;
+  pi_entry_id: string | null;
   blob_hash: string;
   parent_hash: string | null;
   summary: string;
@@ -95,6 +114,62 @@ export interface EpisodeDetailResponse {
   episode: EpisodeSnapshot;
   current_revision: RevisionRecord;
   revisions: RevisionRecord[];
+}
+
+export interface FocusContext {
+  active_stage: StageName;
+  focused_shot_id: string | null;
+  playback_sec: number | null;
+  selected_text: string | null;
+  selected_range: [number, number] | null;
+}
+
+export interface IntentResolvedTarget {
+  beat_id: string | null;
+  scene_index: number | null;
+  scope: 'selected_text' | 'beat' | 'episode';
+  active_stage: StageName;
+}
+
+export interface IntentForkOption {
+  option_id: string;
+  title: string;
+  preview_text: string;
+  visual_directive?: string | null;
+  variant_id?: string | null;
+  thumbnail_url?: string | null;
+}
+
+export interface IntentConfirmSpec {
+  confirm_token: string;
+  message: string;
+  estimated_seconds: number;
+  affected_beats: string[];
+  operation: string;
+}
+
+export interface IntentNextCta {
+  label: string;
+  target_stage: StageName;
+  enabled: boolean;
+  quick_actions: string[];
+}
+
+export interface IntentResponse {
+  intent_id: string;
+  episode_id: string;
+  resolved_target: IntentResolvedTarget;
+  execution_tier: ExecutionTier;
+  summary: string;
+  undo_rev_id: string | null;
+  undo_rev_number: number | null;
+  new_rev_id: string | null;
+  new_rev_number: number | null;
+  pi_entry_id: string | null;
+  fork_options: IntentForkOption[];
+  confirm_spec: IntentConfirmSpec | null;
+  next_cta: IntentNextCta;
+  episode_detail: EpisodeDetailResponse | null;
 }
 
 export interface FlightSegment {
@@ -168,5 +243,27 @@ export interface HealthResponse {
   status: string;
   version: string;
   director_mode: 'llm' | 'deterministic_offline';
+  llm_provider?: string;
+  llm_model?: string;
+  embedding_provider?: string;
+  embedding_model?: string;
+  embedding_dim?: number;
+  credentials_configured?: boolean;
   web_dist_mounted: boolean;
+}
+
+export interface RuntimeStatusResponse {
+  llm_provider: string;
+  llm_model: string;
+  llm_lite_model: string;
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dim: number;
+  credentials_configured: boolean;
+  runtime_bridge: string;
+  recent_events: Array<{
+    event: string;
+    timestamp: string;
+    payload: Record<string, unknown>;
+  }>;
 }
