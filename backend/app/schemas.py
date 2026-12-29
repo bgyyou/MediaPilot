@@ -6,11 +6,16 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+StageName = Literal["topics", "script", "voice", "visual", "reel"]
+BlastRadiusPolicy = Literal["auto_tier1", "propose_tier2", "confirm_tier3"]
+ExecutionTier = Literal["tier1_silent", "tier2_fork", "tier3_confirm"]
 
 
 class MemoryTier(str, Enum):
@@ -87,6 +92,14 @@ class Beat(BaseModel):
     active_variant_id: str
     variants: list[BeatVariant] = Field(default_factory=list)
     source_evidence: str
+    source_kind: Literal[
+        "computer_use_capture",
+        "hyperframes_motion",
+        "ai_image_still",
+        "ai_video_clip",
+        "user_footage",
+    ] = "hyperframes_motion"
+    voice_mood: str = "平实算账"
 
 
 class EpisodeProposal(BaseModel):
@@ -97,6 +110,7 @@ class EpisodeProposal(BaseModel):
     estimated_duration: str
     source_material: str
     angle_tag: str
+    cover_image: str = "/editorial/slate-01-warehouse.webp"
     is_sample_slate: bool = True
     beat_count: int
 
@@ -105,6 +119,7 @@ class EpisodeSnapshot(BaseModel):
     episode_id: str
     title: str
     slate_label: str
+    cover_image: str = "/editorial/slate-01-warehouse.webp"
     is_sample_slate: bool = True
     fps: int = 30
     aspect_ratio: str = "9:16"
@@ -114,13 +129,24 @@ class EpisodeSnapshot(BaseModel):
 
 
 class RevisionRecord(BaseModel):
+    rev_id: str = ""
     rev_number: int = Field(..., ge=1)
     rev_label: str
+    branch_id: str = "main"
+    parent_rev_id: str | None = None
+    pi_entry_id: str | None = None
     blob_hash: str
     parent_hash: str | None = None
     summary: str
     changed_beat_id: str | None = None
     created_at: str = Field(default_factory=utc_now_iso)
+
+    @model_validator(mode="after")
+    def _ensure_rev_id(self) -> "RevisionRecord":
+        if not self.rev_id:
+            short_hash = self.blob_hash[:10] if self.blob_hash else "0000000000"
+            self.rev_id = f"rev_{self.rev_number:04d}_{short_hash}"
+        return self
 
 
 class EpisodeDetailResponse(BaseModel):
@@ -134,6 +160,14 @@ class BeatUpdateRequest(BaseModel):
     pause_cues: list[PauseCue] | None = None
     visual_directive: str | None = Field(default=None, min_length=1, max_length=300)
     active_variant_id: str | None = None
+    source_kind: Literal[
+        "computer_use_capture",
+        "hyperframes_motion",
+        "ai_image_still",
+        "ai_video_clip",
+        "user_footage",
+    ] | None = None
+    voice_mood: str | None = Field(default=None, max_length=40)
     note: str | None = Field(default=None, max_length=200)
 
 
@@ -143,6 +177,73 @@ class RollbackRequest(BaseModel):
         default=None,
         description="If provided, performs a single-beat rollback; otherwise rolls back the entire episode.",
     )
+
+
+class FocusContext(BaseModel):
+    active_stage: StageName = "script"
+    focused_shot_id: str | None = None
+    playback_sec: float | None = Field(default=None, ge=0.0)
+    selected_text: str | None = None
+    selected_range: tuple[int, int] | None = None
+
+
+class IntentRequest(BaseModel):
+    episode_id: str
+    utterance: str = Field(..., min_length=1, max_length=600)
+    focus: FocusContext = Field(default_factory=FocusContext)
+
+
+class IntentConfirmRequest(BaseModel):
+    episode_id: str
+    confirm_token: str = Field(..., min_length=4, max_length=120)
+
+
+class IntentResolvedTarget(BaseModel):
+    beat_id: str | None = None
+    scene_index: int | None = None
+    scope: Literal["selected_text", "beat", "episode"] = "beat"
+    active_stage: StageName = "script"
+
+
+class IntentForkOption(BaseModel):
+    option_id: str
+    title: str
+    preview_text: str
+    visual_directive: str | None = None
+    variant_id: str | None = None
+    thumbnail_url: str | None = None
+
+
+class IntentConfirmSpec(BaseModel):
+    confirm_token: str
+    message: str
+    estimated_seconds: int = Field(..., ge=1)
+    affected_beats: list[str] = Field(default_factory=list)
+    operation: str = "capture_and_restitch"
+
+
+class IntentNextCta(BaseModel):
+    label: str
+    target_stage: StageName
+    enabled: bool = True
+    quick_actions: list[str] = Field(default_factory=list)
+
+
+class IntentResponse(BaseModel):
+    intent_id: str
+    episode_id: str
+    resolved_target: IntentResolvedTarget
+    execution_tier: ExecutionTier
+    summary: str
+    undo_rev_id: str | None = None
+    undo_rev_number: int | None = None
+    new_rev_id: str | None = None
+    new_rev_number: int | None = None
+    pi_entry_id: str | None = None
+    fork_options: list[IntentForkOption] = Field(default_factory=list)
+    confirm_spec: IntentConfirmSpec | None = None
+    next_cta: IntentNextCta
+    episode_detail: EpisodeDetailResponse | None = None
 
 
 class FlightSegment(BaseModel):

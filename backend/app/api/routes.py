@@ -16,6 +16,7 @@ from app.agents.specialists import SPECIALIST_REGISTRY
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
 from app.memory.store import MemoryStore
+from app.runtime.pi_bridge import PiRuntimeBridge
 from app.schemas import (
     BeatUpdateRequest,
     EpisodeDetailResponse,
@@ -23,6 +24,9 @@ from app.schemas import (
     EpisodeSnapshot,
     FlightPlan,
     FlightPlanActionRequest,
+    IntentConfirmRequest,
+    IntentRequest,
+    IntentResponse,
     MemoryDistillRequest,
     MemoryDocument,
     MemoryTier,
@@ -50,6 +54,7 @@ class StudioState:
     dag: EpisodeDAGStore
     skills: SkillRegistry
     director: PilotDirector
+    pi_bridge: PiRuntimeBridge
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
     def emit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -67,7 +72,7 @@ def _build_vault(settings: Settings) -> VaultResponse:
         voice_personas=[
             VaultVoicePersona(
                 persona_id="voice-founder-calm",
-                name="陈老板 · 仓库收工声线（Sample）",
+                name="陈老板 · 仓库收工声线",
                 cadence="语速偏慢 · 转折前留 0.4s 气口 · 零播音腔",
                 provider=settings.tts_provider,
                 sample_quote="做外贸做批发，利润本来就薄，少算清一笔杂费，这一柜就算白跑。",
@@ -75,56 +80,64 @@ def _build_vault(settings: Settings) -> VaultResponse:
             ),
             VaultVoicePersona(
                 persona_id="voice-editorial-narrator",
-                name="暗房纪录片旁白（Sample）",
-                cadence="克制冷峻 · 停顿明确 · 适配 A24 字幕卡",
+                name="暗房纪录片旁白",
+                cadence="克制冷峻 · 停顿明确 · 适配衬线字幕卡",
                 provider=settings.tts_provider,
                 sample_quote="三张纸从来没对上过。静默九百毫秒，看清差额所在。",
+                lufs_profile="-14.0 LUFS · 48kHz MONO",
+            ),
+            VaultVoicePersona(
+                persona_id="voice-fde-crisp",
+                name="一线交付顾问 · 实操复盘声线",
+                cadence="干脆利落 · 重点数字前轻停 0.3s",
+                provider=settings.tts_provider,
+                sample_quote="谁改过数量、差了几箱、差在哪张单，三分钟全摆在台面上。",
                 lufs_profile="-14.0 LUFS · 48kHz MONO",
             ),
         ],
         style_dna_packs=[
             VaultStyleDna(
                 dna_id="dna-a24-ledger-01",
-                name="A24 暖黑暗房账本（默认基准）",
-                origin="MediaPilot Built-in Constitution (DESIGN.md)",
+                name="暖黑暗房账本（默认画面配方）",
+                origin="MediaPilot Design Constitution v2.0",
                 avg_shot_sec=4.5,
-                palette_summary="#0A0A09 暖黑 · #F4F1EA 象牙白 · #D9381E REC 单点红",
-                typography_note="Instrument Serif + Noto Serif SC / JetBrains Mono 时间码",
+                palette_summary="#0A0A09 暖黑画布 · #F4F1EA 档案象牙白 · #D9381E 单点信号红",
+                typography_note="衬线标题 + 无衬线老板口播正文 + 极简时间码",
                 status="active",
             ),
             VaultStyleDna(
                 dna_id="dna-ref-film-slot",
-                name="对标爆款 MP4 基因逆向包",
-                origin="Screening Room Reference Drop",
+                name="参考短视频节奏提取配方",
+                origin="选题页参考片投片槽",
                 avg_shot_sec=3.1,
-                palette_summary="待 v0.3.0 接入参考片自动提取镜头节奏与字号比例",
-                typography_note="自动测量字幕占屏比、呼吸停顿分布与钩子时长",
+                palette_summary="Stage 6 拖入本地参考 MP4 自动逆向镜头长度与字幕比例",
+                typography_note="自动测量呼吸停顿分布、切镜频率与开场钩子占比",
                 status="v0.3_extractable",
             ),
         ],
         ammo_lattice=[
             VaultAmmoItem(
                 ammo_id="AMMO-01",
-                label="脱敏装箱单 vs 码头出库回执差异样本",
-                source_type="LEDGER SNAPSHOT",
-                trace_ref="SLATE-01 / PACKING-402",
-                excerpt="工厂手写 620 箱，货代水单实装 572 箱，聊天群临时改数 +48 箱未同步表头。",
+                label="402 号装箱单与码头出库回执差异记录",
+                source_type="交付案例",
+                trace_ref="装箱单 #402",
+                excerpt="工厂手写 620 箱，货代水单实装 572 箱，群内临时改数 +48 箱未同步表头。",
                 verified=True,
             ),
             VaultAmmoItem(
                 ammo_id="AMMO-02",
-                label="工厂打样色卡与多版报价单冲突样本",
-                source_type="REVISION AUDIT",
-                trace_ref="SLATE-02 / SWATCH-19",
-                excerpt="文件名同为「最终版」的三份报价单导致车间按旧工艺发样 12 箱。",
+                label="19 号工厂打样色卡与多版报价单冲突复盘",
+                source_type="老板原话",
+                trace_ref="打样记录 #19",
+                excerpt="文件名同为「最终版」的三份报价单导致车间按两周前旧工艺发样 12 箱。",
                 verified=True,
             ),
             VaultAmmoItem(
                 ammo_id="AMMO-03",
-                label="批发旺季日发 80 票散货核对耗时样本",
-                source_type="OPS LOG",
-                trace_ref="SLATE-03 / DISPATCH-80",
-                excerpt="月末人工荧光笔逐行核单至 01:14 AM；错抄 1 位运单号引发老客户信任损耗。",
+                label="批发档口旺季日发 80 票散货核单记录",
+                source_type="交付案例",
+                trace_ref="晚班流水 #80",
+                excerpt="月末人工荧光笔逐行核单至凌晨一点十四分；错抄一位运单号引发老客流失。",
                 verified=True,
             ),
         ],
@@ -154,6 +167,46 @@ def create_router(state: StudioState) -> APIRouter:
         docs = state.memory.distill(req.summary, taste_rule=req.taste_rule)
         state.emit("memory_distilled", {"summary": req.summary})
         return docs
+
+    # ---- 4-Layer Strong Intent Router (Stage 0 DeterministicStubPiBridge) ----
+    @router.post("/intent", response_model=IntentResponse)
+    def handle_intent(req: IntentRequest) -> IntentResponse:
+        try:
+            res = state.pi_bridge.resolve_intent(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "intent_resolved",
+            {
+                "intent_id": res.intent_id,
+                "episode_id": res.episode_id,
+                "execution_tier": res.execution_tier,
+                "new_rev_id": res.new_rev_id,
+                "pi_entry_id": res.pi_entry_id,
+            },
+        )
+        return res
+
+    @router.post("/intent/confirm", response_model=IntentResponse)
+    def confirm_intent(req: IntentConfirmRequest) -> IntentResponse:
+        try:
+            res = state.pi_bridge.confirm_intent(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "intent_confirmed",
+            {
+                "intent_id": res.intent_id,
+                "episode_id": res.episode_id,
+                "new_rev_id": res.new_rev_id,
+                "pi_entry_id": res.pi_entry_id,
+            },
+        )
+        return res
 
     # ---- Dynamic Skill / MCP Registry ----
     @router.get("/skills", response_model=list[SkillDefinition])
@@ -227,7 +280,12 @@ def create_router(state: StudioState) -> APIRouter:
         )
         state.emit(
             "beat_revised",
-            {"episode_id": episode_id, "beat_id": beat_id, "rev": rev.rev_label},
+            {
+                "episode_id": episode_id,
+                "beat_id": beat_id,
+                "rev": rev.rev_label,
+                "rev_id": rev.rev_id,
+            },
         )
         return EpisodeDetailResponse(
             episode=episode,
@@ -263,6 +321,7 @@ def create_router(state: StudioState) -> APIRouter:
                 "target_rev": req.target_rev,
                 "beat_id": req.beat_id,
                 "new_rev": rev.rev_label,
+                "new_rev_id": rev.rev_id,
             },
         )
         return EpisodeDetailResponse(
@@ -292,10 +351,18 @@ def create_router(state: StudioState) -> APIRouter:
         )
         return artifact
 
-    # ---- Vault (Voice Personas, Style DNA, Traceable Ammo Lattice) ----
+    # ---- Vault (Voice Personas, Style DNA, Traceable Case Library) ----
     @router.get("/vault", response_model=VaultResponse)
     def get_vault() -> VaultResponse:
         return _build_vault(state.settings)
+
+    # ---- Safe Runtime Diagnostics (Developer Drawer only; zero secrets exposed) ----
+    @router.get("/runtime/status")
+    def get_runtime_status() -> dict[str, object]:
+        return {
+            **state.settings.public_summary(),
+            "recent_events": list(state.events)[-12:],
+        }
 
     # ---- Server-Sent Events (Studio Telemetry Stream) ----
     @router.get("/events")
@@ -309,6 +376,7 @@ def create_router(state: StudioState) -> APIRouter:
                 "timestamp": utc_now_iso(),
                 "payload": {
                     "mode": "llm" if state.settings.has_live_llm else "deterministic_offline",
+                    "runtime": state.settings.public_summary(),
                     "recent_events": list(state.events)[-5:],
                 },
             }

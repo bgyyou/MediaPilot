@@ -68,8 +68,12 @@ def _recompute_timecodes(beats: list[Beat], fps: int = 30) -> list[Beat]:
     return updated
 
 
+def _make_rev_id(rev_number: int, blob_hash: str) -> str:
+    return f"rev_{rev_number:04d}_{blob_hash[:10]}"
+
+
 def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, str]]]:
-    """Build sanitized open-source Sample Slates with zero private or company-specific data."""
+    """Build sanitized open-source Sample Slates with zero private data and zero main-stage jargon."""
     ep1_beats = _recompute_timecodes(
         [
             Beat(
@@ -80,30 +84,32 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 spoken_text="上个月发走的一条高柜，货都到港了，仓库对账才发现少了整整两板货。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
                 visual_directive="暖黑全幅字幕入场，右上角叠出两行装箱单号差异线，极细朱砂红标记漏箱。",
-                framing_label="FULL BLEED · TITLE LEDGER",
+                framing_label="开场静帧 · 账单缺口",
                 lufs_target=-14.0,
                 active_variant_id="var-1a",
+                source_kind="ai_image_still",
+                voice_mood="平实算账",
                 variants=[
                     BeatVariant(
                         variant_id="var-1a",
-                        label="A · 暗房账单裁切",
+                        label="方案 A · 暗房账单裁切",
                         composition="1px 象牙白账单网格 + 右侧朱砂红缺口标记",
                         camera_note="静止定焦 50mm · 无推拉",
                         headline_overlay="少了两板货",
-                        sub_caption="PACKING LIST #402 vs GATE RECEIPT",
+                        sub_caption="402 号装箱单 vs 码头出库回执",
                         visual_motif="ledger_diff",
                     ),
                     BeatVariant(
                         variant_id="var-1b",
-                        label="B · 极简纯衬线片头",
+                        label="方案 B · 极简纯衬线片头",
                         composition="大留白高对比衬线字居中偏左，底部时间码",
                         camera_note="胶片淡入 0.3s · 零缩放",
                         headline_overlay="货已到港，账还没平",
-                        sub_caption="SAMPLE SLATE 01 · OPENING HOOK",
+                        sub_caption="第一镜 · 开场真实痛点",
                         visual_motif="quiet_slate",
                     ),
                 ],
-                source_evidence="AMMO-01 · 脱敏示例装箱单与出库回执核对样本",
+                source_evidence="402 号装箱单与码头出库回执核对记录",
             ),
             Beat(
                 beat_id="beat-02",
@@ -116,30 +122,32 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                     PauseCue(kind="SILENCE", seconds=0.9, position="after"),
                 ],
                 visual_directive="三栏极细发丝分割对比：工厂手写单 / 货代水单 / 聊天改数记录，停顿处画面归于静默。",
-                framing_label="THREE-COLUMN PAPER SPLIT",
+                framing_label="三单对照 · 差额特写",
                 lufs_target=-14.0,
                 active_variant_id="var-2a",
+                source_kind="hyperframes_motion",
+                voice_mood="略带无奈",
                 variants=[
                     BeatVariant(
                         variant_id="var-2a",
-                        label="A · 三单并行压暗对比",
+                        label="方案 A · 三单并行压暗对比",
                         composition="左中右三张脱敏单据并排，仅高亮相差 48 箱一行",
-                        camera_note="水平轻移 12px · 呼吸停顿冻结帧",
+                        camera_note="水平轻移 12px · 呼吸停顿定格",
                         headline_overlay="三张纸，三个数",
-                        sub_caption="FACTORY 620 CTN / FORWARDER 572 CTN / CHAT +48",
+                        sub_caption="工厂 620 箱 / 货代 572 箱 / 尾数 +48",
                         visual_motif="split_invoice",
                     ),
                     BeatVariant(
                         variant_id="var-2b",
-                        label="B · 印章微距特写",
+                        label="方案 B · 印章微距特写",
                         composition="暗房斜光扫过手写改数区域，四角准星锁住差额",
                         camera_note="85mm 微距定格 0.9s",
                         headline_overlay="48 箱去哪了",
-                        sub_caption="SILENCE 0.9S · AUDIT FRAME",
+                        sub_caption="静默九百毫秒 · 差额特写",
                         visual_motif="macro_stamp",
                     ),
                 ],
-                source_evidence="AMMO-02 · 脱敏示例三方单据字段冲突清单",
+                source_evidence="三方单据箱数冲突核对清单",
             ),
             Beat(
                 beat_id="beat-03",
@@ -148,31 +156,33 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=4.6,
                 spoken_text="以前每到月底，会计和跟单熬到半夜一点，拿荧光笔一行一行划，划漏一行就白干半个月。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
-                visual_directive="低饱和暗调回执清单缓慢向上走纸，底部压入真实核对耗时 `01:14 AM`。",
-                framing_label="RECEIPT ROLL · NIGHT DESK",
+                visual_directive="低饱和暗调回执清单缓慢向上走纸，底部压入真实核对时刻凌晨一点十四分。",
+                framing_label="深夜核单 · 走纸纪实",
                 lufs_target=-14.0,
                 active_variant_id="var-3a",
+                source_kind="hyperframes_motion",
+                voice_mood="冷静复盘",
                 variants=[
                     BeatVariant(
                         variant_id="var-3a",
-                        label="A · 深夜核单纸带",
+                        label="方案 A · 深夜核单纸带",
                         composition="等宽字体清单逐行扫过，异常行由朱砂红细线标出",
-                        camera_note="匀速竖移 · 胶片颗粒 4%",
+                        camera_note="匀速竖移 · 胶片暗调",
                         headline_overlay="划漏一行，白干半月",
-                        sub_caption="MANUAL RECONCILIATION · 01:14 AM",
+                        sub_caption="人工逐行核单 · 01:14",
                         visual_motif="receipt_proof",
                     ),
                     BeatVariant(
                         variant_id="var-3b",
-                        label="B · 留白独白卡片",
+                        label="方案 B · 留白独白卡片",
                         composition="大面积暖黑留白 + 右下角单行等宽注释",
                         camera_note="静帧克制切换",
                         headline_overlay="半夜一点的荧光笔",
-                        sub_caption="OWNER MONOLOGUE · BEAT 03",
+                        sub_caption="月底对账实录",
                         visual_motif="quiet_slate",
                     ),
                 ],
-                source_evidence="AMMO-03 · 批发仓库月结核单耗时抽样记录（脱敏）",
+                source_evidence="批发仓库月结核单耗时抽样记录",
             ),
             Beat(
                 beat_id="beat-04",
@@ -182,30 +192,32 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 spoken_text="后来我们把装柜前的单子拍成一张清单，谁改过数量、差了几箱、差在哪张单，三分钟全摆在台面上。",
                 pause_cues=[PauseCue(kind="SILENCE", seconds=0.9, position="after")],
                 visual_directive="真实桌面核对流程极简演示框：三栏数字齐平归零，差异项一目了然。",
-                framing_label="PROOF FRAME · DIFF RESOLVED",
+                framing_label="真机实操 · 差异归零",
                 lufs_target=-14.0,
                 active_variant_id="var-4a",
+                source_kind="computer_use_capture",
+                voice_mood="平实算账",
                 variants=[
                     BeatVariant(
                         variant_id="var-4a",
-                        label="A · 台面差异归零",
+                        label="方案 A · 台面差异归零",
                         composition="上下分割账本：上方杂乱原始行，下方齐平核对表",
                         camera_note="定焦切入 · 0.9s 静默收口",
                         headline_overlay="三分钟，全摆台面",
-                        sub_caption="DIFF: 0 CTN · READY TO SEAL CONTAINER",
+                        sub_caption="差额归零 · 准许封柜",
                         visual_motif="ledger_diff",
                     ),
                     BeatVariant(
                         variant_id="var-4b",
-                        label="B · 货柜封签定格",
-                        composition="极细封签编号与核验时间码，干净利落",
-                        camera_note="硬切定格 · 30FPS",
+                        label="方案 B · 货柜封签定格",
+                        composition="极细封签编号与核验时刻，干净利落",
+                        camera_note="硬切定格",
                         headline_overlay="封柜前，先平账",
-                        sub_caption="SEAL CHECK · VERIFIED BEFORE DEPARTURE",
+                        sub_caption="装柜前核验通过",
                         visual_motif="macro_stamp",
                     ),
                 ],
-                source_evidence="AMMO-01 · 装柜前 3 分钟预核对标准流程样本",
+                source_evidence="装柜前 3 分钟预核对流程记录",
             ),
             Beat(
                 beat_id="beat-05",
@@ -214,31 +226,33 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=4.0,
                 spoken_text="做外贸做批发，利润本来就薄，少算清一笔杂费，这一柜就算白跑。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.5, position="after")],
-                visual_directive="收尾大留白衬线金句，右下角极细 `REC` 指示点缓慢熄灭。",
-                framing_label="CLOSING TITLE CARD",
+                visual_directive="收尾大留白衬线金句，右下角极细信号点缓慢收束。",
+                framing_label="片尾收口 · 衬线定格",
                 lufs_target=-14.0,
                 active_variant_id="var-5a",
+                source_kind="ai_image_still",
+                voice_mood="干脆收尾",
                 variants=[
                     BeatVariant(
                         variant_id="var-5a",
-                        label="A · 电影片尾字幕卡",
+                        label="方案 A · 电影片尾字幕卡",
                         composition="纯暖黑底 + 象牙白衬线收束句 + 细线落款",
                         camera_note="淡出至黑 0.5s",
                         headline_overlay="少算一笔，白跑一柜",
-                        sub_caption="SAMPLE SLATE 01 · END REEL",
+                        sub_caption="外贸装柜实录 · 终镜",
                         visual_motif="quiet_slate",
                     ),
                     BeatVariant(
                         variant_id="var-5b",
-                        label="B · 账本合页收口",
-                        composition="底部保留精简三行账目汇总与总时长遥测",
+                        label="方案 B · 账本合页收口",
+                        composition="底部保留精简三行账目汇总与总时长",
                         camera_note="静帧收尾",
                         headline_overlay="账平了，再发船",
-                        sub_caption="TOTAL 00:22:27 · -14.0 LUFS",
+                        sub_caption="全片二十三秒 · 账目齐平",
                         visual_motif="receipt_proof",
                     ),
                 ],
-                source_evidence="AMMO-03 · 利润率敏感度核对摘要（脱敏）",
+                source_evidence="外贸单柜杂费与利润率核对摘要",
             ),
         ]
     )
@@ -253,21 +267,23 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 spoken_text="样品寄出去十二箱，客户说颜色发灰，翻开聊天记录却找不到当初确认的是哪张色卡。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
                 visual_directive="双栏色卡编号并排对照，右上角标注缺失的确认时间戳。",
-                framing_label="SAMPLE SWATCH · AUDIT",
+                framing_label="色卡双联 · 编号核查",
                 lufs_target=-14.0,
                 active_variant_id="var-e2-1a",
+                source_kind="ai_image_still",
+                voice_mood="平实算账",
                 variants=[
                     BeatVariant(
                         variant_id="var-e2-1a",
-                        label="A · 色卡档案双联",
+                        label="方案 A · 色卡档案双联",
                         composition="左右对照两张纸面色号卡片，底部等宽日期",
                         camera_note="定焦 50mm",
                         headline_overlay="十二箱样，一张色卡",
-                        sub_caption="SWATCH LOG #19 · CONFIRMATION MISSING",
+                        sub_caption="19 号打样记录 · 缺少确认签字",
                         visual_motif="split_invoice",
                     ),
                 ],
-                source_evidence="AMMO-02 · 样品确认单据归档示例（脱敏）",
+                source_evidence="19 号打样色卡确认单据归档记录",
             ),
             Beat(
                 beat_id="beat-02",
@@ -276,22 +292,24 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=4.8,
                 spoken_text="改过三次的报价单全叫「最终版」，真正出货那天，车间拿到的是两周前那一版。",
                 pause_cues=[PauseCue(kind="SILENCE", seconds=0.9, position="after")],
-                visual_directive="叠层文件名列表逐行划掉旧版，留出唯一带校验码的当前版本。",
-                framing_label="REVISION STACK · REALITY",
+                visual_directive="叠层文件名列表逐行划掉旧版，留出唯一带编号的当前版本。",
+                framing_label="真机实操 · 版本归档",
                 lufs_target=-14.0,
                 active_variant_id="var-e2-2a",
+                source_kind="computer_use_capture",
+                voice_mood="略带无奈",
                 variants=[
                     BeatVariant(
                         variant_id="var-e2-2a",
-                        label="A · 版本号层叠账单",
-                        composition="四行同名报价单文件堆叠，末行高亮真实哈希",
+                        label="方案 A · 版本号层叠账单",
+                        composition="四行同名报价单文件堆叠，末行高亮唯一编号",
                         camera_note="停顿 0.9s 定格",
                         headline_overlay="到底哪个是最终版",
-                        sub_caption="QUOTE_FINAL_V3_REAL.PDF · REV CONFLICT",
+                        sub_caption="三份同名报价单 · 车间拿错旧版",
                         visual_motif="ledger_diff",
                     ),
                 ],
-                source_evidence="AMMO-02 · 车间发错版本复盘笔记（脱敏）",
+                source_evidence="车间错拿旧版报价单复盘笔记",
             ),
             Beat(
                 beat_id="beat-03",
@@ -300,22 +318,24 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=4.2,
                 spoken_text="现在每张打样单只认一个编号，改一次留一次底，扯皮直接清零。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.5, position="after")],
-                visual_directive="极简封底衬线句，呈现单一编号印章。",
-                framing_label="CLOSING SLATE",
+                visual_directive="极简封底衬线句，呈现单一编号印记。",
+                framing_label="片尾收口 · 单号留底",
                 lufs_target=-14.0,
                 active_variant_id="var-e2-3a",
+                source_kind="hyperframes_motion",
+                voice_mood="干脆收尾",
                 variants=[
                     BeatVariant(
                         variant_id="var-e2-3a",
-                        label="A · 单号留底收束",
+                        label="方案 A · 单号留底收束",
                         composition="暖黑极简底色 + 朱砂红单点印记",
                         camera_note="静帧淡出",
                         headline_overlay="一单到底，不扯皮",
-                        sub_caption="SAMPLE SLATE 02 · END REEL",
+                        sub_caption="工厂打样留底 · 终镜",
                         visual_motif="macro_stamp",
                     ),
                 ],
-                source_evidence="AMMO-01 · 编号留底制度样本",
+                source_evidence="工厂单号唯一留底制度记录",
             ),
         ]
     )
@@ -329,22 +349,24 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=4.5,
                 spoken_text="旺季一天发八十票散货，光是抄快递单号给老客户，客服手腕都抄酸了。",
                 pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
-                visual_directive="长条物流面单流水在暖黑画布右侧匀速上卷，左侧极简大号数字 `80`。",
-                framing_label="PEAK SEASON · DISPATCH",
+                visual_directive="长条物流面单流水在暖黑画布右侧匀速上卷，左侧极简大号数字 80。",
+                framing_label="旺季发货 · 面单长卷",
                 lufs_target=-14.0,
                 active_variant_id="var-e3-1a",
+                source_kind="ai_image_still",
+                voice_mood="平实算账",
                 variants=[
                     BeatVariant(
                         variant_id="var-e3-1a",
-                        label="A · 旺季面单长卷",
+                        label="方案 A · 旺季面单长卷",
                         composition="非对称左大数字右流水单号",
                         camera_note="定焦匀速卷动",
                         headline_overlay="一天八十票散货",
-                        sub_caption="DISPATCH SHEET · PEAK WINDOW",
+                        sub_caption="批发档口 · 旺季晚班流水",
                         visual_motif="receipt_proof",
                     ),
                 ],
-                source_evidence="AMMO-03 · 旺季日发单量抽样（脱敏）",
+                source_evidence="批发档口旺季日发 80 票散货流水",
             ),
             Beat(
                 beat_id="beat-02",
@@ -354,21 +376,23 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 spoken_text="发错一张单号，客户查不到物流就以为你没发货，回头客就是这么一点点磨没的。",
                 pause_cues=[PauseCue(kind="SILENCE", seconds=0.9, position="after")],
                 visual_directive="居中孤立的单号错位红线，静默 0.9 秒突出信任损耗。",
-                framing_label="SILENCE FRAME · TRUST",
+                framing_label="静默特写 · 客户信任",
                 lufs_target=-14.0,
                 active_variant_id="var-e3-2a",
+                source_kind="hyperframes_motion",
+                voice_mood="冷静复盘",
                 variants=[
                     BeatVariant(
                         variant_id="var-e3-2a",
-                        label="A · 静默信任落差",
+                        label="方案 A · 静默信任落差",
                         composition="大留白暖黑画布 + 单行错位运单",
                         camera_note="定格 0.9s",
                         headline_overlay="查不到，就当没发",
-                        sub_caption="SILENCE 0.9S · CUSTOMER TRUST",
+                        sub_caption="静默九百毫秒 · 老客信任",
                         visual_motif="quiet_slate",
                     ),
                 ],
-                source_evidence="AMMO-03 · 售后工单原因归类（脱敏）",
+                source_evidence="售后查单异常原因归类记录",
             ),
         ]
     )
@@ -377,21 +401,24 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
         EpisodeSnapshot(
             episode_id="ep-sample-ledger-01",
             title="装柜前少了两板货：三张单据为什么总对不上",
-            slate_label="SAMPLE SLATE 01 · FOREIGN TRADE LEDGER",
+            slate_label="01 · 外贸装柜对账",
+            cover_image="/editorial/slate-01-warehouse.webp",
             is_sample_slate=True,
             beats=ep1_beats,
         ),
         EpisodeSnapshot(
             episode_id="ep-sample-swatch-02",
             title="十二箱样品色差扯皮：谁动了那张「最终版」报价单",
-            slate_label="SAMPLE SLATE 02 · FACTORY REVISION",
+            slate_label="02 · 工厂打样留底",
+            cover_image="/editorial/slate-02-swatch.webp",
             is_sample_slate=True,
             beats=ep2_beats,
         ),
         EpisodeSnapshot(
             episode_id="ep-sample-dispatch-03",
             title="旺季日发八十票散货：发错一张单号丢掉一个老客",
-            slate_label="SAMPLE SLATE 03 · WHOLESALE DISPATCH",
+            slate_label="03 · 批发发货效率",
+            cover_image="/editorial/slate-03-dispatch.webp",
             is_sample_slate=True,
             beats=ep3_beats,
         ),
@@ -401,23 +428,26 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
         "ep-sample-ledger-01": {
             "index_code": "01",
             "owner_hook": "货都到港了，仓库对账才发现少了两板货——工厂手写单、货代水单、微信改数从来没平过。",
-            "estimated_duration": "00:22",
-            "source_material": "脱敏装箱单 + 货代水单对照（Sample Slate）",
-            "angle_tag": "外贸装柜对账 · 老板人话",
+            "estimated_duration": "23 秒",
+            "source_material": "402 号装箱单 + 货代水单对照记录",
+            "angle_tag": "外贸装柜对账 · 老板真话",
+            "cover_image": "/editorial/slate-01-warehouse.webp",
         },
         "ep-sample-swatch-02": {
             "index_code": "02",
             "owner_hook": "改了三次都叫「最终版」，出货那天车间抓走的偏偏是两周前的旧报价。",
-            "estimated_duration": "00:14",
-            "source_material": "打样色卡与版本冲突复盘（Sample Slate）",
+            "estimated_duration": "14 秒",
+            "source_material": "19 号打样色卡与报价版本复盘",
             "angle_tag": "工厂打样留底 · 避坑实录",
+            "cover_image": "/editorial/slate-02-swatch.webp",
         },
         "ep-sample-dispatch-03": {
             "index_code": "03",
             "owner_hook": "旺季一天八十票散货，手抄错一位单号，老客户就以为你压根没发货。",
-            "estimated_duration": "00:10",
-            "source_material": "批发档口旺季发货流水（Sample Slate）",
+            "estimated_duration": "10 秒",
+            "source_material": "批发档口旺季晚班发货流水",
             "angle_tag": "批发发货效率 · 客户信任",
+            "cover_image": "/editorial/slate-03-dispatch.webp",
         },
     }
     return episodes, meta
@@ -441,13 +471,17 @@ class EpisodeDAGStore:
         self._proposal_meta = meta
         for ep in episodes:
             if not self._index_path(ep.episode_id).exists():
-                self._write_initial_revision(ep, summary="Initial Sample Slate commit")
+                self._write_initial_revision(ep, summary="初始样片立项")
 
     def _write_initial_revision(self, snapshot: EpisodeSnapshot, summary: str) -> RevisionRecord:
         blob_hash = self.cas.put_json(snapshot.model_dump(mode="json"))
         rev = RevisionRecord(
+            rev_id=_make_rev_id(1, blob_hash),
             rev_number=1,
             rev_label="REV 01",
+            branch_id="main",
+            parent_rev_id=None,
+            pi_entry_id=None,
             blob_hash=blob_hash,
             parent_hash=None,
             summary=summary,
@@ -494,9 +528,10 @@ class EpisodeDAGStore:
                     episode_id=ep.episode_id,
                     title=ep.title,
                     owner_hook=m.get("owner_hook", ep.beats[0].spoken_text if ep.beats else ep.title),
-                    estimated_duration=m.get("estimated_duration", f"00:{total_sec:02d}"),
+                    estimated_duration=m.get("estimated_duration", f"{total_sec} 秒"),
                     source_material=m.get("source_material", ep.slate_label),
-                    angle_tag=m.get("angle_tag", "EDITORIAL SLATE"),
+                    angle_tag=m.get("angle_tag", "真实案例"),
+                    cover_image=m.get("cover_image", ep.cover_image),
                     is_sample_slate=ep.is_sample_slate,
                     beat_count=len(ep.beats),
                 )
@@ -520,6 +555,9 @@ class EpisodeDAGStore:
         episode_id: str,
         beat_id: str,
         patch: BeatUpdateRequest,
+        *,
+        branch_id: str | None = None,
+        pi_entry_id: str | None = None,
     ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
         head, revisions = self.get_episode(episode_id)
         found = False
@@ -536,6 +574,10 @@ class EpisodeDAGStore:
                 updates["pause_cues"] = patch.pause_cues
             if patch.visual_directive is not None:
                 updates["visual_directive"] = patch.visual_directive.strip()
+            if patch.source_kind is not None:
+                updates["source_kind"] = patch.source_kind
+            if patch.voice_mood is not None:
+                updates["voice_mood"] = patch.voice_mood.strip()
             if patch.active_variant_id is not None:
                 valid_ids = {v.variant_id for v in beat.variants}
                 if patch.active_variant_id not in valid_ids:
@@ -553,13 +595,18 @@ class EpisodeDAGStore:
             }
         )
         blob_hash = self.cas.put_json(next_snapshot.model_dump(mode="json"))
-        next_num = revisions[-1].rev_number + 1
-        summary = patch.note.strip() if patch.note else f"Revised {beat_id}"
+        prev_rev = revisions[-1]
+        next_num = prev_rev.rev_number + 1
+        summary = patch.note.strip() if patch.note else f"修改 {beat_id}"
         rev = RevisionRecord(
+            rev_id=_make_rev_id(next_num, blob_hash),
             rev_number=next_num,
             rev_label=f"REV {next_num:02d}",
+            branch_id=branch_id or prev_rev.branch_id or "main",
+            parent_rev_id=prev_rev.rev_id,
+            pi_entry_id=pi_entry_id,
             blob_hash=blob_hash,
-            parent_hash=revisions[-1].blob_hash,
+            parent_hash=prev_rev.blob_hash,
             summary=summary,
             changed_beat_id=beat_id,
         )
@@ -567,18 +614,55 @@ class EpisodeDAGStore:
         self._save_revisions(episode_id, revisions)
         return next_snapshot, rev, revisions
 
+    def commit_snapshot(
+        self,
+        snapshot: EpisodeSnapshot,
+        summary: str,
+        *,
+        changed_beat_id: str | None = None,
+        branch_id: str | None = None,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        _, revisions = self.get_episode(snapshot.episode_id)
+        normalized = snapshot.model_copy(
+            update={
+                "beats": _recompute_timecodes(snapshot.beats, fps=snapshot.fps),
+                "updated_at": utc_now_iso(),
+            }
+        )
+        blob_hash = self.cas.put_json(normalized.model_dump(mode="json"))
+        prev_rev = revisions[-1]
+        next_num = prev_rev.rev_number + 1
+        rev = RevisionRecord(
+            rev_id=_make_rev_id(next_num, blob_hash),
+            rev_number=next_num,
+            rev_label=f"REV {next_num:02d}",
+            branch_id=branch_id or prev_rev.branch_id or "main",
+            parent_rev_id=prev_rev.rev_id,
+            pi_entry_id=pi_entry_id,
+            blob_hash=blob_hash,
+            parent_hash=prev_rev.blob_hash,
+            summary=summary,
+            changed_beat_id=changed_beat_id,
+        )
+        revisions.append(rev)
+        self._save_revisions(snapshot.episode_id, revisions)
+        return normalized, rev, revisions
+
     def rollback(
         self,
         episode_id: str,
         target_rev: int,
         beat_id: str | None = None,
+        *,
+        pi_entry_id: str | None = None,
     ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
         head, revisions = self.get_episode(episode_id)
         historical = self.get_snapshot_at_revision(episode_id, target_rev)
 
         if beat_id is None:
             restored = historical.model_copy(update={"updated_at": utc_now_iso()})
-            summary = f"Full-episode rollback to REV {target_rev:02d}"
+            summary = f"整片回退至 REV {target_rev:02d}"
         else:
             hist_beat = next((b for b in historical.beats if b.beat_id == beat_id), None)
             if hist_beat is None:
@@ -590,15 +674,20 @@ class EpisodeDAGStore:
                     "updated_at": utc_now_iso(),
                 }
             )
-            summary = f"Single-beat rollback ({beat_id}) from REV {target_rev:02d}"
+            summary = f"单镜 ({beat_id}) 回退至 REV {target_rev:02d}"
 
         blob_hash = self.cas.put_json(restored.model_dump(mode="json"))
-        next_num = revisions[-1].rev_number + 1
+        prev_rev = revisions[-1]
+        next_num = prev_rev.rev_number + 1
         rev = RevisionRecord(
+            rev_id=_make_rev_id(next_num, blob_hash),
             rev_number=next_num,
             rev_label=f"REV {next_num:02d}",
+            branch_id=prev_rev.branch_id or "main",
+            parent_rev_id=prev_rev.rev_id,
+            pi_entry_id=pi_entry_id,
             blob_hash=blob_hash,
-            parent_hash=revisions[-1].blob_hash,
+            parent_hash=prev_rev.blob_hash,
             summary=summary,
             changed_beat_id=beat_id,
         )
