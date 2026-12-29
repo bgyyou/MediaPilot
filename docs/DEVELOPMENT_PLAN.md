@@ -1,0 +1,366 @@
+# MediaPilot 分阶段研发总计划与协作协议 (`docs/DEVELOPMENT_PLAN.md`)
+
+> **适用仓库**：`bgyyou/MediaPilot`（Public 公开开源仓）  
+> **配套权威文档**：技术契约见 [docs/ARCHITECTURE.md](./ARCHITECTURE.md)，前端视觉与极简宪法见 [DESIGN.md](../DESIGN.md)（v2.0）。  
+> **计划制定者**：独立架构与研发规划师（Gemini Neon）
+
+---
+
+## 1. 产品北极星与开源工程治理铁律
+
+### 1.1 产品北极星
+
+- **首批真实落地场景**：帮助创作者与 FDE（Forward-Deployed Engineer）用「**老板听得懂的大白话 + 拟人速度的真实操作录屏 + 电影级动效**」批量产出高转化 9:16 短视频，精准吸引智能体开发、AI 提效工作流与单一场景 SKU 的 B2B 客户。
+- **中长期演进兼容**：底层数据模型与 5 类知识资产原生兼容多账号矩阵号运营、对标爆款视频风格/逐字稿逆向克隆，以及薄桌面端打包。
+
+### 1.2 公开开源仓四条硬红线
+
+1. **严禁隐私与密钥入库**：全仓启用四道防泄密锁（`.gitignore`、`.env.example`、`scripts/secret_guard.py`、GitHub Actions CI）。任何 PR 合并前必须通过 `python scripts/secret_guard.py` 且结果为 **`0 findings`**，严禁出现 API Key、Token、本机用户名绝对路径、个人邮箱/手机号或内部私有域名。
+2. **遗留代码清零**：历史 2026-07 原型代码已退休，严禁从旧提交回抄代码或恢复旧依赖。
+3. **小 PR + Tech Lead 审核制**：主人扮演 Tech Lead 审 PR 并亲自点合并。全研发拆为 **7 个高内聚小阶段（`PR #1` – `PR #7`）**，单个 PR 职责单一、改动边界清晰，并在文末提供 5 分钟内可审完的 Tech Lead Review Checklist。
+4. **核心四大技术路线锁死，不反复摇摆**：
+   - Agent 底座 = **`Pi`**（Extensions + `pi.registerTool()` + 3 类隔离临时会话 + `SessionManager ↔ CAS` 1:1 绑定，零内核 Fork，不用 DSH）；
+   - 产品形态 = **`Web-First`**（前端业务层零 `window.electronAPI`）+ Stage 6 极薄 `Electron` 壳；
+   - 知识库 = **整篇原文 Parent 存储 + `LightRAG` 5 类弹药库双层检索**（绝不切碎爆款逐字稿）；
+   - 上下文工程 = **KV-Cache 冻结前缀 + 尾部按需 Skill + 文件系统指针卸载 + 复用 Pi 原生 Compaction / `transformContext()`**。
+
+---
+
+## 2. 四角色分阶段接力机制与状态追踪表
+
+### 2.1 四角色职责与交接协议
+
+| 角色 | 职责边界 | 产出物与交接条件 |
+| :--- | :--- | :--- |
+| **Neon（独立规划师）** | 编写分阶段路线图、架构契约与极简视觉宪法（不动业务源码）。 | 交付 `docs/DEVELOPMENT_PLAN.md`、`docs/ARCHITECTURE.md`、`DESIGN.md` v2.0。 |
+| **Helium（独立工具验证员）** | 对关键外部组件/开源模型做实机压测与选型验证，明确期望输入、输出与满意红线。 | 产出各验证编号（`H-01` – `H-09`）的实机结论与可复现脚本，解除对应阶段前置依赖。 |
+| **Carbon（单阶段研发）** | **每次仅领取 1 个阶段**在独立分支开发；前端 100% 遵守 `DESIGN.md` v2.0；遇到封面/氛围视觉槽位时**主动调用 Gemini 生图（`image-generator` / Nano Banana）**；禁止跨阶段偷跑。 | 提交原子 commit，运行全部自动化门禁通过后回报主控进入 QA。 |
+| **Neon QA（独立验收官）** | 按本计划每阶段「硬验收清单」逐项执行自动化命令 + 浏览器/音视频肉眼核查（零放水）。 | 验收 100% 通过后，**直接回写本文件第 2.2 节状态追踪表与第 2.3 节实测证据**，主控据此向 Carbon 派发下一阶段。 |
+
+### 2.2 总控阶段状态追踪表（Neon QA 每阶段验收后回写）
+
+| 阶段 | 分支名 | PR 编号 | 核心主题 | Helium 前置依赖 | 当前状态 | 验收 Commit | QA 实测摘要 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Stage 0** | `feat/stage0-minimal-stage-and-contracts` | `PR #1` | 开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台改造 + Gemini 封面生图 | 无（立即可开工） | `NOT_STARTED` | `-` | `-` |
+| **Stage 1** | `feat/stage1-pi-runtime-and-intent` | `PR #2` | `Pi` 扩展底座 + WorkBuddy 记忆 + KV-Cache 安全上下文 + `Session↔CAS` + 4 层意图引擎 | `H-01`, `H-02` | `NOT_STARTED` | `-` | `-` |
+| **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 热点/爆款采集与选题生成 | `H-03` | `NOT_STARTED` | `-` | `-` |
+| **Stage 3** | `feat/stage3-script-and-expressive-voice` | `PR #4` | 老板大白话脚本工坊（划词直改/气口）+ 开源高情感语音克隆胶囊 | `H-04` | `NOT_STARTED` | `-` | `-` |
+| **Stage 4** | `feat/stage4-visual-factory-and-hyperframes` | `PR #5` | 5 路视觉素材工厂 + 拟人 Computer-Use 真录屏 + HyperFrames 动效引擎 | `H-05`, `H-06`, `H-07` | `NOT_STARTED` | `-` | `-` |
+| **Stage 5** | `feat/stage5-ripple-hotfix-and-critic-gate` | `PR #6` | 成片级联导出 + 单镜定向波纹热修 + 双同步回退 + 独立审片门禁 | `H-08` | `NOT_STARTED` | `-` | `-` |
+| **Stage 6** | `feat/stage6-style-clone-and-electron-shell` | `PR #7` | 参考视频风格/逐字稿克隆 + 极薄 `Electron` 桌面壳打包 | `H-09` | `NOT_STARTED` | `-` | `-` |
+
+### 2.3 Neon QA 验收状态回写模板
+
+每次 QA 通过后，在对应阶段下方或本节末尾追加如下记录，并同步更新上表状态为 `PASSED`：
+
+```markdown
+#### [Stage X] QA Sign-Off
+- **QA Verdict**: PASS
+- **Branch & HEAD**: `feat/stageX-...` (`<short_sha>`)
+- **Automated Gates**: `secret_guard.py` (0 findings) / `pytest` (XX passed) / `tsc & vite build` (0 errors)
+- **Visual & Audio Checks**: Desktop 1440x900 + Mobile 390x844 checked against `DESIGN.md` v2.0; audio/video artifacts verified.
+- **Residual Risks / Follow-ups**: None (or list non-blocking notes for next stage).
+```
+
+---
+
+## 3. Helium 工具选型验证依赖总表（`H-01` – `H-09`）
+
+在对应 Stage 派发给 Carbon 前，需确认对应 Helium 实测项已输出明确选型参数与满意基线：
+
+| 编号 | 验证板块 | 期望输入 | 期望输出与满意红线 | 阻塞阶段 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`H-01`** | **`Pi` 运行时桥接模式（SDK vs `--mode rpc`）与分支树恢复** | Python FastAPI 调起 Pi 会话 + 注册 3 个自定义工具 + 触发 `SessionManager.branch()` 回退 + 杀进程重启恢复 | 单次工具往返控制面额外延迟 `< 150ms`；回退后 `leafId` 与上下文消息 100% 一致；异常崩溃后可自动重连并恢复会话树 | Stage 1 |
+| **`H-02`** | **KV-Cache 冻结前缀命中率实测** | 同一会话连续 8 轮对话，中间动态调用 `load_skill()` 追加至尾部 | 第 2–8 轮 `cached_input_tokens / prompt_tokens >= 75%`；不因 Skill 加载触发全量重算 | Stage 1 |
+| **`H-03`** | **整篇 Parent + `LightRAG` 中文短剧/爆款检索** | 20 篇 350–500 字中文爆款逐字稿与老板吐槽入库，发起 5 个跨行业主题检索 | Top-3 召回全部返回完整未切分 `parent_doc_id`；跨行业痛点/钩子同构匹配准确率 `>= 80%`；单次检索耗时 `< 3s` | Stage 2 |
+| **`H-04`** | **开源高情感中文语音克隆引擎选型** | 10–15 秒干声样本 + 5 句带 `PAUSE 0.4S`/`SILENCE 0.9S` 的老板大白话口播 | 自然口语度无明显电音/播音腔、标点与停顿可控、单句 15–30 字合成耗时 `< 8s`（含本地或零成本池降级方案） | Stage 3 |
+| **`H-05`** | **拟人速度真实 Computer-Use 录屏** | 目标 Web/桌面单据页 + 3 步操作指令（滚动、聚焦高亮、对比点击） | 光标轨迹呈自然 Bézier 速度曲线、关键行停顿 `650–1100ms`、输出清晰 30fps 无掉帧 `.mp4`、Windows/macOS 权限路径清晰 | Stage 4 |
+| **`H-06`** | **HyperFrames 渲染管线与 WebGL/Shader 确定性** | 2 个官方蓝图 + 1 个 Registry 块 + Three.js/Shader 转场，渲染 1080×1920 @ 30fps（5 秒片段） | `hyperframes check` 零错、无随机抖动（seek-safe）、单 5 秒片段本机渲染耗时 `< 25s`、音画同步误差 `< 30ms` | Stage 4 |
+| **`H-07`** | **AI 生图/短视频素材适配器** | 3 条 A24 暖黑构图提示词（生图）+ 1 条 4 秒 B-roll（生视频） | 9:16 比例准确、无乱码文字、支持离线缓存落盘 CAS、异常超时可优雅降级 | Stage 4 |
+| **`H-08`** | **FFmpeg 分段缓存拼接与波纹热修无缝度** | 5 段 1080×1920 音频+视频段，仅替换第 2 段重新拼接并校准 `-14.0 LUFS` | 局部热修总耗时 `< 8s`（仅重算变更段）；拼接处无黑帧、无音频爆音（click/pop）、全域响度误差 `<= ±0.5 LUFS` | Stage 5 |
+| **`H-09`** | **参考 MP4 风格/逐字稿 DNA 逆向提取** | 2 条真实 30–60 秒中文竖屏爆款 MP4 | 自动提取完整带时间戳逐字稿、镜长分布（切镜准确率 `>= 85%`）、主色温与字幕占屏比，输出有效 `visual_rhythm_dna` JSON | Stage 6 |
+
+---
+
+## 4. 七阶段详细开发与验收拆解
+
+---
+
+### Stage 0（`PR #1`）：开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台重构
+
+- **分支名**：`feat/stage0-minimal-stage-and-contracts`
+- **PR 编号**：`PR #1`
+- **前置依赖**：本规划文档合并或基线确认（无需等待 Helium，立即可启动）。
+- **阶段目标**：彻底整改 `v0.1.0` 主界面暴露工程黑话的问题，确立符合 `DESIGN.md` v2.0 的「3 元素极简舞台 + 5 步导航 + 底部 `Pilot Bar` + 折叠开发者抽屉」，同时在后端落下 `PiRuntimeBridge`、`PlatformBridge`、4 层意图契约与 `SessionManager ↔ CAS` 扩展 Schema，为 Stage 1 接入真实 `Pi` 运行时铺平零摩擦轨道。
+- **明确不做什么（边界铁律）**：
+  - 不启动真实 `Pi` Node 进程、不调真实 LLM API；
+  - 不接 `LightRAG`、不接真实 TTS/HyperFrames/录屏渲染；
+  - 不引入 Electron 依赖。
+
+#### Carbon 开发任务清单
+
+1. **文档与防泄密加固**：
+   - 将根目录 `ARCHITECTURE.md` 替换为精简导航页指向 `docs/ARCHITECTURE.md`；同步更新 `README.md` 与 `ROADMAP.md` 与新 7 阶段路线一致。
+   - 在 CI 与测试中新增静态规则校验：禁止 `frontend/src/`（除预留 `platform/electronBridge.ts` 外）出现 `window.electronAPI` / `ipcRenderer`。
+2. **后端契约与扩展骨架（`backend/app/`）**：
+   - 新增 `backend/app/runtime/pi_bridge.py`：定义 `PiRuntimeBridge` 抽象基类与 `DeterministicStubPiBridge`（确定性离线桩，完整实现 `FocusContext` 锚定与 Tier 1/2/3 模拟响应，使前端 `Pilot Bar` 在 Stage 0 即可交互闭环）。
+   - 扩展 `backend/app/schemas.py` 与 `backend/app/core/state_dag.py`：为 `RevisionRecord` 增加 `rev_id`、`branch_id`、`parent_rev_id`、`pi_entry_id`（默认 `null`）字段，保持既有单镜修改与回退测试 100% 兼容。
+   - 新增 `POST /api/v1/intent` 与 `POST /api/v1/intent/confirm` 路由（由 `DeterministicStubPiBridge` 驱动）。
+3. **前端极简大重构（严格按 `DESIGN.md` v2.0）**：
+   - 按 `DESIGN.md` 第 3 节黑话对照表，**彻底清零**主舞台上的 `OFFLINE PLANNER`、`SKILLS INJECTED`、`CAS REVISION STACK`、`AMMO-01`、`RUTHLESS CRITIC APPROVED`、`30FPS · -14.0 LUFS`、`DYNAMIC FLIGHT PLAN` 等全部工程术语。
+   - 实现 5 步极简顶部导航（`选题 · 脚本 · 声音 · 画面 · 成片`）+ 右上角唯一动态「下一步」主按钮 + 最多 2 个轻量快捷动作 + 底部悬浮 `Pilot Bar`（自动绑定当前 `FocusContext`，支持划词高亮与三档交互浮层演示）。
+   - 实现默认折叠的右侧 **「开发者抽屉」**（`</>` 按钮或 `Ctrl+.` 展开），将旧 `v0.1.0` 的 `CAS Revision Stack`、`Skills`、原始 Markdown 记忆编辑器、遥测与审片状态全部妥善迁入抽屉。
+   - 新增 `frontend/src/platform/bridge.ts` 与 `webBridge.ts`（零 Electron 耦合）。
+4. **Gemini 生图素材槽位（必须执行）**：
+   - 主动调用 `image-generator`（Nano Banana）生成 `DESIGN.md` 第 7 节规定的前 4 张电影感实图并压缩为 WebP（`< 220KB`）：
+     - `frontend/public/editorial/slate-01-warehouse.webp` (`720×1280`)
+     - `frontend/public/editorial/slate-02-swatch.webp` (`720×1280`)
+     - `frontend/public/editorial/slate-03-dispatch.webp` (`720×1280`)
+     - `frontend/public/editorial/empty-screening-desk.webp` (`1280×720`)
+   - 将前 3 张真实挂载至 `选题` 列表缩略图与 `脚本/画面` 9:16 预览画布底图，第 4 张挂载至空状态/参考片投片区。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令（全部 Exit 0）**：
+  - `python scripts/secret_guard.py` → `0 findings`
+  - `pytest backend/tests -v` → 100% PASS（含新增 `POST /api/v1/intent` Tier 1/2/3 与 `RevisionNode` 新字段测试）
+  - `cd frontend && npx tsc --noEmit && npm run build` → 0 errors
+- **肉眼与交互逐项核验（Desktop `1440×900` + Mobile `390×844`）**：
+  1. 主舞台全屏搜索 `OFFLINE PLANNER`、`SKILLS INJECTED`、`CAS REVISION`、`AMMO-01`、`RUTHLESS CRITIC`、`LUFS`、`FLIGHT PLAN`：在开发者抽屉**折叠**状态下出现次数必须为 **0**。
+  2. 验证 0 Emoji、0 霓虹渐变、`#D9381E` 面积 `< 2%`、背景暖黑 `#0A0A09`。
+  3. 肉眼逐张审查 4 张 Gemini 生成 WebP：无 AI 乱码文字、暗部融入暖黑底色、叠加象牙白标题对比度清晰。
+  4. 点击 5 步导航流畅切换，右上角动态主按钮文案严格按状态流转表变化。
+  5. 在 `脚本` 页划选一句台词，底部 `Pilot Bar` 焦点徽章自动更新；发送模拟指令可分别验证 Tier 1 撤销条、Tier 2 分叉小卡、Tier 3 确认条。
+  6. 展开「开发者抽屉」，确认 Markdown 记忆编辑保存与历史快照回退仍完整可用。
+
+#### Tech Lead（主人）PR #1 Review Checklist（5 分钟审完）
+- [ ] 打开主界面截图：是否已彻底像 A24 极简创作台，不再有工程仪表盘噪音？
+- [ ] 3 条选题封面与 9:16 预览图是否为高质感暖黑电影静帧（非死黑空框）？
+- [ ] `Pilot Bar` 与右上角唯一「下一步」按钮是否直观顺手？
+- [ ] `secret_guard.py` 与 CI 全部绿灯，无任何隐私路径或密钥？
+
+---
+
+### Stage 1（`PR #2`）：`Pi` 扩展底座 + KV-Cache 安全上下文 + 4 层强意图引擎
+
+- **分支名**：`feat/stage1-pi-runtime-and-intent`
+- **PR 编号**：`PR #2`
+- **前置依赖**：Stage 0 `QA PASS` + Helium **`H-01`**（Pi RPC/SDK 实测）、**`H-02`**（KV-Cache 命中率实测）结论落地。
+- **阶段目标**：接入真实的 `Pi` Agent 底座（Extensions + `pi.registerTool()`），打通 `SessionManager` 分支树与 `CAS` 资产快照的 1:1 双向同步，落盘 KV-Cache 冻结前缀与尾部 Skill 机制，让底部 `Pilot Bar` 真正能听懂带视觉焦点的自然语言并自动蒸馏纠偏至 `TASTE_MEMORY.md`。
+- **明确不做什么**：不接 `LightRAG` 知识库、不生成真实音频/视频文件、不跑真实浏览器录屏。
+
+#### Carbon 开发任务清单
+
+1. **`Pi` 扩展运行时（`agent_runtime/`）**：
+   - 初始化 `agent_runtime/package.json`（引入 `@mariozechner/pi-coding-agent` / `@mariozechner/pi-agent-core`，严禁 Fork 修改内核）。
+   - 编写 `agent_runtime/extensions/mediapilot.ts`：
+     - 注册工具：`get_episode_pointer`、`update_beat_script`、`propose_script_forks`、`load_skill`、`rollback_episode_or_beat`、`distill_taste_rule`。
+     - 实现 KV-Cache 冻结前缀（仅在会话初始化载入静态 System Prompt + `PILOT_SOUL.md` 快照 + 排序静态工具 Schema）。
+     - 实现 `pi.on("context")`（`transformContext()`）裁剪 6 轮前陈旧大工具返回；实现 `pi.on("tool_result")` 将 > 4 KB 输出卸载至 CAS 仅留指针；接入 Pi 原生 `Compaction`。
+2. **`PiRuntimeBridge` 实机桥接与 `SessionManager ↔ CAS` 1:1 绑定**：
+   - 在 `backend/app/runtime/pi_rpc_bridge.py` 实现真实进程桥接（按 `H-01` 选定模式，含崩溃自动重启与无 Key 时的优雅离线降级）。
+   - 升级 `backend/app/core/state_dag.py`：实现 `fork_branch()`、`rollback_synced()`（整片回退同步调用 Pi `SessionManager.branch(target.pi_entry_id)`，单镜回退保留主干并追加 `<beat_rollback>` 观察事件）。
+3. **4 层强意图路由与纠偏蒸馏（`backend/app/intent/`）**：
+   - 实现 `FocusContext` 时间码→镜头反查器、三档爆炸半径判定器（Tier 1 静默直改 / Tier 2 生成 2–3 张分叉小卡 / Tier 3 返回含预计秒数的确认令牌）、撤销/纠偏自动蒸馏至 `FLIGHT_LOG.md` 与 `TASTE_MEMORY.md`。
+4. **前端联调**：
+   - `Pilot Bar` 接入真实 SSE 流式响应与三档真实交互；开发者抽屉 `Session & CAS` 展示真实 `Pi` 分支树与 `Context & Skills` KV-Cache 遥测。
+- **Gemini 生图槽位**：本阶段无新增静态视觉槽位。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` (0 findings) + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `cd frontend && npx tsc --noEmit && npm run build`。
+- **实机联调与硬指标核验**：
+  1. **零内核魔改检查**：确认 `agent_runtime/` 仅通过官方包与 `extensions/` 定制，无 Pi 源码修改。
+  2. **1:1 同步回退测试**：修改第 2 镜台词 2 次形成 `REV 01 → REV 02 → REV 03` → 执行整片回退至 `REV 01` → 立即向 `Pilot Bar` 提问「现在第 2 镜写的是什么」→ AI 回答必须与 `REV 01` 画面文本 100% 一致（无记忆撕裂）。
+  3. **划词与时间码焦点测试**：停在 `00:05` 不点名镜头，发送「把这句改短一半」，必须准确改写对应镜头且触发 Tier 1 静默直改 + 1 键撤销。
+  4. **纠偏蒸馏测试**：点击撤销并输入「以后别用反问句开头」，检查 `TASTE_MEMORY.md` 与 `FLIGHT_LOG.md` 均已落盘对应规则。
+  5. **KV-Cache 遥测核对**：开发者抽屉中连续 3 轮对话调用 `load_skill` 后，System Prompt 哈希保持不变且缓存命中率指标可见。
+
+#### Tech Lead（主人）PR #2 Review Checklist
+- [ ] `agent_runtime/extensions/mediapilot.ts` 是否纯扩展实现、无任何魔改 Pi 内核代码？
+- [ ] 回退某个历史版本后，对话记忆和分镜正文是否严格同步回退？
+- [ ] 划词发一句人话，是否真能 1–2 秒内安静改好并一键撤销？
+- [ ] 撤销或纠偏后，规则是否清晰落进 `TASTE_MEMORY.md` 而不是塞进黑盒数据库？
+
+---
+
+### Stage 2（`PR #3`）：整篇 Parent + `LightRAG` 5 类弹药库与真实选题生成
+
+- **分支名**：`feat/stage2-parent-lightrag-vault`
+- **PR 编号**：`PR #3`
+- **前置依赖**：Stage 1 `QA PASS` + Helium **`H-03`**（LightRAG 整篇 Parent 双层检索实测）结论落地。
+- **阶段目标**：建成「整篇原文 Parent 存储 + `LightRAG` 知识图谱双层检索」引擎，落地 5 类核心知识资产，让 `选题` 页面从静态 Sample Slate 升级为基于真实弹药库、老板原话与自身交付账本的跨行业选题生成器。
+- **明确不做什么**：不做重型爬虫群控（仅提供单条粘贴/Markdown 导入/合规网页抓取入口）；不做音频或视频合成。
+
+#### Carbon 开发任务清单
+
+1. **双层知识库引擎（`backend/app/knowledge/`）**：
+   - `parent_store.py`：管理 `runtime_data/knowledge/parents/{category}/{doc_id}.json`，保证 350–500 字爆款逐字稿**整篇原文零切分**，附 SHA-256 去重与指标标签。
+   - `lightrag_index.py`：封装 `LightRAG` 索引与混合检索（抽取 `人群 → 痛点 → 钩子句式 → 情绪转折 → 证明方式 → parent_doc_id`），检索结果强制水合完整 Parent 原文（Top-K ≤ 3）。
+   - 预置 5 类脱敏开源示例种子数据（严禁真实客户隐私）：`viral_scripts`、`boss_quotes`、`delivery_ledger`、`risk_blacklist`、`visual_rhythm_dna`。
+2. **Pi 工具与选题生成管线**：
+   - 在 `agent_runtime/extensions/mediapilot.ts` 注册 `search_knowledge(query, categories)` 与 `generate_topic_slates(seed_topic)` 工具。
+   - 新增 REST 接口：`POST /api/v1/knowledge/ingest`、`POST /api/v1/knowledge/query`、`GET /api/v1/knowledge/parents/{doc_id}`、`POST /api/v1/topics/generate`。
+3. **前端「素材与案例库」与动态选题升级**：
+   - 在 `创作设定` 中提供极简人话分类视图（爆款参考 / 老板原话 / 交付案例 / 禁用红线 / 视觉配方），支持粘贴原文一键入库。
+   - 在 `选题` 页接通「换一批选题」与「输入一句话生选题」，每条选题下方用人话注明引用的真实案例依据（如 `参考：外贸装柜交付记录 + 评论区高频痛点`），并按选题关键词匹配或调用生图更新封面。
+- **Gemini 生图槽位**：当用户生成全新真实选题且无匹配本地封面时，后端预留触发器（或 Stage 4 接入实时生图）为其生成暖黑电影静帧，Stage 2 内置 3 套脱敏行业封面复用 Stage 0 实图。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` (0 findings) + `pytest backend/tests -v`（含 5 类 Schema 校验、整篇原文完整性断言、黑名单检索测试）+ `frontend` typecheck/build。
+- **双层检索实机核验**：
+  1. 导入 1 篇 420 字完整中文逐字稿与 1 条「自身交付账本」记录 → 用跨行业痛点关键词检索 → 验证返回结果为**完整 420 字原文**（零截断、零切片拼接），且命中对应图谱关系。
+  2. 在 `选题` 页点击「换一批选题」，生成 3 条新提案，肉眼核查：全是老板大白话、无 AI 套话、所有数字与承诺均未超出 `delivery_ledger` 真实能力边界。
+  3. 往 `risk_blacklist` 新增一条自定义违禁词，验证工具查询可立即检出。
+
+#### Tech Lead（主人）PR #3 Review Checklist
+- [ ] 350–500 字逐字稿是否确实整篇原样落盘，没有被切碎？
+- [ ] LightRAG 检索是否真的能跨行业找到同构痛点并返回整篇原文？
+- [ ] 5 类弹药库（爆款/老板原话/交付账本/风控黑名单/视觉 DNA）是否分类清晰、导入顺手？
+- [ ] 种子数据是否 100% 脱敏、零隐私？
+
+---
+
+### Stage 3（`PR #4`）：老板大白话脚本工坊 + 开源高情感语音克隆胶囊
+
+- **分支名**：`feat/stage3-script-and-expressive-voice`
+- **PR 编号**：`PR #4`
+- **前置依赖**：Stage 2 `QA PASS` + Helium **`H-04`**（开源高情感中文语音克隆选型实测）结论落地。
+- **阶段目标**：打通「脚本定稿 → 气口驱动时长 → 真实高情感克隆配音试听」，让用户切到 `声音` 视图即可听到有呼吸感、零播音腔的真实单句音频，并支持单句重配与 `-14.0 LUFS` 自动响度统一。
+- **明确不做什么**：不做画面渲染与视频导出；不做多轨复杂混音台。
+
+#### Carbon 开发任务清单
+
+1. **语音克隆引擎适配层（`backend/app/audio/`）**：
+   - `voice_engine.py`：按 Helium `H-04` 胜出开源方案实现 `VoiceCloneProvider` 适配器（支持本地推理或零成本 GPU 池，带明确超时/重试与清晰降级提示）。
+   - `loudness.py`：使用 FFmpeg `loudnorm` 将每镜合成语音精准校准至 `-14.0 LUFS`（48kHz Mono），并根据脚本中的 `PAUSE 0.4S` / `SILENCE 0.9S` 插入精准自然室噪底（room tone，而非死寂数码 0 电平），将最终真实音频 `.wav`/`.mp3` 存入 CAS 并回填该镜真实 `duration_sec` 与 `timecode`。
+2. **脚本工坊增强**：
+   - 支持行内点击调节 `停 0.4s` / `静默 0.9s`、新增/删减/拖拽排序分镜、划词通过 `Pilot Bar` 局部改写大白话（严格引用 `boss_quotes` 与 `PILOT_SOUL.md`）。
+3. **前端 `声音` 极简视图**：
+   - 实现音色样本上传与声线胶囊切换、逐镜人话语气微调（如 `平实算账` / `冷静复盘` / `干脆收尾`）、单句播放/重配、全片连播预览。
+4. **Gemini 生图素材槽位（必须执行）**：
+   - 调用 `image-generator` 生成 `DESIGN.md` 第 7 节规定的 **`IMG-05`**：`frontend/public/editorial/voice-booth-still.webp`（`1280×720`），挂载至 `声音` 页暗房静谧试听头部/空音色引导区。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` + `pytest backend/tests -v`（含音频响度测试、气口时长回填测试、CAS 音频流接口测试）+ `frontend` build。
+- **人耳实听与交互核验**：
+  1. 用 10–15 秒参考干声克隆音色，为 3 镜老板大白话台词生成真实音频并在浏览器点击试听：人耳核验无爆音、无机械播音腔、气口停顿位置与脚本标注一致。
+  2. 修改第 2 镜其中一个词并点单句重配：仅第 2 镜重新合成，其余镜头复用 CAS 缓存且时间码自动波纹重算。
+  3. 实测导出单镜音频响度在 `-14.0 ± 0.5 LUFS` 内。
+  4. 肉眼核查 `IMG-05` 音棚氛围图质感与零乱码要求。
+
+#### Tech Lead（主人）PR #4 Review Checklist
+- [ ] 点开 `声音` 页试听：像不像真老板聊天，停顿气口是否自然？
+- [ ] 改一个词只重配这一镜，速度是否够快且不影响其他镜？
+- [ ] 声音页是否保持极简，没有出现复杂的音乐制作软件轨道？
+
+---
+
+### Stage 4（`PR #5`）：5 路视觉素材工厂 + 拟人 Computer-Use 真录屏 + HyperFrames 动效引擎
+
+- **分支名**：`feat/stage4-visual-factory-and-hyperframes`
+- **PR 编号**：`PR #5`
+- **前置依赖**：Stage 3 `QA PASS` + Helium **`H-05`**（拟人 Computer-Use 录屏）、**`H-06`**（HyperFrames 确定性渲染）、**`H-07`**（AI 生图/视频适配）结论落地。
+- **阶段目标**：彻底告别枯燥暗底 PPT！建成 5 路视觉素材统一工厂，落地隔离会话 `VisualCodeArtist`（玩转 HyperFrames 22 蓝图 + 400+ Registry 视觉块 + Three.js/WebGL Shader 转场）与隔离会话 `ComputerUseOperator`（拟人响应速度真实场景录屏），并在 `画面` 视图支持停在任意一秒用人话换画面。
+- **明确不做什么**：不做全片最终交付封装与成片后热修（留给 Stage 5）；不做参考视频 MP4 逆向克隆（留给 Stage 6）。
+
+#### Carbon 开发任务清单
+
+1. **隔离专家会话实装（`agent_runtime/specialists/`）**：
+   - `visual_code_artist.ts`：使用 `createAgentSession({ sessionManager: SessionManager.inMemory() })` 独立运行；按分镜口播、音频时长与 `StyleDNA` 搜索 HyperFrames 蓝图与 Registry 块，产出可渲染 9:16 合成源码（支持动态字幕、数据对比动效、Three.js/WebGL Shader 转场、实景/生图叠层），调用 `hyperframes check` 校验后渲染单镜片段存入 CAS。
+   - `computer_use_operator.ts`：使用隔离会话规划真实操作路径，调用 `backend/app/visual/capture_worker.py` 执行拟人 Bézier 光标移动、自然阅读停顿（`650–1100ms`）、真实窗口/浏览器录制与 9:16 聚焦裁切，输出真实 `.mp4` 与关键帧缩略图存入 CAS。
+2. **5 路素材适配器（`backend/app/visual/`）**：
+   - 统一实现 `VisualSourceSpec`：`computer_use_capture`、`hyperframes_motion`、`ai_image_still`（Gemini Nano Banana + 镜头微动效）、`ai_video_clip`、`user_footage`（本地实拍上传/裁切），统一标准化为 `1080×1920 @ 30fps`。
+3. **前端 `画面` 导演台升级**：
+   - 右侧 9:16 画布升级为真实视频/动效同步播放器（音画对齐试播），左侧胶片条展示每镜真实渲染缩略图与人话来源标识（`真机录屏` / `电影动效` / `实拍画面`）。
+   - 停在任意秒数通过 `Pilot Bar` 下令「这里换真录屏」「换成账单对比动效」「给我两个画面方案」，分别走 Tier 3 确认（真录屏/重渲染）或 Tier 2 视觉小卡分叉。
+- **Gemini 生图槽位**：本阶段通过 `ai_image_still` 能力打通创作态动态生图（非新增静态固定占位图）。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `hyperframes check`（对生成的示例合成工程零报错）+ `frontend` build。
+- **真实视觉产物肉眼核验（严禁假预览）**：
+  1. **真录屏核验**：触发 1 次真实 `ComputerUseOperator` 录屏任务（录制一个真实脱敏本地/Web 表单或单据页面）→ 播放产出 `.mp4`，肉眼确认鼠标移动平滑拟人（非瞬移）、关键区域停留自然、9:16 构图清晰无裁断。
+  2. **HyperFrames 动效核验**：对至少 2 镜分别应用 HyperFrames 蓝图/Registry 块与 Shader 转场 → 播放真实渲染片段，确认视觉丰富有电影质感（非静态黑底 PPT）、无闪烁掉帧、符合 `DESIGN.md` 色彩克制规范。
+  3. **上下文隔离核验**：在开发者抽屉确认 `VisualCodeArtist` 与 `ComputerUseOperator` 执行完大体积 HTML/视频任务后，主控 Pi 会话中仅保留 `< 300 bytes` CAS 指针，未污染主上下文。
+
+#### Tech Lead（主人）PR #5 Review Checklist
+- [ ] 看 1 条真实生成的分镜动效 + 1 条真实录屏：有没有彻底摆脱枯燥 PPT 感？
+- [ ] 真录屏的鼠标速度和停顿是不是像真人在演示，而不是机器人瞬移？
+- [ ] 停在某一秒对底部输入框说「换真录屏」，是否弹出 1 句人话确认条并准确替换这一镜？
+
+---
+
+### Stage 5（`PR #6`）：成片级联导出 + 单镜定向波纹热修 + 独立审片门禁
+
+- **分支名**：`feat/stage5-ripple-hotfix-and-critic-gate`
+- **PR 编号**：`PR #6`
+- **前置依赖**：Stage 4 `QA PASS` + Helium **`H-08`**（FFmpeg 分段缓存拼接与响度无缝校准）结论落地。
+- **阶段目标**：完成端到端可发布 9:16 成片交付闭环，核心交付**成片后单镜定向波纹热修**（改一镜只重算该镜，秒级出新片且支持 `Session ↔ CAS` 双同步回退）与独立冷启动的 **`RuthlessCritic` 审片门禁**。
+- **明确不做什么**：不做多平台自动发布上传（避免平台风控与账号密钥风险）；不做 Electron 打包。
+
+#### Carbon 开发任务清单
+
+1. **分段哈希缓存合成与定向波纹热修引擎（`backend/app/render/`）**：
+   - `stitcher.py`：按每镜 `seg_hash` 复用未改动片段，仅重渲染变更镜及其边界转场，执行全域 `-14.0 LUFS` 校准与 FFmpeg 无缝拼接，将最终成片 `.mp4` 写入 CAS 并绑定 `RevisionNode`。
+   - 新增 `POST /api/v1/episodes/{id}/export` 与 `POST /api/v1/episodes/{id}/hotfix`（支持成片后单镜改台词 / 改配音 / 换画面三种热修路径）。
+2. **独立 `RuthlessCritic` 审片门禁（`agent_runtime/specialists/ruthless_critic.ts`）**：
+   - 冷启动隔离会话，输入成片抽帧联系表（contact sheet）、音频响度/静默遥测、完整口播、LightRAG `risk_blacklist` 与 `DESIGN.md` 禁令；
+   - 输出结构化 JSON 审片报告：发现 `block` 级问题（风控红线词、Emoji、严重遮挡、音画脱节）时拦截导出并给出单镜一键人话修复动作；全通过则静默放行。
+3. **前端 `成片` 交付视图**：
+   - 完整 9:16 成片播放器 + 带镜头切点的时间轴 + 一键导出 MP4；
+   - 暂停于任意秒点击 `只改这一镜` 或向 `Pilot Bar` 发出热修指令 → 局部热修完成后自动刷新成片，支持 1 键对比/回退热修前版本。
+4. **Gemini 生图素材槽位（必须执行）**：
+   - 调用 `image-generator` 生成 `DESIGN.md` 第 7 节规定的 **`IMG-06`**：`frontend/public/editorial/export-reel-poster.webp`（`720×1280`），挂载至 `成片` 页未导出空态与片尾静帧默认底图。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `frontend` build。
+- **端到端成片与热修压测**：
+  1. 完整跑通 1 条 4–5 镜（约 20–30 秒）从选题→脚本→克隆配音→真录屏+动效→成片导出的真实 MP4，实播核验：1080×1920 @ 30fps、音画全程同步、无黑帧/爆音、响度 `-14.0 ± 0.5 LUFS`。
+  2. **定向波纹热修测试**：成片后仅修改第 3 镜台词并触发热修 → 验证第 1/2/4/5 镜命中 CAS 片段缓存（0 重渲染），热修总耗时 `< 10s`（不含外部慢速生视频），新成片无缝拼接。
+  3. **热修回退测试**：热修后点击回退至热修前版本 → 播放器瞬间切回旧成片且 Pi 对话记忆同步回退。
+  4. **审片门禁反测**：故意在第 2 镜植入一条 `risk_blacklist` 违禁词或 Emoji → 进入 `成片` 时必须自动阻断导出并给出人话一键修复提示；修复后复检通过。
+
+#### Tech Lead（主人）PR #6 Review Checklist
+- [ ] 亲自看一遍完整导出的 9:16 MP4：声音、真录屏、动效、字幕是否达到可直接发布的质感？
+- [ ] 成片后只改第 3 镜，是不是几秒内就热修完成、没有傻傻重跑整条视频？
+- [ ] 审片通过时是不是安静不打扰，放进违禁词时是不是稳准狠拦住？
+
+---
+
+### Stage 6（`PR #7`）：视频风格/逐字稿逆向克隆 + 极薄 `Electron` 桌面壳打包
+
+- **分支名**：`feat/stage6-style-clone-and-electron-shell`
+- **PR 编号**：`PR #7`
+- **前置依赖**：Stage 5 `QA PASS` + Helium **`H-09`**（参考 MP4 镜头/逐字稿/风格 DNA 提取管线）结论落地。
+- **阶段目标**：激活 `选题` 页底部「丢入对标视频」槽位，实现爆款视频风格与逐字稿结构逆向提取入库并一键复用到新选题；同时落地 `< 400 LOC` 极薄 `Electron` 桌面壳，实现一套 Web 代码同时交付开源网页版与沉浸式桌面 App。
+- **明确不做什么**：不把任何业务状态搬进 Electron 主进程；不做云端账号计费系统。
+
+#### Carbon 开发任务清单
+
+1. **参考视频 Style & Script DNA 逆向提取（`backend/app/dna/`）**：
+   - `extractor.py`：按 Helium `H-09` 方案对本地拖入 MP4 执行镜头切分（镜长分布）、ASR 逐字稿与停顿分布提取、关键帧主色温与字幕占屏比测算，生成规范的 `visual_rhythm_dna` 与 `viral_scripts` 整篇 Parent 记录存入第 5 类与第 1 类知识库。
+   - 新增 `POST /api/v1/style-dna/extract` 与 `POST /api/v1/style-dna/{dna_id}/apply`（一键将某条爆款的节奏与视觉配方套用到新选题）。
+2. **极薄 `Electron` 桌面壳（`desktop/`，严格 `< 400 LOC`）**：
+   - `desktop/main.ts`：拉起本地 FastAPI + Pi RPC 子进程（随机空闲回环端口 + 单次会话随机 `X-MediaPilot-Session` 头）、创建无边框暖黑窗口（`#0A0A09` 防白屏）、退出时干净回收子进程。
+   - `desktop/preload.ts`：通过 `contextBridge` 仅暴露 `PlatformBridge` 3 个原生能力（本地目录选择、系统录屏权限检查、在文件管理器定位导出 MP4）。
+   - `frontend/src/platform/electronBridge.ts`：实现 `PlatformBridge`，业务组件零改动。
+3. **打包与开源文档收尾**：
+   - 提供 `desktop/` 本地开发与打包脚本，补齐 Web 与 Desktop 双形态 Quickstart 说明。
+- **Gemini 生图槽位**：本阶段无新增静态占位图；桌面应用图标可基于 A24 暖黑 + 极简象牙白几何标与 REC 朱砂红单点生成（严格零文字、零渐变）。
+
+#### 独立 Neon QA 逐项硬验收清单
+
+- **自动化命令**：`secret_guard.py` + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `cd frontend && npx tsc --noEmit && npm run build` + `cd desktop && npx tsc --noEmit`。
+- **实机功能与边界核验**：
+  1. **视频克隆闭环**：拖入 1 条 30–60 秒中文竖屏参考 MP4 → 成功提取镜长分布、逐字稿与视觉 DNA 并存入知识库 → 点击「按这套风格写新选题」，确认生成的新脚本节奏与分镜长度分布显著贴合原片且内容 100% 替换为创作者自身事实。
+  2. **薄壳与零耦合核验**：统计 `desktop/` 核心源码 `< 400 LOC`；扫描 `frontend/src/`（除 `platform/electronBridge.ts` 外）`window.electronAPI` 引用数为 **0**；纯浏览器访问 Web 版全部功能 100% 正常。
+  3. **桌面壳体验核验**：启动 Electron 桌面壳无白屏闪烁、自动拉起后端、关闭窗口后无僵尸 Python/Node 进程残留、原生选择导出目录与定位成片正常。
+
+#### Tech Lead（主人）PR #7 Review Checklist
+- [ ] 拖入一条对标爆款 MP4，抽出来的节奏 DNA 和套用后的新片是否真的像？
+- [ ] Electron 壳是否足够薄（`< 400` 行）、业务代码是否依然保持 100% Web-First？
+- [ ] 关掉桌面窗口后，后台 Python/Node 进程是否干净退出？
