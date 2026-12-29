@@ -1,0 +1,337 @@
+"""REST & SSE routes for MediaPilot Control Plane."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+from dataclasses import dataclass, field
+from typing import AsyncGenerator
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+from app.agents.director import PilotDirector
+from app.agents.specialists import SPECIALIST_REGISTRY
+from app.config import Settings
+from app.core.state_dag import EpisodeDAGStore
+from app.memory.store import MemoryStore
+from app.schemas import (
+    BeatUpdateRequest,
+    EpisodeDetailResponse,
+    EpisodeProposal,
+    EpisodeSnapshot,
+    FlightPlan,
+    FlightPlanActionRequest,
+    MemoryDistillRequest,
+    MemoryDocument,
+    MemoryTier,
+    MemoryUpdateRequest,
+    RevisionRecord,
+    RollbackRequest,
+    SkillDefinition,
+    SkillInjectionResult,
+    SkillResolveRequest,
+    SpecialistArtifact,
+    SpecialistRequest,
+    VaultAmmoItem,
+    VaultResponse,
+    VaultStyleDna,
+    VaultVoicePersona,
+    utc_now_iso,
+)
+from app.skills.registry import SkillRegistry
+
+
+@dataclass
+class StudioState:
+    settings: Settings
+    memory: MemoryStore
+    dag: EpisodeDAGStore
+    skills: SkillRegistry
+    director: PilotDirector
+    events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
+
+    def emit(self, event_type: str, payload: dict[str, object]) -> None:
+        self.events.append(
+            {
+                "event": event_type,
+                "timestamp": utc_now_iso(),
+                "payload": payload,
+            }
+        )
+
+
+def _build_vault(settings: Settings) -> VaultResponse:
+    return VaultResponse(
+        voice_personas=[
+            VaultVoicePersona(
+                persona_id="voice-founder-calm",
+                name="陈老板 · 仓库收工声线（Sample）",
+                cadence="语速偏慢 · 转折前留 0.4s 气口 · 零播音腔",
+                provider=settings.tts_provider,
+                sample_quote="做外贸做批发，利润本来就薄，少算清一笔杂费，这一柜就算白跑。",
+                lufs_profile="-14.0 LUFS · 48kHz MONO",
+            ),
+            VaultVoicePersona(
+                persona_id="voice-editorial-narrator",
+                name="暗房纪录片旁白（Sample）",
+                cadence="克制冷峻 · 停顿明确 · 适配 A24 字幕卡",
+                provider=settings.tts_provider,
+                sample_quote="三张纸从来没对上过。静默九百毫秒，看清差额所在。",
+                lufs_profile="-14.0 LUFS · 48kHz MONO",
+            ),
+        ],
+        style_dna_packs=[
+            VaultStyleDna(
+                dna_id="dna-a24-ledger-01",
+                name="A24 暖黑暗房账本（默认基准）",
+                origin="MediaPilot Built-in Constitution (DESIGN.md)",
+                avg_shot_sec=4.5,
+                palette_summary="#0A0A09 暖黑 · #F4F1EA 象牙白 · #D9381E REC 单点红",
+                typography_note="Instrument Serif + Noto Serif SC / JetBrains Mono 时间码",
+                status="active",
+            ),
+            VaultStyleDna(
+                dna_id="dna-ref-film-slot",
+                name="对标爆款 MP4 基因逆向包",
+                origin="Screening Room Reference Drop",
+                avg_shot_sec=3.1,
+                palette_summary="待 v0.3.0 接入参考片自动提取镜头节奏与字号比例",
+                typography_note="自动测量字幕占屏比、呼吸停顿分布与钩子时长",
+                status="v0.3_extractable",
+            ),
+        ],
+        ammo_lattice=[
+            VaultAmmoItem(
+                ammo_id="AMMO-01",
+                label="脱敏装箱单 vs 码头出库回执差异样本",
+                source_type="LEDGER SNAPSHOT",
+                trace_ref="SLATE-01 / PACKING-402",
+                excerpt="工厂手写 620 箱，货代水单实装 572 箱，聊天群临时改数 +48 箱未同步表头。",
+                verified=True,
+            ),
+            VaultAmmoItem(
+                ammo_id="AMMO-02",
+                label="工厂打样色卡与多版报价单冲突样本",
+                source_type="REVISION AUDIT",
+                trace_ref="SLATE-02 / SWATCH-19",
+                excerpt="文件名同为「最终版」的三份报价单导致车间按旧工艺发样 12 箱。",
+                verified=True,
+            ),
+            VaultAmmoItem(
+                ammo_id="AMMO-03",
+                label="批发旺季日发 80 票散货核对耗时样本",
+                source_type="OPS LOG",
+                trace_ref="SLATE-03 / DISPATCH-80",
+                excerpt="月末人工荧光笔逐行核单至 01:14 AM；错抄 1 位运单号引发老客户信任损耗。",
+                verified=True,
+            ),
+        ],
+    )
+
+
+def create_router(state: StudioState) -> APIRouter:
+    router = APIRouter(prefix="/api/v1")
+
+    # ---- Memory (WorkBuddy 3-Tier Explicit Markdown) ----
+    @router.get("/memory", response_model=list[MemoryDocument])
+    def list_memory() -> list[MemoryDocument]:
+        return state.memory.read_all()
+
+    @router.get("/memory/{tier}", response_model=MemoryDocument)
+    def read_memory_tier(tier: MemoryTier) -> MemoryDocument:
+        return state.memory.read(tier)
+
+    @router.put("/memory/{tier}", response_model=MemoryDocument)
+    def update_memory_tier(tier: MemoryTier, req: MemoryUpdateRequest) -> MemoryDocument:
+        doc = state.memory.write(tier, req.content)
+        state.emit("memory_updated", {"tier": tier.value, "filename": doc.filename})
+        return doc
+
+    @router.post("/memory/distill", response_model=list[MemoryDocument])
+    def distill_memory(req: MemoryDistillRequest) -> list[MemoryDocument]:
+        docs = state.memory.distill(req.summary, taste_rule=req.taste_rule)
+        state.emit("memory_distilled", {"summary": req.summary})
+        return docs
+
+    # ---- Dynamic Skill / MCP Registry ----
+    @router.get("/skills", response_model=list[SkillDefinition])
+    def list_skills() -> list[SkillDefinition]:
+        return state.skills.list_all()
+
+    @router.post("/skills/resolve", response_model=SkillInjectionResult)
+    def resolve_skills(req: SkillResolveRequest) -> SkillInjectionResult:
+        return state.skills.resolve(req.intent, segment_code=req.segment_code)
+
+    # ---- Pilot Director Dynamic Flight Plan ----
+    @router.get("/director/plan/{episode_id}", response_model=FlightPlan)
+    def get_director_plan(episode_id: str) -> FlightPlan:
+        try:
+            episode, _ = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return state.director.get_or_create_plan(episode)
+
+    @router.post("/director/plan", response_model=FlightPlan)
+    def mutate_director_plan(req: FlightPlanActionRequest) -> FlightPlan:
+        try:
+            episode, _ = state.dag.get_episode(req.episode_id)
+            plan = state.director.apply_action(episode, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "flight_plan_updated",
+            {"episode_id": req.episode_id, "action": req.action, "plan_id": plan.plan_id},
+        )
+        return plan
+
+    # ---- Screening Room Proposals & Episodes / CAS DAG ----
+    @router.get("/proposals", response_model=list[EpisodeProposal])
+    def list_proposals() -> list[EpisodeProposal]:
+        return state.dag.list_proposals()
+
+    @router.get("/episodes", response_model=list[EpisodeSnapshot])
+    def list_episodes() -> list[EpisodeSnapshot]:
+        return state.dag.list_episodes()
+
+    @router.get("/episodes/{episode_id}", response_model=EpisodeDetailResponse)
+    def get_episode(episode_id: str) -> EpisodeDetailResponse:
+        try:
+            episode, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return EpisodeDetailResponse(
+            episode=episode,
+            current_revision=revisions[-1],
+            revisions=revisions,
+        )
+
+    @router.post("/episodes/{episode_id}/beats/{beat_id}", response_model=EpisodeDetailResponse)
+    def update_beat(
+        episode_id: str,
+        beat_id: str,
+        req: BeatUpdateRequest,
+    ) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.update_beat(episode_id, beat_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log(
+            rev.rev_label,
+            f"{episode_id} · updated {beat_id} ({rev.summary})",
+        )
+        state.emit(
+            "beat_revised",
+            {"episode_id": episode_id, "beat_id": beat_id, "rev": rev.rev_label},
+        )
+        return EpisodeDetailResponse(
+            episode=episode,
+            current_revision=rev,
+            revisions=revisions,
+        )
+
+    @router.get("/episodes/{episode_id}/revisions", response_model=list[RevisionRecord])
+    def list_revisions(episode_id: str) -> list[RevisionRecord]:
+        try:
+            _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return revisions
+
+    @router.post("/episodes/{episode_id}/rollback", response_model=EpisodeDetailResponse)
+    def rollback_episode(episode_id: str, req: RollbackRequest) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.rollback(
+                episode_id,
+                target_rev=req.target_rev,
+                beat_id=req.beat_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log("ROLLBACK", f"{episode_id} · {rev.summary} -> {rev.rev_label}")
+        state.emit(
+            "episode_rolled_back",
+            {
+                "episode_id": episode_id,
+                "target_rev": req.target_rev,
+                "beat_id": req.beat_id,
+                "new_rev": rev.rev_label,
+            },
+        )
+        return EpisodeDetailResponse(
+            episode=episode,
+            current_revision=rev,
+            revisions=revisions,
+        )
+
+    # ---- Isolated Specialist Subagents ----
+    @router.post("/specialists/{specialist_name}/run", response_model=SpecialistArtifact)
+    def run_specialist(specialist_name: str, req: SpecialistRequest) -> SpecialistArtifact:
+        agent = SPECIALIST_REGISTRY.get(specialist_name)
+        if agent is None:
+            raise HTTPException(status_code=404, detail=f"Unknown specialist: {specialist_name}")
+        try:
+            episode, _ = state.dag.get_episode(req.episode_id)
+            artifact = agent.execute(req, episode)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        state.emit(
+            "specialist_completed",
+            {
+                "specialist": specialist_name,
+                "episode_id": req.episode_id,
+                "status": artifact.status,
+            },
+        )
+        return artifact
+
+    # ---- Vault (Voice Personas, Style DNA, Traceable Ammo Lattice) ----
+    @router.get("/vault", response_model=VaultResponse)
+    def get_vault() -> VaultResponse:
+        return _build_vault(state.settings)
+
+    # ---- Server-Sent Events (Studio Telemetry Stream) ----
+    @router.get("/events")
+    async def stream_events(
+        request: Request,
+        once: bool = Query(default=False, description="Emit initial snapshot and close immediately"),
+    ) -> StreamingResponse:
+        async def event_generator() -> AsyncGenerator[str, None]:
+            hello = {
+                "event": "studio_ready",
+                "timestamp": utc_now_iso(),
+                "payload": {
+                    "mode": "llm" if state.settings.has_live_llm else "deterministic_offline",
+                    "recent_events": list(state.events)[-5:],
+                },
+            }
+            yield f"event: studio_ready\ndata: {json.dumps(hello, ensure_ascii=False)}\n\n"
+            if once:
+                return
+            last_seen = len(state.events)
+            for _ in range(30):
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(2.0)
+                if len(state.events) > last_seen:
+                    latest = state.events[-1]
+                    last_seen = len(state.events)
+                    yield f"event: {latest['event']}\ndata: {json.dumps(latest, ensure_ascii=False)}\n\n"
+                else:
+                    heartbeat = {"timestamp": utc_now_iso(), "status": "nominal"}
+                    yield f"event: heartbeat\ndata: {json.dumps(heartbeat)}\n\n"
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return router
