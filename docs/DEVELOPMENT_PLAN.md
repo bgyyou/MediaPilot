@@ -42,7 +42,7 @@
 
 | 阶段 | 分支名 | PR 编号 | 核心主题 | Helium 前置依赖 | 当前状态 | 验收 Commit | QA 实测摘要 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Stage 0** | `feat/stage0-minimal-stage-and-contracts` | `PR #1` | 开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台改造 + Gemini 封面生图 | 无（立即可开工） | `NOT_STARTED` | `-` | `-` |
+| **Stage 0** | `feat/stage0-minimal-stage-and-contracts` | `PR #1` | 开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台改造 + Gemini 封面生图 | 无（立即可开工） | `PASSED` | `66bea30` | `secret_guard` 0 findings（含 `AQ.` 拦截与 `git log -p -n 6` 零泄露）；`pytest` 17/17 PASS；`tsc & vite build` 0 errors；4 张 Gemini WebP（28–87 KB）零乱码；Desktop 1440x900 + Mobile 390x844 独立 Playwright 盲审 0 黑话 / 0 Emoji / 0px 溢出 / `#D9381E` <= 0.14% |
 | **Stage 1** | `feat/stage1-pi-runtime-and-intent` | `PR #2` | `Pi` 扩展底座 + WorkBuddy 记忆 + KV-Cache 安全上下文 + `Session↔CAS` + 4 层意图引擎 | `H-01`, `H-02` | `NOT_STARTED` | `-` | `-` |
 | **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 五平台（抖/红/视/X/Reddit）双通道采集与选题生成 | `H-03`, `H-03b`（五平台补测） | `NOT_STARTED` | `-` | `-` |
 | **Stage 3** | `feat/stage3-script-and-expressive-voice` | `PR #4` | 老板大白话脚本工坊（划词直改/气口）+ 开源高情感语音克隆胶囊 | `H-04` | `NOT_STARTED` | `-` | `-` |
@@ -62,6 +62,14 @@
 - **Visual & Audio Checks**: Desktop 1440x900 + Mobile 390x844 checked against `DESIGN.md` v2.0; audio/video artifacts verified.
 - **Residual Risks / Follow-ups**: None (or list non-blocking notes for next stage).
 ```
+
+#### [Stage 0] QA Sign-Off
+- **QA Verdict**: PASS
+- **Branch & HEAD**: `feat/stage0-minimal-stage-and-contracts` (`66bea30`) · Sign-off branch `qa/stage0-signoff`
+- **Automated Gates**: `python scripts/secret_guard.py` (0 findings across 71 tracked files; dynamic `AQ.` Vertex/Express key rule verified; `git log -p -n 6` patch diff 0 findings) / `pytest backend/tests -v` (17 passed, 0 failed; covers `POST /api/v1/intent` Tier 1/2/3, `/api/v1/intent/confirm` replay guard, `RevisionRecord` tree fields & legacy compatibility, `~/.mediapilot/.env` precedence & zero secret echo, and Web-First zero-Electron static boundary) / `cd frontend && npx tsc --noEmit && npm run build` (0 errors, 1592 modules built).
+- **Visual & Interactive Checks**: Visually inspected all 4 Gemini-generated WebP stills (`slate-01-warehouse.webp` 720x1280 85.9 KB, `slate-02-swatch.webp` 720x1280 86.6 KB, `slate-03-dispatch.webp` 720x1280 55.8 KB, `empty-screening-desk.webp` 1280x720 28.1 KB) — all `< 220 KB`, zero garbled text/watermarks, warm `#0A0A09` obsidian shadow integration. Independently ran live headless Edge Playwright verification against built `frontend/dist` + FastAPI across Desktop `1440x900` and Mobile `390x844` (all 5 stages `选题 · 脚本 · 声音 · 画面 · 成片` + `创作设定` modal + collapsed/expanded `DeveloperDrawer`): 0 console/page/API errors, 0 forbidden engineering jargon hits on main stage when drawer is collapsed, 0 Emoji, `0px` horizontal overflow on Desktop & Mobile, canvas `#0A0A09` (`rgb(10, 10, 9)`), `#D9381E` REC vermilion area `0.0066%–0.1428%` (`<< 2%`). Verified live text-selection FocusContext (`已选中 9 字`), Tier 1 silent rewrite & 1-click undo, Tier 2 3-card visual fork overlay, Tier 3 vermilion-bordered confirmation strip, dynamic Next CTA transitions (incl. `热修这一镜 →`), and `Ctrl+.` Developer Drawer across all 4 tabs (`Session & CAS` rollback, `Context & Skills`, `Memory Raw` persistence across reload, `Telemetry & Critic`).
+- **Baseline Alignment & Boundary Checks**: Confirmed 5-platform dual-channel lock (`抖音 / 小红书 / 微信视频号 / X / Reddit`, Bilibili removed), Gemini Master LLM (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`) + Gemini Embedding (`gemini-embedding-001` / `gemini-embedding-2` 3072-dim MRL) default stack, and strict Stage 0 boundary (no live Pi Node process, no LightRAG, no Electron deps, `allow_live_network_llm=False`).
+- **Residual Risks / Follow-ups**: None blocking Stage 0. Non-blocking polish note for Stage 1+: in `420px` Developer Drawer tab header, `Telemetry & Critic` fits cleanly on desktop without overflow but sits slightly snug against the right padding; consider concise tab spacing when adding Stage 1 Pi branch tree UI. Also note `H-01` & `H-02` Helium gates must be verified before dispatching Stage 1.
 
 ---
 
