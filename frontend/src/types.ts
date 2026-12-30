@@ -74,7 +74,7 @@ export interface EpisodeProposal {
   index_code: string;
   episode_id: string;
   title: string;
-  owner_hook: string;
+  owner_hook: str_alias;
   estimated_duration: string;
   source_material: string;
   angle_tag: string;
@@ -82,6 +82,8 @@ export interface EpisodeProposal {
   is_sample_slate: boolean;
   beat_count: number;
 }
+
+type str_alias = string;
 
 export interface EpisodeSnapshot {
   episode_id: string;
@@ -107,7 +109,34 @@ export interface RevisionRecord {
   parent_hash: string | null;
   summary: string;
   changed_beat_id: string | null;
+  restored_from_rev?: number | null;
   created_at: string;
+}
+
+export interface RevisionTreeNode {
+  rev_id: string;
+  rev_number: number;
+  rev_label: string;
+  branch_id: string;
+  parent_rev_id: string | null;
+  pi_entry_id: string | null;
+  blob_hash: string;
+  summary: string;
+  changed_beat_id: string | null;
+  restored_from_rev?: number | null;
+  is_head: boolean;
+  created_at: string;
+}
+
+export interface EpisodeTreeResponse {
+  episode_id: string;
+  active_branch: string;
+  head_rev_id: string;
+  pi_session_file: string | null;
+  pi_leaf_id: string | null;
+  synced: boolean;
+  branches: Record<string, string>;
+  nodes: RevisionTreeNode[];
 }
 
 export interface EpisodeDetailResponse {
@@ -170,6 +199,14 @@ export interface IntentResponse {
   confirm_spec: IntentConfirmSpec | null;
   next_cta: IntentNextCta;
   episode_detail: EpisodeDetailResponse | null;
+}
+
+export interface IntentUndoResponse {
+  episode_id: string;
+  rolled_back: boolean;
+  summary: string;
+  distilled_rule: string | null;
+  episode_detail: EpisodeDetailResponse;
 }
 
 export interface FlightSegment {
@@ -243,6 +280,7 @@ export interface HealthResponse {
   status: string;
   version: string;
   director_mode: 'llm' | 'deterministic_offline';
+  runtime_bridge?: string;
   llm_provider?: string;
   llm_model?: string;
   embedding_provider?: string;
@@ -250,6 +288,31 @@ export interface HealthResponse {
   embedding_dim?: number;
   credentials_configured?: boolean;
   web_dist_mounted: boolean;
+}
+
+export interface KVCacheTelemetry {
+  cache_mode: string;
+  frozen_prefix_sha256: string;
+  frozen_prefix_tokens_est: number;
+  prefix_frozen_across_turns: boolean;
+  turn_count: number;
+  loaded_tail_skills: string[];
+  prompt_tokens_total: number;
+  cached_tokens_total: number;
+  last_cache_hit_pct: number;
+  avg_cache_hit_pct: number;
+  soul_delta_count: number;
+}
+
+export interface PiRpcDiagnostics {
+  active: boolean;
+  process_running?: boolean;
+  mode: string;
+  restart_count: number;
+  last_heartbeat_ok: boolean;
+  last_heartbeat_ms?: number;
+  registered_tools?: string[];
+  extension_prefix_sha256?: string;
 }
 
 export interface RuntimeStatusResponse {
@@ -260,7 +323,10 @@ export interface RuntimeStatusResponse {
   embedding_model: string;
   embedding_dim: number;
   credentials_configured: boolean;
+  live_llm_enabled?: boolean;
   runtime_bridge: string;
+  pi_rpc?: PiRpcDiagnostics;
+  kv_cache?: KVCacheTelemetry;
   recent_events: Array<{
     event: string;
     timestamp: string;

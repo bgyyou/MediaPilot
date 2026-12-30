@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,6 +28,8 @@ _PLACEHOLDER_VALUES = {
     "replace_me",
     "dummy",
 }
+
+RuntimeBridgeMode = Literal["auto", "pi_rpc", "stub"]
 
 
 def _resolve_relative(raw: str, base: Path = PROJECT_ROOT) -> Path:
@@ -99,6 +101,17 @@ def _is_real_secret(value: str) -> bool:
     return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_VALUES
 
 
+def _parse_bool_flag(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in {"1", "true", "yes", "on"}:
+        return True
+    if cleaned in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def _detect_web_dist(env: Mapping[str, str]) -> Path | None:
     override = env.get("MEDIAPILOT_WEB_DIST", "").strip()
     candidates = [
@@ -119,15 +132,19 @@ class Settings:
     llm_provider: str = "gemini"
     llm_model: str = "gemini-3-flash-preview"
     llm_lite_model: str = "gemini-3.5-flash-lite"
+    gemini_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
     llm_base_url: str = "https://api.openai.com/v1"
     gemini_api_key: str = field(default="", repr=False)
+    gemini_director_api_key: str = field(default="", repr=False)
+    gemini_embedding_api_key: str = field(default="", repr=False)
     llm_api_key: str = field(default="", repr=False)
     hf_token: str = field(default="", repr=False)
     embedding_provider: str = "gemini"
     embedding_model: str = "gemini-embedding-001"
     embedding_dim: int = 3072
     tts_provider: str = "hf_zerogpu_pool"
-    # Stage 0 hard boundary: never perform live external LLM HTTP calls in Stage 0.
+    runtime_bridge_mode: RuntimeBridgeMode = "auto"
+    offline_mode: bool = False
     allow_live_network_llm: bool = False
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     web_dist_dir: Path | None = None
@@ -157,34 +174,72 @@ class Settings:
             ).split(",")
             if origin.strip()
         )
+
+        raw_bridge = env.get("MEDIAPILOT_RUNTIME_BRIDGE", "auto").strip().lower()
+        bridge_mode: RuntimeBridgeMode = (
+            raw_bridge if raw_bridge in {"auto", "pi_rpc", "stub"} else "auto"  # type: ignore[assignment]
+        )
+        offline_mode = _parse_bool_flag(env.get("MEDIAPILOT_OFFLINE"), default=False)
+
+        # Live outbound LLM HTTP calls are strictly opt-in via MEDIAPILOT_LIVE_LLM=1 in tests,
+        # or auto-enabled in normal server startup when not running under pytest/offline mode.
+        explicit_live = env.get("MEDIAPILOT_LIVE_LLM")
+        if explicit_live is not None:
+            allow_live = _parse_bool_flag(explicit_live, default=False) and not offline_mode
+        else:
+            in_pytest = "PYTEST_CURRENT_TEST" in os.environ or environ is not None
+            allow_live = (not in_pytest) and (not offline_mode)
+
         return cls(
             project_root=PROJECT_ROOT,
             data_dir=_resolve_relative(env.get("MEDIAPILOT_DATA_DIR", "runtime_data").strip() or "runtime_data"),
             llm_provider=env.get("LLM_PROVIDER", "gemini").strip() or "gemini",
             llm_model=env.get("LLM_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview",
             llm_lite_model=env.get("LLM_LITE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+            gemini_api_base=env.get(
+                "GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta"
+            ).strip()
+            or "https://generativelanguage.googleapis.com/v1beta",
             llm_base_url=env.get("LLM_BASE_URL", "https://api.openai.com/v1").strip() or "https://api.openai.com/v1",
             gemini_api_key=env.get("GEMINI_API_KEY", "").strip(),
+            gemini_director_api_key=env.get("GEMINI_DIRECTOR_API_KEY", "").strip(),
+            gemini_embedding_api_key=env.get("GEMINI_EMBEDDING_API_KEY", "").strip(),
             llm_api_key=env.get("LLM_API_KEY", "").strip(),
             hf_token=env.get("HF_TOKEN", "").strip(),
             embedding_provider=env.get("EMBEDDING_PROVIDER", "gemini").strip() or "gemini",
             embedding_model=env.get("EMBEDDING_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001",
             embedding_dim=embedding_dim,
             tts_provider=env.get("TTS_PROVIDER", "hf_zerogpu_pool").strip() or "hf_zerogpu_pool",
-            allow_live_network_llm=False,
+            runtime_bridge_mode=bridge_mode,
+            offline_mode=offline_mode,
+            allow_live_network_llm=allow_live,
             cors_origins=origins,
             web_dist_dir=_detect_web_dist(env),
         )
 
     @property
+    def effective_gemini_director_key(self) -> str:
+        if _is_real_secret(self.gemini_director_api_key):
+            return self.gemini_director_api_key.strip()
+        if _is_real_secret(self.gemini_api_key):
+            return self.gemini_api_key.strip()
+        return ""
+
+    @property
     def has_configured_key(self) -> bool:
-        return _is_real_secret(self.gemini_api_key) or _is_real_secret(self.llm_api_key)
+        return (
+            bool(self.effective_gemini_director_key)
+            or _is_real_secret(self.gemini_embedding_api_key)
+            or _is_real_secret(self.llm_api_key)
+        )
 
     @property
     def has_live_llm(self) -> bool:
-        return self.allow_live_network_llm and self.has_configured_key
+        return self.allow_live_network_llm and (
+            bool(self.effective_gemini_director_key) or _is_real_secret(self.llm_api_key)
+        )
 
-    def public_summary(self) -> dict[str, object]:
+    def public_summary(self, runtime_bridge_label: str = "deterministic_stub") -> dict[str, object]:
         """Safe non-sensitive runtime summary suitable for diagnostics/drawer endpoints."""
         return {
             "llm_provider": self.llm_provider,
@@ -194,7 +249,8 @@ class Settings:
             "embedding_model": self.embedding_model,
             "embedding_dim": self.embedding_dim,
             "credentials_configured": self.has_configured_key,
-            "runtime_bridge": "deterministic_stub",
+            "live_llm_enabled": self.has_live_llm,
+            "runtime_bridge": runtime_bridge_label,
         }
 
     @property
@@ -208,3 +264,7 @@ class Settings:
     @property
     def episodes_dir(self) -> Path:
         return self.data_dir / "episodes"
+
+    @property
+    def sessions_dir(self) -> Path:
+        return self.data_dir / "sessions"
