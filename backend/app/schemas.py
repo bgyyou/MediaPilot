@@ -13,6 +13,10 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def utc_today_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 StageName = Literal["topics", "script", "voice", "visual", "reel"]
 BlastRadiusPolicy = Literal["auto_tier1", "propose_tier2", "confirm_tier3"]
 ExecutionTier = Literal["tier1_silent", "tier2_fork", "tier3_confirm"]
@@ -139,6 +143,7 @@ class RevisionRecord(BaseModel):
     parent_hash: str | None = None
     summary: str
     changed_beat_id: str | None = None
+    restored_from_rev: int | None = None
     created_at: str = Field(default_factory=utc_now_iso)
 
     @model_validator(mode="after")
@@ -147,6 +152,38 @@ class RevisionRecord(BaseModel):
             short_hash = self.blob_hash[:10] if self.blob_hash else "0000000000"
             self.rev_id = f"rev_{self.rev_number:04d}_{short_hash}"
         return self
+
+
+class RevisionTreeNode(BaseModel):
+    rev_id: str
+    rev_number: int
+    rev_label: str
+    branch_id: str
+    parent_rev_id: str | None = None
+    pi_entry_id: str | None = None
+    blob_hash: str
+    summary: str
+    changed_beat_id: str | None = None
+    restored_from_rev: int | None = None
+    is_head: bool = False
+    created_at: str
+
+
+class EpisodeTreeResponse(BaseModel):
+    episode_id: str
+    active_branch: str
+    head_rev_id: str
+    pi_session_file: str | None = None
+    pi_leaf_id: str | None = None
+    synced: bool = True
+    branches: dict[str, str] = Field(default_factory=dict)
+    nodes: list[RevisionTreeNode] = Field(default_factory=list)
+
+
+class ForkBranchRequest(BaseModel):
+    branch_id: str = Field(..., min_length=1, max_length=48, pattern=r"^[A-Za-z0-9_-]+$")
+    from_rev: int | None = Field(default=None, ge=1)
+    summary: str | None = Field(default=None, max_length=200)
 
 
 class EpisodeDetailResponse(BaseModel):
@@ -198,6 +235,29 @@ class IntentConfirmRequest(BaseModel):
     confirm_token: str = Field(..., min_length=4, max_length=120)
 
 
+class IntentUndoRequest(BaseModel):
+    episode_id: str
+    target_rev: int | None = Field(default=None, ge=1)
+    beat_id: str | None = None
+    correction_note: str | None = Field(
+        default=None,
+        max_length=240,
+        description="Optional one-sentence creator correction feedback distilled into TASTE_MEMORY.md.",
+    )
+    skip_rollback: bool = Field(
+        default=False,
+        description="If true, records/distills the correction rule without repeating an already-applied rollback.",
+    )
+
+
+class IntentUndoResponse(BaseModel):
+    episode_id: str
+    rolled_back: bool
+    summary: str
+    distilled_rule: str | None = None
+    episode_detail: EpisodeDetailResponse
+
+
 class IntentResolvedTarget(BaseModel):
     beat_id: str | None = None
     scene_index: int | None = None
@@ -244,6 +304,31 @@ class IntentResponse(BaseModel):
     confirm_spec: IntentConfirmSpec | None = None
     next_cta: IntentNextCta
     episode_detail: EpisodeDetailResponse | None = None
+
+
+class KVCacheTelemetry(BaseModel):
+    cache_mode: str = "scheme_b_dual_pipeline_implicit"
+    # Pipeline 1: Fast Intent Router (short frozen instruction actually sent on /api/v1/intent)
+    router_prefix_sha256: str = ""
+    router_prefix_tokens_est: int = 0
+    router_live_calls: int = 0
+    router_active_model: str = "gemini-3-flash-preview"
+    # Pipeline 2: Persistent Director Multi-Turn Session (>= 4,096 tok frozen prefix + tail skills)
+    frozen_prefix_sha256: str = ""
+    frozen_prefix_tokens_est: int = 0
+    prefix_frozen_across_turns: bool = True
+    turn_count: int = 0
+    loaded_tail_skills: list[str] = Field(default_factory=list)
+    prompt_tokens_total: int = 0
+    cached_tokens_total: int = 0
+    last_cache_hit_pct: float = 0.0
+    avg_cache_hit_pct: float = 0.0
+    soul_delta_count: int = 0
+
+
+class DirectorTurnRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    tail_skill_id: str | None = None
 
 
 class FlightSegment(BaseModel):

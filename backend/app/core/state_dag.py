@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 from app.schemas import (
     Beat,
@@ -12,8 +14,10 @@ from app.schemas import (
     BeatVariant,
     EpisodeProposal,
     EpisodeSnapshot,
+    EpisodeTreeResponse,
     PauseCue,
     RevisionRecord,
+    RevisionTreeNode,
     utc_now_iso,
 )
 
@@ -543,12 +547,193 @@ class EpisodeDAGStore:
         head = self._load_snapshot_from_rev(revisions[-1])
         return head, revisions
 
-    def get_snapshot_at_revision(self, episode_id: str, rev_number: int) -> EpisodeSnapshot:
+    def get_revision_record(self, episode_id: str, rev_number: int) -> RevisionRecord:
         revisions = self._load_revisions(episode_id)
         target = next((r for r in revisions if r.rev_number == rev_number), None)
         if target is None:
             raise KeyError(f"Revision REV {rev_number:02d} not found for {episode_id}")
+        return target
+
+    def get_snapshot_at_revision(self, episode_id: str, rev_number: int) -> EpisodeSnapshot:
+        target = self.get_revision_record(episode_id, rev_number)
         return self._load_snapshot_from_rev(target)
+
+    def bind_pi_entry_id(self, episode_id: str, rev_number: int, pi_entry_id: str) -> RevisionRecord:
+        """Bind a durable Pi SessionManager entryId onto an existing RevisionRecord (e.g. initial REV 01)."""
+        revisions = self._load_revisions(episode_id)
+        updated_target: RevisionRecord | None = None
+        next_revs: list[RevisionRecord] = []
+        for rev in revisions:
+            if rev.rev_number == rev_number:
+                updated_target = rev.model_copy(update={"pi_entry_id": pi_entry_id})
+                next_revs.append(updated_target)
+            else:
+                next_revs.append(rev)
+        if updated_target is None:
+            raise KeyError(f"Revision REV {rev_number:02d} not found for {episode_id}")
+        self._save_revisions(episode_id, next_revs)
+        return updated_target
+
+    def fork_branch(
+        self,
+        episode_id: str,
+        branch_id: str,
+        *,
+        from_rev: int | None = None,
+        summary: str | None = None,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        """Create a synced named branch node from target or HEAD revision."""
+        clean_branch = branch_id.strip()
+        if not clean_branch:
+            raise ValueError("branch_id must not be empty")
+        revisions = self._load_revisions(episode_id)
+        base_rev = (
+            self.get_revision_record(episode_id, from_rev)
+            if from_rev is not None
+            else revisions[-1]
+        )
+        snapshot = self._load_snapshot_from_rev(base_rev).model_copy(
+            update={"updated_at": utc_now_iso()}
+        )
+        blob_hash = self.cas.put_json(snapshot.model_dump(mode="json"))
+        next_num = revisions[-1].rev_number + 1
+        note = (
+            summary.strip()
+            if summary and summary.strip()
+            else f"从 {base_rev.rev_label} 分叉创建分支 {clean_branch}"
+        )
+        fork_rev = RevisionRecord(
+            rev_id=_make_rev_id(next_num, blob_hash),
+            rev_number=next_num,
+            rev_label=f"REV {next_num:02d}",
+            branch_id=clean_branch,
+            parent_rev_id=base_rev.rev_id,
+            pi_entry_id=pi_entry_id if pi_entry_id is not None else base_rev.pi_entry_id,
+            blob_hash=blob_hash,
+            parent_hash=base_rev.blob_hash,
+            summary=note,
+            changed_beat_id=None,
+        )
+        revisions.append(fork_rev)
+        self._save_revisions(episode_id, revisions)
+        return snapshot, fork_rev, revisions
+
+    def rollback_synced(
+        self,
+        episode_id: str,
+        target_rev: int,
+        beat_id: str | None = None,
+        *,
+        pi_sync_fn: Callable[
+            [RevisionRecord, Beat | None, Literal["episode", "beat"]],
+            str | None,
+        ]
+        | None = None,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        """1:1 dual-synced rollback across CAS DAG and Pi SessionManager.
+
+        - Full-episode rollback (`beat_id is None`): branches from `target_record.rev_id`
+          and rewinds Pi SessionManager active leaf to `target_record.pi_entry_id` so AI
+          conversation memory matches the restored snapshot 100% (zero memory tear).
+        - Single-beat rollback (`beat_id is not None`): preserves main trunk conversation
+          history, restores only the target beat, and appends `<beat_rollback>` observation.
+        """
+        head, revisions = self.get_episode(episode_id)
+        target_record = self.get_revision_record(episode_id, target_rev)
+        historical = self._load_snapshot_from_rev(target_record)
+        prev_rev = revisions[-1]
+
+        if beat_id is None:
+            restored = historical.model_copy(update={"updated_at": utc_now_iso()})
+            summary = f"整片回退至 REV {target_rev:02d}"
+            synced_entry = (
+                pi_sync_fn(target_record, None, "episode")
+                if pi_sync_fn is not None
+                else (pi_entry_id if pi_entry_id is not None else target_record.pi_entry_id)
+            )
+            parent_rev_id = target_record.rev_id
+            active_branch = target_record.branch_id or prev_rev.branch_id or "main"
+        else:
+            hist_beat = next((b for b in historical.beats if b.beat_id == beat_id), None)
+            if hist_beat is None:
+                raise KeyError(f"Beat '{beat_id}' not present in REV {target_rev:02d}")
+            merged_beats = [hist_beat if b.beat_id == beat_id else b for b in head.beats]
+            restored = head.model_copy(
+                update={
+                    "beats": _recompute_timecodes(merged_beats, fps=head.fps),
+                    "updated_at": utc_now_iso(),
+                }
+            )
+            summary = f"单镜 ({beat_id}) 回退至 REV {target_rev:02d}"
+            synced_entry = (
+                pi_sync_fn(target_record, hist_beat, "beat")
+                if pi_sync_fn is not None
+                else pi_entry_id
+            )
+            parent_rev_id = prev_rev.rev_id
+            active_branch = prev_rev.branch_id or "main"
+
+        blob_hash = self.cas.put_json(restored.model_dump(mode="json"))
+        next_num = prev_rev.rev_number + 1
+        rev = RevisionRecord(
+            rev_id=_make_rev_id(next_num, blob_hash),
+            rev_number=next_num,
+            rev_label=f"REV {next_num:02d}",
+            branch_id=active_branch,
+            parent_rev_id=parent_rev_id,
+            pi_entry_id=synced_entry,
+            blob_hash=blob_hash,
+            parent_hash=prev_rev.blob_hash,
+            summary=summary,
+            changed_beat_id=beat_id,
+            restored_from_rev=target_rev,
+        )
+        revisions.append(rev)
+        self._save_revisions(episode_id, revisions)
+        return restored, rev, revisions
+
+    def get_tree(
+        self,
+        episode_id: str,
+        *,
+        pi_session_file: str | None = None,
+        pi_leaf_id: str | None = None,
+        synced: bool = True,
+    ) -> EpisodeTreeResponse:
+        revisions = self._load_revisions(episode_id)
+        head_rev = revisions[-1]
+        branches: dict[str, str] = {}
+        for rev in revisions:
+            branches[rev.branch_id or "main"] = rev.rev_id
+        nodes = [
+            RevisionTreeNode(
+                rev_id=rev.rev_id,
+                rev_number=rev.rev_number,
+                rev_label=rev.rev_label,
+                branch_id=rev.branch_id or "main",
+                parent_rev_id=rev.parent_rev_id,
+                pi_entry_id=rev.pi_entry_id,
+                blob_hash=rev.blob_hash,
+                summary=rev.summary,
+                changed_beat_id=rev.changed_beat_id,
+                restored_from_rev=rev.restored_from_rev,
+                is_head=(rev.rev_id == head_rev.rev_id),
+                created_at=rev.created_at,
+            )
+            for rev in revisions
+        ]
+        return EpisodeTreeResponse(
+            episode_id=episode_id,
+            active_branch=head_rev.branch_id or "main",
+            head_rev_id=head_rev.rev_id,
+            pi_session_file=pi_session_file,
+            pi_leaf_id=pi_leaf_id if pi_leaf_id is not None else head_rev.pi_entry_id,
+            synced=synced,
+            branches=branches,
+            nodes=nodes,
+        )
 
     def update_beat(
         self,
@@ -657,40 +842,9 @@ class EpisodeDAGStore:
         *,
         pi_entry_id: str | None = None,
     ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
-        head, revisions = self.get_episode(episode_id)
-        historical = self.get_snapshot_at_revision(episode_id, target_rev)
-
-        if beat_id is None:
-            restored = historical.model_copy(update={"updated_at": utc_now_iso()})
-            summary = f"整片回退至 REV {target_rev:02d}"
-        else:
-            hist_beat = next((b for b in historical.beats if b.beat_id == beat_id), None)
-            if hist_beat is None:
-                raise KeyError(f"Beat '{beat_id}' not present in REV {target_rev:02d}")
-            merged_beats = [hist_beat if b.beat_id == beat_id else b for b in head.beats]
-            restored = head.model_copy(
-                update={
-                    "beats": _recompute_timecodes(merged_beats, fps=head.fps),
-                    "updated_at": utc_now_iso(),
-                }
-            )
-            summary = f"单镜 ({beat_id}) 回退至 REV {target_rev:02d}"
-
-        blob_hash = self.cas.put_json(restored.model_dump(mode="json"))
-        prev_rev = revisions[-1]
-        next_num = prev_rev.rev_number + 1
-        rev = RevisionRecord(
-            rev_id=_make_rev_id(next_num, blob_hash),
-            rev_number=next_num,
-            rev_label=f"REV {next_num:02d}",
-            branch_id=prev_rev.branch_id or "main",
-            parent_rev_id=prev_rev.rev_id,
+        return self.rollback_synced(
+            episode_id,
+            target_rev=target_rev,
+            beat_id=beat_id,
             pi_entry_id=pi_entry_id,
-            blob_hash=blob_hash,
-            parent_hash=prev_rev.blob_hash,
-            summary=summary,
-            changed_beat_id=beat_id,
         )
-        revisions.append(rev)
-        self._save_revisions(episode_id, revisions)
-        return restored, rev, revisions

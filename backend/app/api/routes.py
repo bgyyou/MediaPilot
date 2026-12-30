@@ -17,16 +17,22 @@ from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
 from app.memory.store import MemoryStore
 from app.runtime.pi_bridge import PiRuntimeBridge
+from app.runtime.pi_rpc_bridge import PiRpcRuntimeBridge
 from app.schemas import (
     BeatUpdateRequest,
+    DirectorTurnRequest,
     EpisodeDetailResponse,
     EpisodeProposal,
     EpisodeSnapshot,
+    EpisodeTreeResponse,
     FlightPlan,
     FlightPlanActionRequest,
+    ForkBranchRequest,
     IntentConfirmRequest,
     IntentRequest,
     IntentResponse,
+    IntentUndoRequest,
+    IntentUndoResponse,
     MemoryDistillRequest,
     MemoryDocument,
     MemoryTier,
@@ -159,6 +165,8 @@ def create_router(state: StudioState) -> APIRouter:
     @router.put("/memory/{tier}", response_model=MemoryDocument)
     def update_memory_tier(tier: MemoryTier, req: MemoryUpdateRequest) -> MemoryDocument:
         doc = state.memory.write(tier, req.content)
+        if tier == MemoryTier.SOUL:
+            state.pi_bridge.notify_soul_updated(req.content)
         state.emit("memory_updated", {"tier": tier.value, "filename": doc.filename})
         return doc
 
@@ -168,7 +176,7 @@ def create_router(state: StudioState) -> APIRouter:
         state.emit("memory_distilled", {"summary": req.summary})
         return docs
 
-    # ---- 4-Layer Strong Intent Router (Stage 0 DeterministicStubPiBridge) ----
+    # ---- 4-Layer Strong Intent Router + Undo Distillation ----
     @router.post("/intent", response_model=IntentResponse)
     def handle_intent(req: IntentRequest) -> IntentResponse:
         try:
@@ -185,6 +193,7 @@ def create_router(state: StudioState) -> APIRouter:
                 "execution_tier": res.execution_tier,
                 "new_rev_id": res.new_rev_id,
                 "pi_entry_id": res.pi_entry_id,
+                "frozen_prefix_sha256": state.pi_bridge.get_kv_cache_telemetry().frozen_prefix_sha256[:16],
             },
         )
         return res
@@ -208,7 +217,26 @@ def create_router(state: StudioState) -> APIRouter:
         )
         return res
 
-    # ---- Dynamic Skill / MCP Registry ----
+    @router.post("/intent/undo", response_model=IntentUndoResponse)
+    def undo_and_distill_intent(req: IntentUndoRequest) -> IntentUndoResponse:
+        try:
+            res = state.pi_bridge.undo_intent(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "intent_undone",
+            {
+                "episode_id": res.episode_id,
+                "rolled_back": res.rolled_back,
+                "distilled_rule": res.distilled_rule,
+                "current_rev": res.episode_detail.current_revision.rev_label,
+            },
+        )
+        return res
+
+    # ---- Dynamic Skill / MCP Registry (Tail-Appended KV-Cache Safe) ----
     @router.get("/skills", response_model=list[SkillDefinition])
     def list_skills() -> list[SkillDefinition]:
         return state.skills.list_all()
@@ -216,6 +244,21 @@ def create_router(state: StudioState) -> APIRouter:
     @router.post("/skills/resolve", response_model=SkillInjectionResult)
     def resolve_skills(req: SkillResolveRequest) -> SkillInjectionResult:
         return state.skills.resolve(req.intent, segment_code=req.segment_code)
+
+    @router.post("/skills/{skill_id}/load")
+    def load_skill_at_tail(skill_id: str) -> dict[str, object]:
+        try:
+            result = state.pi_bridge.load_tail_skill(skill_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        state.emit(
+            "tail_skill_loaded",
+            {
+                "skill_id": skill_id,
+                "frozen_prefix_sha256": str(result.get("frozen_prefix_sha256", ""))[:16],
+            },
+        )
+        return result
 
     # ---- Pilot Director Dynamic Flight Plan ----
     @router.get("/director/plan/{episode_id}", response_model=FlightPlan)
@@ -225,6 +268,27 @@ def create_router(state: StudioState) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return state.director.get_or_create_plan(episode)
+
+    @router.post("/director/turn")
+    def run_director_multiturn(req: DirectorTurnRequest) -> dict[str, object]:
+        try:
+            result = state.pi_bridge.run_director_turn(
+                req.prompt,
+                tail_skill_id=req.tail_skill_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        state.emit(
+            "director_turn_completed",
+            {
+                "turn_index": result.get("turn_index"),
+                "cache_hit_pct": result.get("cache_hit_pct"),
+                "prefix_immutable": result.get("prefix_immutable"),
+            },
+        )
+        return result
 
     @router.post("/director/plan", response_model=FlightPlan)
     def mutate_director_plan(req: FlightPlanActionRequest) -> FlightPlan:
@@ -241,7 +305,7 @@ def create_router(state: StudioState) -> APIRouter:
         )
         return plan
 
-    # ---- Screening Room Proposals & Episodes / CAS DAG ----
+    # ---- Screening Room Proposals & Episodes / CAS <-> SessionManager DAG ----
     @router.get("/proposals", response_model=list[EpisodeProposal])
     def list_proposals() -> list[EpisodeProposal]:
         return state.dag.list_proposals()
@@ -262,18 +326,55 @@ def create_router(state: StudioState) -> APIRouter:
             revisions=revisions,
         )
 
+    @router.get("/episodes/{episode_id}/tree", response_model=EpisodeTreeResponse)
+    def get_episode_tree(episode_id: str) -> EpisodeTreeResponse:
+        try:
+            return state.pi_bridge.get_episode_tree(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/episodes/{episode_id}/fork", response_model=EpisodeDetailResponse)
+    def fork_episode(episode_id: str, req: ForkBranchRequest) -> EpisodeDetailResponse:
+        try:
+            detail = state.pi_bridge.fork_episode_branch(episode_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log(
+            "FORK",
+            f"{episode_id} · {detail.current_revision.summary} -> {detail.current_revision.rev_label}",
+        )
+        state.emit(
+            "episode_forked",
+            {
+                "episode_id": episode_id,
+                "branch_id": detail.current_revision.branch_id,
+                "rev": detail.current_revision.rev_label,
+                "pi_entry_id": detail.current_revision.pi_entry_id,
+            },
+        )
+        return detail
+
     @router.post("/episodes/{episode_id}/beats/{beat_id}", response_model=EpisodeDetailResponse)
     def update_beat(
         episode_id: str,
         beat_id: str,
         req: BeatUpdateRequest,
     ) -> EpisodeDetailResponse:
+        sync_pi = state.pi_bridge.bridge_kind == "pi_rpc"
         try:
-            episode, rev, revisions = state.dag.update_beat(episode_id, beat_id, req)
+            detail = state.pi_bridge.update_beat_synced(
+                episode_id,
+                beat_id,
+                req,
+                sync_pi=sync_pi,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rev = detail.current_revision
         state.memory.append_flight_log(
             rev.rev_label,
             f"{episode_id} · updated {beat_id} ({rev.summary})",
@@ -285,13 +386,10 @@ def create_router(state: StudioState) -> APIRouter:
                 "beat_id": beat_id,
                 "rev": rev.rev_label,
                 "rev_id": rev.rev_id,
+                "pi_entry_id": rev.pi_entry_id,
             },
         )
-        return EpisodeDetailResponse(
-            episode=episode,
-            current_revision=rev,
-            revisions=revisions,
-        )
+        return detail
 
     @router.get("/episodes/{episode_id}/revisions", response_model=list[RevisionRecord])
     def list_revisions(episode_id: str) -> list[RevisionRecord]:
@@ -304,7 +402,7 @@ def create_router(state: StudioState) -> APIRouter:
     @router.post("/episodes/{episode_id}/rollback", response_model=EpisodeDetailResponse)
     def rollback_episode(episode_id: str, req: RollbackRequest) -> EpisodeDetailResponse:
         try:
-            episode, rev, revisions = state.dag.rollback(
+            detail = state.pi_bridge.rollback_episode(
                 episode_id,
                 target_rev=req.target_rev,
                 beat_id=req.beat_id,
@@ -313,6 +411,7 @@ def create_router(state: StudioState) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rev = detail.current_revision
         state.memory.append_flight_log("ROLLBACK", f"{episode_id} · {rev.summary} -> {rev.rev_label}")
         state.emit(
             "episode_rolled_back",
@@ -322,13 +421,10 @@ def create_router(state: StudioState) -> APIRouter:
                 "beat_id": req.beat_id,
                 "new_rev": rev.rev_label,
                 "new_rev_id": rev.rev_id,
+                "pi_entry_id": rev.pi_entry_id,
             },
         )
-        return EpisodeDetailResponse(
-            episode=episode,
-            current_revision=rev,
-            revisions=revisions,
-        )
+        return detail
 
     # ---- Isolated Specialist Subagents ----
     @router.post("/specialists/{specialist_name}/run", response_model=SpecialistArtifact)
@@ -360,9 +456,15 @@ def create_router(state: StudioState) -> APIRouter:
     @router.get("/runtime/status")
     def get_runtime_status() -> dict[str, object]:
         return {
-            **state.settings.public_summary(),
+            **state.pi_bridge.runtime_diagnostics(),
             "recent_events": list(state.events)[-12:],
         }
+
+    @router.get("/runtime/heartbeat")
+    def get_runtime_heartbeat() -> dict[str, object]:
+        if isinstance(state.pi_bridge, PiRpcRuntimeBridge):
+            return state.pi_bridge.health_check()
+        return {"ok": True, "mode": "deterministic_stub", "restart_count": 0}
 
     # ---- Server-Sent Events (Studio Telemetry Stream) ----
     @router.get("/events")
@@ -376,7 +478,7 @@ def create_router(state: StudioState) -> APIRouter:
                 "timestamp": utc_now_iso(),
                 "payload": {
                     "mode": "llm" if state.settings.has_live_llm else "deterministic_offline",
-                    "runtime": state.settings.public_summary(),
+                    "runtime": state.pi_bridge.runtime_diagnostics(),
                     "recent_events": list(state.events)[-5:],
                 },
             }
@@ -384,10 +486,10 @@ def create_router(state: StudioState) -> APIRouter:
             if once:
                 return
             last_seen = len(state.events)
-            for _ in range(30):
+            for _ in range(60):
                 if await request.is_disconnected():
                     break
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(1.5)
                 if len(state.events) > last_seen:
                     latest = state.events[-1]
                     last_seen = len(state.events)

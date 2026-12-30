@@ -13,6 +13,7 @@ import type {
   Beat,
   EpisodeDetailResponse,
   EpisodeProposal,
+  EpisodeTreeResponse,
   FlightPlan,
   FocusContext,
   IntentConfirmSpec,
@@ -46,6 +47,7 @@ export default function App() {
   const [proposals, setProposals] = useState<EpisodeProposal[]>([]);
   const [activeEpisodeId, setActiveEpisodeId] = useState<string>('ep-sample-ledger-01');
   const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetailResponse | null>(null);
+  const [episodeTree, setEpisodeTree] = useState<EpisodeTreeResponse | null>(null);
   const [flightPlan, setFlightPlan] = useState<FlightPlan | null>(null);
   const [memoryDocs, setMemoryDocs] = useState<MemoryDocument[]>([]);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
@@ -98,23 +100,34 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const refreshDiagnostics = useCallback(async () => {
-    try {
-      const [mem, rt] = await Promise.all([api.getMemory(), api.runtimeStatus()]);
-      setMemoryDocs(mem);
-      setRuntimeStatus(rt);
-    } catch {
-      // Non-blocking diagnostic refresh
-    }
-  }, []);
+  const refreshDiagnostics = useCallback(
+    async (epId?: string) => {
+      const targetEp = epId ?? activeEpisodeId;
+      try {
+        const [mem, rt, tree] = await Promise.all([
+          api.getMemory(),
+          api.runtimeStatus(),
+          api.getEpisodeTree(targetEp),
+        ]);
+        setMemoryDocs(mem);
+        setRuntimeStatus(rt);
+        setEpisodeTree(tree);
+      } catch {
+        // Non-blocking diagnostic refresh
+      }
+    },
+    [activeEpisodeId],
+  );
 
   const loadEpisodeBundle = useCallback(async (episodeId: string) => {
-    const [detail, plan] = await Promise.all([
+    const [detail, plan, tree] = await Promise.all([
       api.getEpisode(episodeId),
       api.getFlightPlan(episodeId),
+      api.getEpisodeTree(episodeId),
     ]);
     setActiveEpisodeId(episodeId);
     setEpisodeDetail(detail);
+    setEpisodeTree(tree);
     setFlightPlan(plan);
     setCriticArtifact(null);
     const firstBeat = detail.episode.beats[0];
@@ -157,6 +170,50 @@ export default function App() {
       mounted = false;
     };
   }, [loadEpisodeBundle]);
+
+  // Live Server-Sent Events stream (`/api/v1/events`, DESIGN.md & ARCHITECTURE.md 4.1)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
+      return;
+    }
+    const source = new window.EventSource('/api/v1/events');
+    const trackedEvents = [
+      'intent_resolved',
+      'intent_confirmed',
+      'intent_undone',
+      'episode_rolled_back',
+      'episode_forked',
+      'tail_skill_loaded',
+      'memory_distilled',
+      'memory_updated',
+      'beat_revised',
+    ];
+    const onStudioReady = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        if (parsed?.payload?.runtime) {
+          setRuntimeStatus((prev) => ({
+            ...(prev ?? {}),
+            ...parsed.payload.runtime,
+            recent_events: parsed.payload.recent_events ?? prev?.recent_events ?? [],
+          }));
+        }
+      } catch {
+        // Ignore malformed SSE frames
+      }
+    };
+    const onMutationEvent = () => {
+      void refreshDiagnostics();
+    };
+
+    source.addEventListener('studio_ready', onStudioReady as EventListener);
+    for (const evtName of trackedEvents) {
+      source.addEventListener(evtName, onMutationEvent);
+    }
+    return () => {
+      source.close();
+    };
+  }, [refreshDiagnostics]);
 
   // Silently execute compliance/editorial review when entering 成片 (DESIGN.md 3 & 4.1)
   const navigateToStage = useCallback(
@@ -251,6 +308,8 @@ export default function App() {
         summary: payload.note ?? '已保存当前镜头修改',
         undoRevNumber: prevRevNum,
         beatId,
+        canUndo: true,
+        alreadyUndone: false,
       });
       await refreshDiagnostics();
       if (stage === 'reel') {
@@ -279,6 +338,35 @@ export default function App() {
     }
   };
 
+  const handleForkBranch = async (branchId: string, fromRev?: number) => {
+    try {
+      setSaving(true);
+      const updated = await api.forkEpisode(activeEpisodeId, {
+        branch_id: branchId,
+        from_rev: fromRev ?? null,
+      });
+      setEpisodeDetail(updated);
+      flashNotice(`已创建同步分支 ${branchId}`);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建分支失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLoadTailSkill = async (skillId: string) => {
+    try {
+      setSaving(true);
+      await api.loadTailSkill(skillId);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '按需加载技能失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const focusContext: FocusContext = {
     active_stage: stage,
     focused_shot_id: stage === 'topics' ? null : focusedBeatId,
@@ -292,6 +380,7 @@ export default function App() {
       setSaving(true);
       setTier2Forks(null);
       setTier3Confirm(null);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
       const res = await api.sendIntent({
         episode_id: activeEpisodeId,
         utterance,
@@ -304,13 +393,16 @@ export default function App() {
         }
         setSelectedText(null);
         setSelectedRange(null);
+        const mutated = (res.new_rev_number ?? prevRevNum) !== prevRevNum;
         setTier1Undo({
           summary: res.summary,
-          undoRevNumber: res.undo_rev_number ?? 1,
+          undoRevNumber: res.undo_rev_number ?? prevRevNum,
           beatId: res.resolved_target.beat_id,
+          canUndo: mutated,
+          alreadyUndone: false,
         });
         await refreshDiagnostics();
-        if (stage === 'reel') {
+        if (stage === 'reel' && mutated) {
           const audit = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
           setCriticArtifact(audit);
         }
@@ -320,11 +412,59 @@ export default function App() {
           summary: res.summary,
           options: res.fork_options,
         });
+        await refreshDiagnostics();
       } else if (res.execution_tier === 'tier3_confirm' && res.confirm_spec) {
         setTier3Confirm(res.confirm_spec);
+        await refreshDiagnostics();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '指令解析失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUndoTier1 = async (banner: Tier1UndoBanner) => {
+    try {
+      setSaving(true);
+      const undone = await api.undoIntent({
+        episode_id: activeEpisodeId,
+        target_rev: banner.undoRevNumber,
+        beat_id: banner.beatId,
+      });
+      setEpisodeDetail(undone.episode_detail);
+      setTier1Undo({
+        ...banner,
+        summary: undone.summary,
+        alreadyUndone: true,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '撤销修改失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitUndoCorrection = async (
+    banner: Tier1UndoBanner,
+    correctionNote: string,
+  ) => {
+    try {
+      setSaving(true);
+      const res = await api.undoIntent({
+        episode_id: activeEpisodeId,
+        target_rev: banner.undoRevNumber,
+        beat_id: banner.beatId,
+        correction_note: correctionNote,
+        skip_rollback: Boolean(banner.alreadyUndone),
+      });
+      setEpisodeDetail(res.episode_detail);
+      setTier1Undo(null);
+      flashNotice('已记住这项创作偏好');
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存偏好反馈失败。');
     } finally {
       setSaving(false);
     }
@@ -357,14 +497,16 @@ export default function App() {
   const handleConfirmTier3 = async (spec: IntentConfirmSpec) => {
     try {
       setSaving(true);
-      setTier3ProgressStep('正在准备操作画面...');
-      await new Promise((r) => window.setTimeout(r, 260));
-      setTier3ProgressStep('正在合成当前镜头...');
+      setTier3ProgressStep(
+        spec.operation === 'rollback_episode' ? '正在同步回退版本...' : '正在准备操作画面...',
+      );
+      await new Promise((r) => window.setTimeout(r, 240));
+      setTier3ProgressStep('正在更新镜头预览...');
       const res = await api.confirmIntent({
         episode_id: activeEpisodeId,
         confirm_token: spec.confirm_token,
       });
-      await new Promise((r) => window.setTimeout(r, 220));
+      await new Promise((r) => window.setTimeout(r, 180));
       setTier3Confirm(null);
       setTier3ProgressStep(null);
       if (res.episode_detail) {
@@ -374,6 +516,8 @@ export default function App() {
         summary: res.summary,
         undoRevNumber: res.undo_rev_number ?? 1,
         beatId: res.resolved_target.beat_id,
+        canUndo: true,
+        alreadyUndone: false,
       });
       await refreshDiagnostics();
     } catch (err) {
@@ -700,9 +844,8 @@ export default function App() {
             setSelectedRange(null);
           }}
           onSubmitUtterance={handleSubmitUtterance}
-          onUndoTier1={async (banner) => {
-            await handleRollback(banner.undoRevNumber, banner.beatId);
-          }}
+          onUndoTier1={handleUndoTier1}
+          onSubmitUndoCorrection={handleSubmitUndoCorrection}
           onDismissTier1={() => setTier1Undo(null)}
           onApplyFork={handleApplyFork}
           onDismissForks={() => setTier2Forks(null)}
@@ -725,6 +868,7 @@ export default function App() {
       <DeveloperDrawer
         open={drawerOpen}
         detail={episodeDetail}
+        episodeTree={episodeTree}
         focusedBeatId={focusedBeatId}
         plan={flightPlan}
         memoryDocs={memoryDocs}
@@ -735,6 +879,8 @@ export default function App() {
         saving={saving}
         onClose={() => setDrawerOpen(false)}
         onRollback={handleRollback}
+        onForkBranch={handleForkBranch}
+        onLoadTailSkill={handleLoadTailSkill}
         onPlanAction={handlePlanAction}
         onSaveMemory={handleSaveMemory}
         onRunCritic={handleRunCritic}

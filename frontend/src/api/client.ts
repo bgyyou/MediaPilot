@@ -1,10 +1,12 @@
 import type {
   EpisodeDetailResponse,
   EpisodeProposal,
+  EpisodeTreeResponse,
   FlightPlan,
   FocusContext,
   HealthResponse,
   IntentResponse,
+  IntentUndoResponse,
   MemoryDocument,
   MemoryTier,
   PauseCue,
@@ -36,6 +38,16 @@ export const api = {
   getProposals: () => request<EpisodeProposal[]>('/api/v1/proposals'),
   getEpisode: (episodeId: string) =>
     request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}`),
+  getEpisodeTree: (episodeId: string) =>
+    request<EpisodeTreeResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/tree`),
+  forkEpisode: (
+    episodeId: string,
+    body: { branch_id: string; from_rev?: number | null; summary?: string | null },
+  ) =>
+    request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateBeat: (
     episodeId: string,
     beatId: string,
@@ -71,6 +83,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  undoIntent: (body: {
+    episode_id: string;
+    target_rev?: number | null;
+    beat_id?: string | null;
+    correction_note?: string | null;
+    skip_rollback?: boolean;
+  }) =>
+    request<IntentUndoResponse>('/api/v1/intent/undo', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getFlightPlan: (episodeId: string) =>
     request<FlightPlan>(`/api/v1/director/plan/${encodeURIComponent(episodeId)}`),
   mutateFlightPlan: (body: {
@@ -101,5 +124,9 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
   getSkills: () => request<SkillDefinition[]>('/api/v1/skills'),
+  loadTailSkill: (skillId: string) =>
+    request<Record<string, unknown>>(`/api/v1/skills/${encodeURIComponent(skillId)}/load`, {
+      method: 'POST',
+    }),
   getVault: () => request<VaultResponse>('/api/v1/vault'),
 };

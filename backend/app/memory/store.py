@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.memory.defaults import DEFAULT_CONTENTS, MEMORY_META
-from app.schemas import MemoryDocument, MemoryTier, utc_now_iso
+from app.schemas import MemoryDocument, MemoryTier, utc_now_iso, utc_today_str
 
 
 class MemoryStore:
@@ -58,11 +58,30 @@ class MemoryStore:
         updated = doc.content.rstrip() + "\n" + entry + "\n"
         return self.write(MemoryTier.FLIGHT_LOG, updated)
 
-    def distill(self, summary: str, taste_rule: str | None = None) -> list[MemoryDocument]:
+    @staticmethod
+    def format_dated_taste_rule(raw_rule: str, date_str: str | None = None) -> str:
+        cleaned = raw_rule.strip().lstrip("-").strip()
+        stamp = date_str or utc_today_str()
+        if cleaned.startswith("[20") and "]" in cleaned[:14]:
+            return f"- {cleaned}"
+        return f"- [{stamp}] {cleaned}"
+
+    def distill(
+        self,
+        summary: str,
+        taste_rule: str | None = None,
+        *,
+        dated: bool = True,
+    ) -> list[MemoryDocument]:
         self.append_flight_log("DISTILL", summary)
         if taste_rule and taste_rule.strip():
+            raw_clean = taste_rule.strip().lstrip("-").strip()
             taste = self.read(MemoryTier.TASTE)
-            line = f"- {taste_rule.strip()}"
-            if line not in taste.content:
+            line = (
+                self.format_dated_taste_rule(raw_clean)
+                if dated
+                else f"- {raw_clean}"
+            )
+            if raw_clean not in taste.content:
                 self.write(MemoryTier.TASTE, taste.content.rstrip() + "\n" + line + "\n")
         return self.read_all()

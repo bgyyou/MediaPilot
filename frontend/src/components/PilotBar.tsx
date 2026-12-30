@@ -12,6 +12,8 @@ export interface Tier1UndoBanner {
   summary: string;
   undoRevNumber: number;
   beatId: string | null;
+  canUndo?: boolean;
+  alreadyUndone?: boolean;
 }
 
 interface PilotBarProps {
@@ -27,7 +29,8 @@ interface PilotBarProps {
   tier3ProgressStep: string | null;
   onClearSelectedText: () => void;
   onSubmitUtterance: (utterance: string) => Promise<void>;
-  onUndoTier1: (banner: Tier1UndoBanner) => Promise<void>;
+  onUndoTier1: (banner: Tier1UndoBanner, correctionNote?: string) => Promise<void>;
+  onSubmitUndoCorrection: (banner: Tier1UndoBanner, correctionNote: string) => Promise<void>;
   onDismissTier1: () => void;
   onApplyFork: (beatId: string | null, option: IntentForkOption) => Promise<void>;
   onDismissForks: () => void;
@@ -57,6 +60,7 @@ export function PilotBar({
   onClearSelectedText,
   onSubmitUtterance,
   onUndoTier1,
+  onSubmitUndoCorrection,
   onDismissTier1,
   onApplyFork,
   onDismissForks,
@@ -64,7 +68,9 @@ export function PilotBar({
   onCancelTier3,
 }: PilotBarProps) {
   const [utterance, setUtterance] = useState<string>('');
+  const [correctionDraft, setCorrectionDraft] = useState<string>('');
   const [hoverUndo, setHoverUndo] = useState<boolean>(false);
+  const [correctionFocused, setCorrectionFocused] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -73,14 +79,24 @@ export function PilotBar({
     }
   }, [focusInputSignal]);
 
-  // Tier 1 undo bar auto-fades after 4 seconds unless hovered
   useEffect(() => {
-    if (!tier1Undo || hoverUndo) return;
+    if (!tier1Undo) {
+      setCorrectionDraft('');
+      setCorrectionFocused(false);
+    }
+  }, [tier1Undo]);
+
+  // Tier 1 undo bar auto-fades after 5s (or 9s post-undo) unless hovered or typing correction
+  useEffect(() => {
+    if (!tier1Undo || hoverUndo || correctionFocused || correctionDraft.trim().length > 0) {
+      return;
+    }
+    const delay = tier1Undo.alreadyUndone ? 9000 : 5000;
     const timer = window.setTimeout(() => {
       onDismissTier1();
-    }, 4000);
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [tier1Undo, hoverUndo, onDismissTier1]);
+  }, [tier1Undo, hoverUndo, correctionFocused, correctionDraft, onDismissTier1]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,6 +104,15 @@ export function PilotBar({
     if (!trimmed || busy) return;
     setUtterance('');
     await onSubmitUtterance(trimmed);
+  };
+
+  const handleCorrectionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tier1Undo || busy) return;
+    const note = correctionDraft.trim();
+    if (!note) return;
+    setCorrectionDraft('');
+    await onSubmitUndoCorrection(tier1Undo, note);
   };
 
   const selectedLen = focus.selected_text ? focus.selected_text.length : 0;
@@ -104,32 +129,75 @@ export function PilotBar({
       className="pointer-events-none fixed inset-x-0 bottom-4 z-30 mx-auto max-w-[780px] px-4 sm:px-6"
     >
       <div className="pointer-events-auto space-y-2">
-        {/* Tier 1: Minimal 1-Line Silent Edit Undo Strip */}
+        {/* Tier 1: Minimal 1-Line Silent Edit Undo Strip + Optional Post-Undo 1-Sentence Preference Input */}
         {tier1Undo && !tier2Forks && !tier3Confirm && !tier3ProgressStep && (
           <div
             data-testid="tier1-undo-strip"
             onMouseEnter={() => setHoverUndo(true)}
             onMouseLeave={() => setHoverUndo(false)}
-            className="flex items-center justify-between gap-3 rounded-[2px] border border-[rgba(244,241,234,0.18)] bg-slatehover px-3.5 py-2 text-xs text-ivory"
+            className="rounded-[2px] border border-[rgba(244,241,234,0.18)] bg-slatehover px-3.5 py-2 text-xs text-ivory"
           >
-            <span className="truncate">{tier1Undo.summary}</span>
-            <div className="flex shrink-0 items-center gap-3">
-              <button
-                type="button"
-                onClick={() => onUndoTier1(tier1Undo)}
-                className="font-medium text-ivory underline underline-offset-4 hover:text-ivory/80"
+            {tier1Undo.alreadyUndone ? (
+              <form
+                onSubmit={handleCorrectionSubmit}
+                className="flex flex-wrap items-center justify-between gap-2"
               >
-                撤销
-              </button>
-              <button
-                type="button"
-                aria-label="关闭提示"
-                onClick={onDismissTier1}
-                className="text-telemetry hover:text-ivory"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-            </div>
+                <span className="shrink-0 text-editorial">已撤销刚才的修改 ·</span>
+                <input
+                  data-testid="undo-correction-input"
+                  type="text"
+                  value={correctionDraft}
+                  onFocus={() => setCorrectionFocused(true)}
+                  onBlur={() => setCorrectionFocused(false)}
+                  onChange={(e) => setCorrectionDraft(e.target.value)}
+                  placeholder="顺手记一句偏好，如：以后别用反问句开头"
+                  className="min-w-[180px] flex-1 bg-transparent px-1 py-0.5 text-xs text-ivory placeholder:text-telemetry focus:outline-none"
+                />
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="submit"
+                    data-testid="undo-correction-submit"
+                    disabled={busy || !correctionDraft.trim()}
+                    className="hairline-interactive rounded-[2px] bg-obsidian px-2.5 py-0.5 text-xs text-ivory disabled:opacity-40"
+                  >
+                    记住偏好
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭提示"
+                    onClick={onDismissTier1}
+                    className="text-telemetry hover:text-ivory"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <span className="truncate">{tier1Undo.summary}</span>
+                <div className="flex shrink-0 items-center gap-3">
+                  {tier1Undo.canUndo !== false && (
+                    <button
+                      type="button"
+                      data-testid="tier1-undo-btn"
+                      disabled={busy}
+                      onClick={() => onUndoTier1(tier1Undo)}
+                      className="font-medium text-ivory underline underline-offset-4 hover:text-ivory/80"
+                    >
+                      撤销
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="关闭提示"
+                    onClick={onDismissTier1}
+                    className="text-telemetry hover:text-ivory"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

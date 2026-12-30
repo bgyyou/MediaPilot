@@ -19,7 +19,7 @@ jobs:
         run: python scripts/secret_guard.py
 
   backend-pytest:
-    name: Backend Pytest
+    name: Backend Pytest & Intent Eval Gate
     needs: secret-guard
     runs-on: ubuntu-latest
     steps:
@@ -31,6 +31,23 @@ jobs:
         run: pip install -e "./backend[dev]"
       - name: Run backend test suite
         run: pytest backend/tests -v
+      - name: Run Stage 1 Intent Golden Eval (stub mode)
+        run: python evals/run_intent_eval.py --mode stub
+
+  agent-runtime-test:
+    name: Pi Extension Runtime Tests
+    needs: secret-guard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent_runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run zero-fork Pi extension unit tests
+        run: npm test
 
   frontend-typecheck-build:
     name: Frontend Typecheck & Build

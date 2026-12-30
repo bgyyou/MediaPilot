@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,7 +17,7 @@ from app.api.routes import StudioState, create_router
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
 from app.memory.store import MemoryStore
-from app.runtime.pi_bridge import DeterministicStubPiBridge
+from app.runtime.pi_rpc_bridge import build_runtime_bridge
 from app.skills.registry import SkillRegistry
 
 
@@ -35,7 +37,12 @@ def create_app(
     dag_store = EpisodeDAGStore(resolved_settings.cas_dir, resolved_settings.episodes_dir)
     skill_registry = SkillRegistry()
     director = PilotDirector(resolved_settings, memory_store, skill_registry)
-    pi_bridge = DeterministicStubPiBridge(dag_store, memory_store)
+    pi_bridge = build_runtime_bridge(
+        settings=resolved_settings,
+        dag=dag_store,
+        memory=memory_store,
+        skills=skill_registry,
+    )
 
     state = StudioState(
         settings=resolved_settings,
@@ -46,10 +53,18 @@ def create_app(
         pi_bridge=pi_bridge,
     )
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            state.pi_bridge.close()
+
     app = FastAPI(
         title="MediaPilot Control Plane",
-        version="0.1.0",
-        description="AI-Native Short-Film Creation Desk with 3-tier Markdown memory, Pi bridge contracts, and CAS DAG.",
+        version="0.2.0",
+        description="AI-Native Short-Film Creation Desk with Pi RPC runtime, KV-cache frozen prefix, and 1:1 Session<->CAS DAG.",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -64,8 +79,9 @@ def create_app(
     def healthz() -> dict[str, object]:
         return {
             "status": "ok",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "director_mode": "llm" if resolved_settings.has_live_llm else "deterministic_offline",
+            "runtime_bridge": pi_bridge.bridge_kind,
             "llm_provider": resolved_settings.llm_provider,
             "llm_model": resolved_settings.llm_model,
             "embedding_provider": resolved_settings.embedding_provider,

@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Check, Plus, RotateCcw, Save, ShieldCheck, SkipForward, X } from 'lucide-react';
+import {
+  Check,
+  GitBranch,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  SkipForward,
+  X,
+} from 'lucide-react';
 import type {
   EpisodeDetailResponse,
+  EpisodeTreeResponse,
   FlightPlan,
   MemoryDocument,
   MemoryTier,
@@ -14,6 +24,7 @@ import type {
 interface DeveloperDrawerProps {
   open: boolean;
   detail: EpisodeDetailResponse | null;
+  episodeTree: EpisodeTreeResponse | null;
   focusedBeatId: string;
   plan: FlightPlan | null;
   memoryDocs: MemoryDocument[];
@@ -24,6 +35,8 @@ interface DeveloperDrawerProps {
   saving: boolean;
   onClose: () => void;
   onRollback: (targetRev: number, beatId?: string | null) => Promise<void>;
+  onForkBranch: (branchId: string, fromRev?: number) => Promise<void>;
+  onLoadTailSkill: (skillId: string) => Promise<void>;
   onPlanAction: (payload: {
     action: 'confirm' | 'skip' | 'insert';
     segment_id?: string;
@@ -39,6 +52,7 @@ type DrawerTab = 'session_cas' | 'context_skills' | 'memory_raw' | 'telemetry_cr
 export function DeveloperDrawer({
   open,
   detail,
+  episodeTree,
   focusedBeatId,
   plan,
   memoryDocs,
@@ -49,6 +63,8 @@ export function DeveloperDrawer({
   saving,
   onClose,
   onRollback,
+  onForkBranch,
+  onLoadTailSkill,
   onPlanAction,
   onSaveMemory,
   onRunCritic,
@@ -56,6 +72,7 @@ export function DeveloperDrawer({
   const [tab, setTab] = useState<DrawerTab>('session_cas');
   const [activeTier, setActiveTier] = useState<MemoryTier>('soul');
   const [customSegTitle, setCustomSegTitle] = useState<string>('');
+  const [forkBranchName, setForkBranchName] = useState<string>('');
   const activeDoc = memoryDocs.find((d) => d.tier === activeTier) ?? memoryDocs[0];
   const [rawDraft, setRawDraft] = useState<string>(activeDoc?.content ?? '');
 
@@ -69,6 +86,10 @@ export function DeveloperDrawer({
   if (!open) return null;
 
   const isMemoryDirty = activeDoc ? rawDraft !== activeDoc.content : false;
+  const kvCache = runtimeStatus?.kv_cache;
+  const piRpc = runtimeStatus?.pi_rpc;
+  const loadedTailSet = new Set(kvCache?.loaded_tail_skills ?? []);
+  const branchEntries = Object.entries(episodeTree?.branches ?? { main: detail?.current_revision.rev_id ?? '' });
 
   return (
     <aside
@@ -92,8 +113,8 @@ export function DeveloperDrawer({
         </button>
       </div>
 
-      {/* 4 Required Tabs (DESIGN.md Section 5.6) */}
-      <div className="grid grid-cols-4 border-b border-[rgba(244,241,234,0.12)] text-[9.5px] tracking-tight">
+      {/* 4 Required Tabs (DESIGN.md Section 5.6) — proportional flex spacing with comfortable right margin */}
+      <div className="flex items-center justify-between border-b border-[rgba(244,241,234,0.12)] px-3.5 text-[9.5px] tracking-tight">
         {(
           [
             ['session_cas', 'Session & CAS'],
@@ -107,7 +128,7 @@ export function DeveloperDrawer({
             type="button"
             data-drawer-tab={id}
             onClick={() => setTab(id)}
-            className={`whitespace-nowrap px-1 py-2.5 text-center font-mono transition-colors ${
+            className={`whitespace-nowrap px-2 py-2.5 text-center font-mono transition-colors ${
               tab === id
                 ? 'border-b-[1.5px] border-b-vermilion bg-slatehover text-ivory'
                 : 'text-editorial hover:text-ivory'
@@ -122,25 +143,92 @@ export function DeveloperDrawer({
       <div className="flex-1 overflow-y-auto p-4 text-xs">
         {/* TAB 1: Session & CAS */}
         {tab === 'session_cas' && detail && (
-          <div className="space-y-6">
-            <div className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[11px]">
-              <p className="text-ivory">
-                HEAD · {detail.current_revision.rev_label} ({detail.current_revision.branch_id})
-              </p>
+          <div className="space-y-5">
+            <div
+              data-testid="session-cas-head-card"
+              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-ivory">
+                  HEAD · {detail.current_revision.rev_label} ({episodeTree?.active_branch ?? detail.current_revision.branch_id})
+                </p>
+                <span className="border border-[rgba(244,241,234,0.18)] px-1.5 py-0.5 text-[9.5px] text-ivory">
+                  {episodeTree?.synced !== false ? '1:1 SYNCED' : 'DRIFT'}
+                </span>
+              </div>
               <p className="mt-1 truncate text-editorial">
                 rev_id: {detail.current_revision.rev_id}
               </p>
               <p className="mt-0.5 truncate text-telemetry">
-                pi_entry_id: {detail.current_revision.pi_entry_id ?? 'null (offline_stub)'}
+                pi_leaf_id:{' '}
+                {episodeTree?.pi_leaf_id ??
+                  detail.current_revision.pi_entry_id ??
+                  'local (offline_stub)'}
               </p>
+              {episodeTree?.pi_session_file && (
+                <p className="mt-0.5 truncate text-telemetry">
+                  session: {episodeTree.pi_session_file}
+                </p>
+              )}
               <p className="mt-0.5 truncate text-telemetry">
                 sha256: {detail.current_revision.blob_hash.slice(0, 24)}...
               </p>
             </div>
 
+            {/* Branch Heads & Live Fork Control */}
+            <div className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-2.5">
+              <p className="telemetry-label mb-2 text-[10px] text-editorial">
+                SESSION &lt;-&gt; CAS BRANCHES ({branchEntries.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {branchEntries.map(([bName, bRevId]) => {
+                  const active = bName === (episodeTree?.active_branch ?? detail.current_revision.branch_id);
+                  return (
+                    <span
+                      key={bName}
+                      className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] ${
+                        active
+                          ? 'border-[rgba(244,241,234,0.36)] bg-slatehover text-ivory'
+                          : 'border-[rgba(244,241,234,0.12)] text-editorial'
+                      }`}
+                    >
+                      <GitBranch className="h-2.5 w-2.5" strokeWidth={1.5} />
+                      <span>{bName}</span>
+                      <span className="text-telemetry">({bRevId.slice(0, 8)})</span>
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="mt-2.5 flex items-center gap-1.5">
+                <input
+                  data-testid="fork-branch-input"
+                  type="text"
+                  value={forkBranchName}
+                  onChange={(e) => setForkBranchName(e.target.value)}
+                  placeholder="新分支名 (如 fork-hook-b)..."
+                  className="min-w-0 flex-1 rounded-[2px] border border-[rgba(244,241,234,0.14)] bg-slatefilm px-2 py-1 font-mono text-[10.5px] text-ivory placeholder:text-telemetry focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="fork-branch-btn"
+                  disabled={saving || !/^[A-Za-z0-9_-]+$/.test(forkBranchName.trim())}
+                  onClick={async () => {
+                    const target = forkBranchName.trim();
+                    if (!target) return;
+                    await onForkBranch(target, detail.current_revision.rev_number);
+                    setForkBranchName('');
+                  }}
+                  className="hairline-interactive inline-flex items-center gap-1 rounded-[2px] bg-slatefilm px-2 py-1 font-mono text-[10px] text-ivory disabled:opacity-40"
+                >
+                  <GitBranch className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  <span>FORK</span>
+                </button>
+              </div>
+            </div>
+
             <div>
               <p className="telemetry-label mb-2 text-[10px] text-editorial">
-                CAS REVISION TREE ({detail.revisions.length})
+                CAS REVISION DAG ({detail.revisions.length})
               </p>
               <div className="space-y-2">
                 {detail.revisions
@@ -158,9 +246,14 @@ export function DeveloperDrawer({
                             {rev.rev_label} · {rev.branch_id}
                           </span>
                           <span className="text-telemetry">
-                            {rev.pi_entry_id ?? 'local'}
+                            pi:{rev.pi_entry_id ?? 'local'}
                           </span>
                         </div>
+                        {rev.parent_rev_id && (
+                          <p className="mt-0.5 truncate font-mono text-[9.5px] text-telemetry">
+                            parent: {rev.parent_rev_id}
+                          </p>
+                        )}
                         <p className="mt-1 text-[11px] text-editorial">{rev.summary}</p>
                         {!isHead && (
                           <div className="mt-2 flex items-center gap-2">
@@ -281,24 +374,105 @@ export function DeveloperDrawer({
 
         {/* TAB 2: Context & Skills */}
         {tab === 'context_skills' && (
-          <div className="space-y-5">
+          <div className="space-y-4">
+            {/* Runtime & Bridge Summary */}
             <div className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[11px] leading-6">
               <p className="text-ivory">
                 LLM · {runtimeStatus?.llm_provider ?? 'gemini'} /{' '}
-                {runtimeStatus?.llm_model ?? 'gemini-3-flash-preview'}
+                {runtimeStatus?.llm_model ?? 'gemini-3-flash-preview'} (fallback:{' '}
+                {runtimeStatus?.llm_lite_model ?? 'gemini-3.5-flash-lite'})
               </p>
               <p className="text-editorial">
                 Embedding · {runtimeStatus?.embedding_provider ?? 'gemini'} /{' '}
                 {runtimeStatus?.embedding_model ?? 'gemini-embedding-001'} (
                 {runtimeStatus?.embedding_dim ?? 3072}d MRL)
               </p>
-              <p className="text-telemetry">
-                Bridge · {runtimeStatus?.runtime_bridge ?? 'deterministic_stub'} · KV-Cache Prefix
-                Frozen
+              <p className="text-editorial">
+                Bridge · {runtimeStatus?.runtime_bridge ?? 'deterministic_stub'} (
+                {piRpc?.mode ?? 'offline_stub'} · restarts:{piRpc?.restart_count ?? 0})
               </p>
               <p className="text-telemetry">
-                Credentials Loaded · {runtimeStatus?.credentials_configured ? 'yes (redacted)' : 'no (offline)'}
+                Credentials Loaded ·{' '}
+                {runtimeStatus?.credentials_configured ? 'yes (redacted)' : 'no (offline)'}
               </p>
+            </div>
+
+            {/* Pipeline 1: Fast Intent Router (Short Wire-Sent Frozen Instruction) */}
+            <div
+              data-testid="fast-router-telemetry-card"
+              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[10.5px] leading-5"
+            >
+              <p className="telemetry-label mb-1 text-[10px] text-ivory">
+                1. FAST INTENT ROUTER (SHORT WIRE-SENT PREFIX)
+              </p>
+              <p className="truncate text-editorial" data-testid="router-prefix-hash">
+                Router SHA-256 ·{' '}
+                {kvCache?.router_prefix_sha256
+                  ? `${kvCache.router_prefix_sha256.slice(0, 20)}...`
+                  : 'pending'}
+              </p>
+              <p className="text-telemetry">
+                Wire Size · ~{kvCache?.router_prefix_tokens_est ?? 450} tok · Active:{' '}
+                {kvCache?.router_active_model ?? 'gemini-3-flash-preview'} · Live Calls:{' '}
+                {kvCache?.router_live_calls ?? 0}
+              </p>
+            </div>
+
+            {/* Pipeline 2: Multi-Turn Director Session (>= 4,096 tok Implicit KV-Cache) */}
+            <div
+              data-testid="kv-cache-telemetry-card"
+              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[10.5px] leading-5"
+            >
+              <p className="telemetry-label mb-1 text-[10px] text-ivory">
+                2. DIRECTOR MULTI-TURN SESSION (&gt;= 4,096 TOK IMPLICIT CACHE)
+              </p>
+              <p className="truncate text-ivory" data-testid="frozen-prefix-hash">
+                Prefix SHA-256 ·{' '}
+                {kvCache?.frozen_prefix_sha256
+                  ? `${kvCache.frozen_prefix_sha256.slice(0, 20)}...`
+                  : 'pending'}
+              </p>
+              <p className="text-editorial">
+                Prefix Invariant ·{' '}
+                {kvCache?.prefix_frozen_across_turns !== false
+                  ? `FROZEN (~${kvCache?.frozen_prefix_tokens_est ?? 9800} tok)`
+                  : 'DRIFT DETECTED'}
+              </p>
+              <p className="text-editorial" data-testid="kv-cache-hit-stats">
+                Implicit Cache Hit · {(kvCache?.last_cache_hit_pct ?? 0).toFixed(1)}% (post-warmup avg{' '}
+                {(kvCache?.avg_cache_hit_pct ?? 0).toFixed(1)}% · turns:{kvCache?.turn_count ?? 0})
+              </p>
+              <p className="text-telemetry">
+                Tokens Cached · {kvCache?.cached_tokens_total ?? 0} /{' '}
+                {kvCache?.prompt_tokens_total ?? 0} · soul_deltas:{kvCache?.soul_delta_count ?? 0}
+              </p>
+            </div>
+
+            <div>
+              <p className="telemetry-label mb-2 text-[10px] text-editorial">
+                LOADED TAIL SKILLS ({kvCache?.loaded_tail_skills.length ?? 0})
+              </p>
+              <div
+                data-testid="loaded-tail-skills"
+                className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-2.5 font-mono text-[10.5px]"
+              >
+                {(kvCache?.loaded_tail_skills ?? []).length === 0 ? (
+                  <span className="text-telemetry">
+                    No specialist skills appended at tail yet (prefix clean).
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(kvCache?.loaded_tail_skills ?? []).map((sid) => (
+                      <span
+                        key={sid}
+                        className="rounded-[2px] border border-[rgba(244,241,234,0.24)] bg-slatehover px-2 py-0.5 text-ivory"
+                      >
+                        {sid}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div>
@@ -306,17 +480,35 @@ export function DeveloperDrawer({
                 TAIL-APPENDED SKILL / MCP REGISTRY ({skills.length})
               </p>
               <div className="divide-y divide-[rgba(244,241,234,0.08)] border border-[rgba(244,241,234,0.12)] bg-obsidian">
-                {skills.map((sk) => (
-                  <div key={sk.skill_id} className="p-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-ivory">{sk.name}</span>
-                      <span className="font-mono text-[10px] text-telemetry">
-                        {sk.protocol.toUpperCase()} · ~{sk.token_budget} tok
-                      </span>
+                {skills.map((sk) => {
+                  const isLoaded = loadedTailSet.has(sk.skill_id);
+                  return (
+                    <div key={sk.skill_id} className="p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-ivory">{sk.name}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[10px] text-telemetry">
+                            {sk.protocol.toUpperCase()} · ~{sk.token_budget} tok
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`load-skill-${sk.skill_id}`}
+                            disabled={saving}
+                            onClick={() => onLoadTailSkill(sk.skill_id)}
+                            className={`rounded-[2px] border px-1.5 py-0.5 font-mono text-[9.5px] ${
+                              isLoaded
+                                ? 'border-[rgba(244,241,234,0.30)] bg-slatehover text-ivory'
+                                : 'border-[rgba(244,241,234,0.16)] text-editorial hover:text-ivory'
+                            }`}
+                          >
+                            {isLoaded ? 'TAIL LOADED' : 'LOAD TAIL'}
+                          </button>
+                        </div>
+                      </div>
+                      <p className="mt-1 text-[11px] text-editorial">{sk.summary}</p>
                     </div>
-                    <p className="mt-1 text-[11px] text-editorial">{sk.summary}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -425,7 +617,7 @@ export function DeveloperDrawer({
 
             <div>
               <p className="telemetry-label mb-2 text-[10px] text-editorial">
-                RECENT CONTROL-PLANE EVENTS
+                RECENT CONTROL-PLANE SSE EVENTS
               </p>
               <div className="space-y-1 font-mono text-[10px] text-telemetry">
                 {(runtimeStatus?.recent_events ?? []).length === 0 ? (
