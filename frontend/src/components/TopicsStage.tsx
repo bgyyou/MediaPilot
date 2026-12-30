@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
-import { ArrowRight, RefreshCw, Upload } from 'lucide-react';
-import type { EpisodeProposal } from '../types';
+import { useRef, useState } from 'react';
+import { ArrowRight, Check, RefreshCw, TrendingDown, TrendingUp, Upload } from 'lucide-react';
+import type { DomainPackManifest, EpisodeProposal } from '../types';
 import {
   EDITORIAL_STILLS,
   resolveEpisodeCover,
@@ -8,30 +8,38 @@ import {
 } from '../utils/editorial';
 
 interface TopicsStageProps {
+  packs: DomainPackManifest[];
+  activePackId: string;
   proposals: EpisodeProposal[];
   activeEpisodeId: string;
+  generating: boolean;
+  onSwitchPack: (packId: string) => Promise<void>;
+  onRefreshTopics: () => Promise<void>;
+  onProposalFeedback: (
+    proposal: EpisodeProposal,
+    action: 'adopt' | 'mark_viral' | 'mark_flop',
+  ) => Promise<void>;
   onFocusProposal: (episodeId: string) => void;
   onEnterScript: (episodeId: string) => void;
-  referenceDropTriggerCount?: number;
 }
 
 export function TopicsStage({
+  packs,
+  activePackId,
   proposals,
   activeEpisodeId,
+  generating,
+  onSwitchPack,
+  onRefreshTopics,
+  onProposalFeedback,
   onFocusProposal,
   onEnterScript,
 }: TopicsStageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [rotationOffset, setRotationOffset] = useState<number>(0);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
 
-  const orderedProposals = useMemo(() => {
-    if (proposals.length <= 1 || rotationOffset % proposals.length === 0) {
-      return proposals;
-    }
-    const shift = rotationOffset % proposals.length;
-    return [...proposals.slice(shift), ...proposals.slice(0, shift)];
-  }, [proposals, rotationOffset]);
+  const activePack = packs.find((p) => p.pack_id === activePackId);
 
   const handleReferenceSelect = (filename: string) => {
     setDropNotice(
@@ -39,8 +47,59 @@ export function TopicsStage({
     );
   };
 
+  const handleQuickFeedback = async (
+    e: React.MouseEvent,
+    item: EpisodeProposal,
+    action: 'adopt' | 'mark_viral' | 'mark_flop',
+    label: string,
+  ) => {
+    e.stopPropagation();
+    setFeedbackMap((prev) => ({ ...prev, [item.episode_id]: label }));
+    await onProposalFeedback(item, action);
+  };
+
   return (
     <section className="mx-auto max-w-[1320px] px-5 pb-28 pt-5 sm:px-10 sm:pt-7">
+      {/* Minimal Human Vertical Domain-Pack Switcher */}
+      {packs.length > 0 && (
+        <div
+          data-testid="domain-pack-switcher"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 hairline-b pb-3"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {packs.map((pack) => {
+              const isSelected = pack.pack_id === activePackId;
+              const label = pack.short_label || pack.display_name;
+              return (
+                <button
+                  key={pack.pack_id}
+                  type="button"
+                  data-testid={`pack-tab-${pack.pack_id}`}
+                  disabled={generating}
+                  onClick={() => onSwitchPack(pack.pack_id)}
+                  className={`rounded-[2px] border px-2.5 py-1 text-xs transition-colors ${
+                    isSelected
+                      ? 'border-[rgba(244,241,234,0.38)] bg-slatehover font-medium text-ivory'
+                      : 'border-[rgba(244,241,234,0.10)] bg-transparent text-editorial hover:border-[rgba(244,241,234,0.24)] hover:text-ivory'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {pack.status === 'template_ready' && (
+                    <span className="ml-1 text-[11px] text-telemetry">· 预设</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activePack && (
+            <span className="text-xs text-telemetry">
+              面向：{activePack.target_audience.split('、').slice(0, 2).join(' · ')}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Minimal Editorial Heading */}
       <div className="flex flex-wrap items-end justify-between gap-4 hairline-b pb-4">
         <div>
@@ -48,31 +107,38 @@ export function TopicsStage({
             今晚拍哪一条
           </h1>
           <p className="mt-2 text-sm text-editorial">
-            挑一条最贴近手头真实单据与客户痛点的切口，直接进脚本改老板口播。
+            挑一条最贴近手头真实单据与客户痛点的切口，或在底部指令条直接说一句今天想拍的业务痛点。
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => setRotationOffset((n) => n + 1)}
-          className="hairline-interactive inline-flex items-center gap-2 rounded-[2px] bg-slatefilm px-3.5 py-2 text-xs text-editorial hover:text-ivory"
+          data-testid="refresh-topics-btn"
+          disabled={generating}
+          onClick={() => onRefreshTopics()}
+          className="hairline-interactive inline-flex items-center gap-2 rounded-[2px] bg-slatefilm px-3.5 py-2 text-xs text-editorial hover:text-ivory disabled:opacity-50"
         >
-          <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-          <span>换一批选题</span>
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${generating ? 'animate-spin' : ''}`}
+            strokeWidth={1.5}
+          />
+          <span>{generating ? '正在翻找案例库...' : '换一批选题'}</span>
         </button>
       </div>
 
       {/* Asymmetric 01 / 02 / 03 Cinema Still Rows */}
       <div className="divide-y divide-[rgba(244,241,234,0.10)] hairline-b">
-        {orderedProposals.map((item, idx) => {
+        {proposals.map((item, idx) => {
           const isCurrent = item.episode_id === activeEpisodeId;
           const coverUrl = resolveEpisodeCover(item.episode_id, item.cover_image);
           const cleanSource = sanitizeMainStageText(item.source_material);
           const displayCode = String(idx + 1).padStart(2, '0');
+          const recordedFeedback = feedbackMap[item.episode_id];
 
           return (
             <article
               key={item.episode_id}
+              data-testid={`topic-proposal-row-${displayCode}`}
               onClick={() => onFocusProposal(item.episode_id)}
               className={`group cursor-pointer py-4 transition-colors duration-200 sm:px-3 sm:py-4 ${
                 isCurrent ? 'bg-slatefilm/80' : 'hover:bg-slatefilm/50'
@@ -109,10 +175,10 @@ export function TopicsStage({
                   </div>
                 </div>
 
-                {/* Middle: Candid Boss Hook & Case Basis */}
+                {/* Middle: Candid Boss Hook, Grounded Basis & Lightweight Feedback */}
                 <div className="sm:col-span-7">
                   <div className="flex flex-wrap items-center gap-2.5 text-xs text-editorial">
-                    <span>{item.angle_tag}</span>
+                    <span>{sanitizeMainStageText(item.angle_tag)}</span>
                     <span className="text-telemetry">·</span>
                     <span>预计 {item.estimated_duration}</span>
                     <span className="text-telemetry">·</span>
@@ -120,20 +186,55 @@ export function TopicsStage({
                   </div>
 
                   <h2 className="font-editorial mt-2 text-2xl font-normal leading-snug text-ivory sm:text-[28px]">
-                    {item.title}
+                    {sanitizeMainStageText(item.title)}
                   </h2>
 
                   <p className="mt-2.5 max-w-2xl text-[14.5px] leading-relaxed text-ivory/80">
-                    “{item.owner_hook}”
+                    “{sanitizeMainStageText(item.owner_hook)}”
                   </p>
 
-                  <p className="mt-3 text-xs text-telemetry">参考依据：{cleanSource}</p>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-telemetry" data-testid={`topic-basis-${displayCode}`}>
+                      参考：{cleanSource}
+                    </p>
+
+                    <div className="flex items-center gap-1.5 text-[11px] text-telemetry">
+                      {recordedFeedback ? (
+                        <span className="inline-flex items-center gap-1 text-editorial">
+                          <Check className="h-3 w-3" strokeWidth={1.5} />
+                          <span>已记为{recordedFeedback}</span>
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`feedback-viral-${displayCode}`}
+                            onClick={(e) => handleQuickFeedback(e, item, 'mark_viral', '爆了')}
+                            className="inline-flex items-center gap-1 rounded-[2px] border border-[rgba(244,241,234,0.10)] px-2 py-0.5 text-telemetry transition-colors hover:border-[rgba(244,241,234,0.26)] hover:text-ivory"
+                          >
+                            <TrendingUp className="h-2.5 w-2.5" strokeWidth={1.5} />
+                            <span>爆了</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`feedback-flop-${displayCode}`}
+                            onClick={(e) => handleQuickFeedback(e, item, 'mark_flop', '扑了')}
+                            className="inline-flex items-center gap-1 rounded-[2px] border border-[rgba(244,241,234,0.10)] px-2 py-0.5 text-telemetry transition-colors hover:border-[rgba(244,241,234,0.26)] hover:text-ivory"
+                          >
+                            <TrendingDown className="h-2.5 w-2.5" strokeWidth={1.5} />
+                            <span>扑了</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Right: Quiet Select CTA */}
                 <div className="flex items-center justify-end sm:col-span-2">
                   <button
                     type="button"
+                    data-testid={`select-topic-${displayCode}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onEnterScript(item.episode_id);

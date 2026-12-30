@@ -11,6 +11,7 @@ import { VisualStage } from './components/VisualStage';
 import { VoiceStage } from './components/VoiceStage';
 import type {
   Beat,
+  DomainPackManifest,
   EpisodeDetailResponse,
   EpisodeProposal,
   EpisodeTreeResponse,
@@ -21,6 +22,7 @@ import type {
   MemoryDocument,
   MemoryTier,
   PauseCue,
+  PlatformChannelStatus,
   RuntimeStatusResponse,
   SkillDefinition,
   SpecialistArtifact,
@@ -44,6 +46,11 @@ const STAGES: Array<{ id: StageName; label: string }> = [
 
 export default function App() {
   const [stage, setStage] = useState<StageName>('topics');
+  const [packs, setPacks] = useState<DomainPackManifest[]>([]);
+  const [activePackId, setActivePackId] = useState<string>('fde_enterprise');
+  const [trendChannels, setTrendChannels] = useState<PlatformChannelStatus[]>([]);
+  const [topicRound, setTopicRound] = useState<number>(0);
+  const [generatingTopics, setGeneratingTopics] = useState<boolean>(false);
   const [proposals, setProposals] = useState<EpisodeProposal[]>([]);
   const [activeEpisodeId, setActiveEpisodeId] = useState<string>('ep-sample-ledger-01');
   const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetailResponse | null>(null);
@@ -143,8 +150,10 @@ export default function App() {
     async function bootstrap() {
       try {
         setLoading(true);
-        const [props, mem, sk, v, rt] = await Promise.all([
+        const [props, packList, chList, mem, sk, v, rt] = await Promise.all([
           api.getProposals(),
+          api.getPacks(),
+          api.getTrendChannels(),
           api.getMemory(),
           api.getSkills(),
           api.getVault(),
@@ -152,6 +161,8 @@ export default function App() {
         ]);
         if (!mounted) return;
         setProposals(props);
+        setPacks(packList);
+        setTrendChannels(chList);
         setMemoryDocs(mem);
         setSkills(sk);
         setVault(v);
@@ -187,6 +198,12 @@ export default function App() {
       'memory_distilled',
       'memory_updated',
       'beat_revised',
+      'pack_upserted',
+      'pack_imported',
+      'knowledge_feedback_recorded',
+      'knowledge_ingested',
+      'knowledge_batch_triaged',
+      'topics_generated',
     ];
     const onStudioReady = (ev: MessageEvent) => {
       try {
@@ -236,7 +253,95 @@ export default function App() {
     [activeEpisodeId],
   );
 
+  const refreshPacks = useCallback(async () => {
+    try {
+      const [packList, chList] = await Promise.all([
+        api.getPacks(),
+        api.getTrendChannels(),
+      ]);
+      setPacks(packList);
+      setTrendChannels(chList);
+    } catch {
+      // Non-blocking refresh
+    }
+  }, []);
+
+  const handleSwitchPack = async (packId: string) => {
+    if (packId === activePackId && proposals.length > 0) return;
+    try {
+      setGeneratingTopics(true);
+      setActivePackId(packId);
+      setTopicRound(0);
+      const packProposals = await api.getProposals(packId);
+      setProposals(packProposals);
+      if (packProposals[0]) {
+        await loadEpisodeBundle(packProposals[0].episode_id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换行业素材包失败。');
+    } finally {
+      setGeneratingTopics(false);
+    }
+  };
+
+  const handleRefreshTopics = async (seedTopic?: string) => {
+    try {
+      setGeneratingTopics(true);
+      const nextRound = topicRound + 1;
+      setTopicRound(nextRound);
+      const res = await api.generateTopics({
+        pack_id: activePackId,
+        seed_topic: seedTopic ?? null,
+        count: 3,
+        generation_round: nextRound,
+      });
+      setProposals(res.proposals);
+      if (res.proposals[0]) {
+        await loadEpisodeBundle(res.proposals[0].episode_id);
+      }
+      flashNotice(
+        seedTopic
+          ? '已结合当前行业素材库生成 3 条新选题'
+          : `已从「${res.pack_display_name}」换一批新选题`,
+      );
+      await refreshDiagnostics(res.proposals[0]?.episode_id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '生成新选题失败。');
+    } finally {
+      setGeneratingTopics(false);
+    }
+  };
+
+  const handleProposalFeedback = async (
+    proposal: EpisodeProposal,
+    action: 'adopt' | 'mark_viral' | 'mark_flop',
+  ) => {
+    try {
+      const packId = proposal.pack_id ?? activePackId;
+      let targetDocId = proposal.cited_doc_ids?.[0];
+      if (!targetDocId) {
+        const docs = await api.listParents(packId, 'viral_scripts');
+        targetDocId = docs[0]?.doc_id;
+      }
+      if (!targetDocId) return;
+      await api.recordPackFeedback(packId, { doc_id: targetDocId, action });
+      flashNotice(
+        action === 'mark_viral'
+          ? '已记入爆款反馈，同类切口优先度已上调'
+          : action === 'mark_flop'
+            ? '已记入反馈，后续将减少同类切口权重'
+            : '已记录采纳偏好',
+      );
+    } catch {
+      // Non-blocking feedback
+    }
+  };
+
   const handleEnterScriptFromTopic = async (episodeId: string) => {
+    const chosen = proposals.find((p) => p.episode_id === episodeId);
+    if (chosen) {
+      void handleProposalFeedback(chosen, 'adopt');
+    }
     try {
       setSaving(true);
       if (episodeId !== activeEpisodeId) {
@@ -376,6 +481,15 @@ export default function App() {
   };
 
   const handleSubmitUtterance = async (utterance: string) => {
+    // On Topics stage, natural language business pain points directly generate 3 grounded slates!
+    if (
+      stage === 'topics' &&
+      !/(回退|回滚|撤销|第\s*[1-9一二三四五]\s*镜)/.test(utterance)
+    ) {
+      await handleRefreshTopics(utterance);
+      return;
+    }
+
     try {
       setSaving(true);
       setTier2Forks(null);
@@ -739,8 +853,14 @@ export default function App() {
           <>
             {stage === 'topics' && (
               <TopicsStage
+                packs={packs}
+                activePackId={activePackId}
                 proposals={proposals}
                 activeEpisodeId={activeEpisodeId}
+                generating={generatingTopics}
+                onSwitchPack={handleSwitchPack}
+                onRefreshTopics={() => handleRefreshTopics()}
+                onProposalFeedback={handleProposalFeedback}
                 onFocusProposal={handleFocusProposal}
                 onEnterScript={handleEnterScriptFromTopic}
               />
@@ -854,14 +974,19 @@ export default function App() {
         />
       )}
 
-      {/* Lightweight Creative Settings Dialog */}
+      {/* Lightweight Creative Settings & 5-Category Ammo Vault Dialog */}
       <CreativeSettingsModal
         open={settingsOpen}
+        packs={packs}
+        activePackId={activePackId}
+        channels={trendChannels}
         memoryDocs={memoryDocs}
-        vault={vault}
         saving={saving}
         onClose={() => setSettingsOpen(false)}
+        onSwitchPack={handleSwitchPack}
+        onPacksChanged={refreshPacks}
         onSaveMemory={handleSaveMemory}
+        onNotice={flashNotice}
       />
 
       {/* Collapsed-by-Default 420px Right Developer Drawer */}
