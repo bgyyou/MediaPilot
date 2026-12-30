@@ -20,6 +20,7 @@ from app.runtime.pi_bridge import PiRuntimeBridge
 from app.runtime.pi_rpc_bridge import PiRpcRuntimeBridge
 from app.schemas import (
     BeatUpdateRequest,
+    DirectorTurnRequest,
     EpisodeDetailResponse,
     EpisodeProposal,
     EpisodeSnapshot,
@@ -267,6 +268,27 @@ def create_router(state: StudioState) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return state.director.get_or_create_plan(episode)
+
+    @router.post("/director/turn")
+    def run_director_multiturn(req: DirectorTurnRequest) -> dict[str, object]:
+        try:
+            result = state.pi_bridge.run_director_turn(
+                req.prompt,
+                tail_skill_id=req.tail_skill_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        state.emit(
+            "director_turn_completed",
+            {
+                "turn_index": result.get("turn_index"),
+                "cache_hit_pct": result.get("cache_hit_pct"),
+                "prefix_immutable": result.get("prefix_immutable"),
+            },
+        )
+        return result
 
     @router.post("/director/plan", response_model=FlightPlan)
     def mutate_director_plan(req: FlightPlanActionRequest) -> FlightPlan:

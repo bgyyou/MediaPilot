@@ -307,7 +307,13 @@ class IntentResponse(BaseModel):
 
 
 class KVCacheTelemetry(BaseModel):
-    cache_mode: str = "gemini_implicit_frozen_prefix"
+    cache_mode: str = "scheme_b_dual_pipeline_implicit"
+    # Pipeline 1: Fast Intent Router (short frozen instruction actually sent on /api/v1/intent)
+    router_prefix_sha256: str = ""
+    router_prefix_tokens_est: int = 0
+    router_live_calls: int = 0
+    router_active_model: str = "gemini-3-flash-preview"
+    # Pipeline 2: Persistent Director Multi-Turn Session (>= 4,096 tok frozen prefix + tail skills)
     frozen_prefix_sha256: str = ""
     frozen_prefix_tokens_est: int = 0
     prefix_frozen_across_turns: bool = True
@@ -318,6 +324,11 @@ class KVCacheTelemetry(BaseModel):
     last_cache_hit_pct: float = 0.0
     avg_cache_hit_pct: float = 0.0
     soul_delta_count: int = 0
+
+
+class DirectorTurnRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    tail_skill_id: str | None = None
 
 
 class FlightSegment(BaseModel):

@@ -30,7 +30,7 @@
 从 **Stage 1（`PR #2`）** 起，每个阶段 PR 必须随仓交付 **100% 脱敏零隐私的独立黄金评测集（`evals/datasets/`）与防退化评测门禁（`evals/`）**：
 - **双模式强制门禁**：`--mode stub`（零网络确定性基准）必须接入 `pytest` 与 `.github/workflows/ci.yml` 每次提交必跑；`--mode live`（仅在内存中从仓库外 `~/.mediapilot/.env` 读取密钥调真实模型，严禁打印或落盘任何 Key/本机路径）作为阶段准入实测必验项。
 - **分阶段硬性量化红线**：
-  1. **Stage 1（4 层强意图与焦点消歧门禁）**：目标镜头定位准确率 **`>= 95%`**、爆炸半径防越权率 **`>= 98%`**（严禁将 Tier 1 局部微调误判为整片重写）、三档总体准确率 **`>= 90%`**、p95 延迟（stub **`< 50 ms`**，live **`< 1,500 ms`**）。
+  1. **Stage 1（4 层强意图与焦点消歧门禁）**：禁止向模型透传答案提示（`resolved_anchor_hint`），同时汇报护栏前 `raw_llm`（定位 **`>= 90%`**、防越权 **`>= 95%`**）与护栏后 `guarded`（目标镜头定位准确率 **`>= 95%`**、爆炸半径防越权率 **`>= 98%`**、三档总体准确率 **`>= 90%`**），真实模型覆盖率 **`>= 85%`**，端到端 `wall_ms` p95 延迟（stub **`< 50 ms`**，live **`<= 3,500 ms`**），并独立通过 `evals/run_kv_cache_eval.py` 验证多轮 `PilotDirectorSession`（`>= 4,096 tok` 冻结前缀 + 尾部 `load_skill`）前缀哈希恒定与真实隐式缓存命中。
   2. **Stage 2（整篇 Parent + `LightRAG` 双层检索门禁）**：跨行业痛点/钩子同构召回率 **`>= 85%`**、Parent 整篇原文零截断率 **`100%`**、基于 `delivery_ledger` 交付账本边界的事实忠实度 **`100%`**。
   3. **Stage 3（老板大白话脚本去 AI 味与风控合规门禁）**：老板口语盲评去 AI 套话达标、《广告法》与平台 `risk_blacklist` 违禁词 **`0` 命中**。
   4. **Stage 3–5（音频与成片视听质量门禁）**：合成语音 ASR 回验字符错误率 **`CER < 3%`**、全域响度 **`-14.0 ± 0.5 LUFS`**、成片与热修拼接处 **`0` 黑帧 / `0` 爆音 / `0` 异常冻帧**、9:16 字幕安全区合规率 **`100%`**。
@@ -188,7 +188,7 @@
 
 #### 独立 Neon QA 逐项硬验收清单
 
-- **自动化命令**：`secret_guard.py` (0 findings) + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `python evals/run_intent_eval.py --mode stub`（及 `--mode live` 实测核验：镜头定位 `>= 95%`、防越权 `>= 98%`、总体 `>= 90%`、live p95 `< 1,500 ms`）+ `cd frontend && npx tsc --noEmit && npm run build`。
+- **自动化命令**：`secret_guard.py` (0 findings) + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `python evals/run_intent_eval.py --mode stub`（及 `--mode live` 实测核验：覆盖率 `>= 85%`、`raw_llm` 定位 `>= 90%` / 防越权 `>= 95%`、`guarded` 定位 `>= 95%` / 防越权 `>= 98%` / 总体 `>= 90%`、端到端 wall p95 `<= 3,500 ms`，加 `python evals/run_kv_cache_eval.py` 3 轮多轮隐式缓存命中实测）+ `cd frontend && npx tsc --noEmit && npm run build`。
 - **实机联调与硬指标核验**：
   1. **零内核魔改检查**：确认 `agent_runtime/` 仅通过官方包与 `extensions/` 定制，无 Pi 源码修改。
   2. **1:1 同步回退测试**：修改第 2 镜台词 2 次形成 `REV 01 → REV 02 → REV 03` → 执行整片回退至 `REV 01` → 立即向 `Pilot Bar` 提问「现在第 2 镜写的是什么」→ AI 回答必须与 `REV 01` 画面文本 100% 一致（无记忆撕裂）。

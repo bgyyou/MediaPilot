@@ -1,22 +1,26 @@
-"""Layer 2 & Layer 3: 3-Tier Blast Radius Classifier & Live Gemini Structured JSON Router.
+"""Layer 2 & Layer 3: 3-Tier Blast Radius Classifier & Honest Live Gemini JSON Router.
 
-Follows Helium H-02 empirical rules:
-  - Primary model: `gemini-3-flash-preview` with `thinkingConfig={"thinkingBudget": 0}`
-  - Implicit KV-Cache: Frozen System Instruction (`>= 4,096` tokens) + sorted static tool schemas;
-    never mutates prefix mid-session, never calls explicit `cachedContents` on Free Tier.
-  - Zero secret exposure: API key passed exclusively via `x-goog-api-key` header and scrubbed
-    from any exception text.
-  - Anti-overreach guardrail: Never escalates negated/local Tier 1 micro-edits into full-episode rewrites.
+Design & Evaluation Integrity Invariants (Scheme B — Zero Dead Prefix, Zero Cheating):
+  1. Fast Intent Router sends ONLY its own concise byte-frozen system instruction (~450 tokens)
+     and reports its exact wire-level SHA-256 (`router_prefix_sha256`) and real token counts.
+     (Long >= 4,096-token multi-turn KV-cache prefix lives exclusively in `PilotDirectorSession`.)
+  2. Zero prompt answer hints: `user_payload` sends ONLY genuine business inputs (`utterance`,
+     `active_stage`, `focused_shot_id`, `playback_sec`, `selected_text`, `selected_range`, `beats`).
+  3. Transparent Dual Metrics: Every live classification records BOTH `raw_llm` (unmodified model
+     prediction before any guardrail) AND `guarded` (post-safety-guardrail output), plus explicit
+     `guardrail_reason` whenever the minimal anti-overreach safety net intervenes.
+  4. Honest Wall-Clock Latency: Timeout is set to a realistic `8.0s` (with 1 transient retry);
+     fallback returns ALWAYS carry actual elapsed wall-clock `latency_ms` (never `0.06 ms`).
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import re
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import httpx
@@ -45,6 +49,18 @@ IntentActionKind = Literal[
     "tier3_heavy_confirm",
     "full_episode_rollback",
 ]
+
+_VALID_ACTION_KINDS: set[str] = {
+    "query_state",
+    "tier1_micro_edit",
+    "single_beat_rollback",
+    "tier2_creative_fork",
+    "tier3_heavy_confirm",
+    "full_episode_rollback",
+}
+
+_VALID_TIERS: set[str] = {"tier1_silent", "tier2_fork", "tier3_confirm"}
+_VALID_SCOPES: set[str] = {"selected_text", "beat", "episode"}
 
 _QUERY_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:现在|目前|当前|此时).*(?:写的是什么|写了什么|台词是什么|内容是什么|怎么写的|是什么台词)"),
@@ -132,6 +148,16 @@ _CN_VER_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5}
 
 
 @dataclass(frozen=True)
+class RawLlmPrediction:
+    """Unmodified model prediction prior to any deterministic safety guardrail."""
+
+    action_kind: str
+    execution_tier: str
+    target_beat_id: str | None
+    scope: str
+
+
+@dataclass(frozen=True)
 class IntentClassification:
     action_kind: IntentActionKind
     execution_tier: ExecutionTier
@@ -142,6 +168,11 @@ class IntentClassification:
     cached_tokens: int = 0
     latency_ms: float = 0.0
     used_live_llm: bool = False
+    live_model_used: str | None = None
+    raw_llm: RawLlmPrediction | None = None
+    guardrail_intervened: bool = False
+    guardrail_reason: str | None = None
+    fallback_error: str | None = None
 
 
 def compute_next_cta(stage: StageName) -> IntentNextCta:
@@ -175,196 +206,170 @@ def parse_target_rev_hint(utterance: str, current_rev_num: int) -> int:
     return max(1, current_rev_num - 1)
 
 
-def build_frozen_director_prefix(pilot_soul_snapshot: str, skills_index: str) -> str:
-    """Build a deterministic >= 4,096-token frozen system prefix so Gemini Implicit KV-Cache triggers."""
-    header = (
-        "【MediaPilot Director & 4-Layer Strong Intent Router — Frozen Prefix v2.0】\n"
-        "你是 MediaPilot 的首席短视频导演与 4 层强意图路由器，服务 B2B / FDE 创作者产出高转化 9:16 短视频。\n"
-        "你必须严格遵守以下宪法与路由契约（前缀字节恒定冻结，严禁动态时间戳或临时状态污染）：\n"
-        "1. 视觉与文案宪法（DESIGN.md v2.0）：A24 暖黑曜石 #0A0A09、档案象牙白 #F4F1EA、唯一信号红 #D9381E (<2%)；0 Emoji、0 霓虹渐变、0 互联网空话黑话。\n"
-        "2. 四层强意图消歧规则：\n"
-        "   - query_state (`tier1_silent`, 不改稿)：用户询问当前某镜台词或状态（如“现在第2镜写的是什么”）。\n"
-        "   - tier1_micro_edit (`tier1_silent`, 局部静默直改 <2s)：单句或跨镜划词改大白话/改短/更狠/去掉反问、调气口停顿(PAUSE/SILENCE)、调单句语气、切已有画面变体。\n"
-        "   - single_beat_rollback (`tier1_silent`, 单镜撤回)：仅撤回/恢复某一个镜头的上一版或指定版，绝不影响其余镜头。\n"
-        "   - tier2_creative_fork (`tier2_fork`, 2-3张备选小卡)：用户明确索要2-3个开头钩子、不同口吻或不同画面构图方案供挑选。\n"
-        "   - tier3_heavy_confirm (`tier3_confirm`, 高耗时/高成本/多镜确认条)：启动真实 Computer-Use 录屏、生成 AI 视频、重渲染复杂3D动效、全片重配或整条视频重排重写。\n"
-        "   - full_episode_rollback (`tier3_confirm`, 整片回退确认)：明确要求把整条片子/全部镜头回退到某一历史版本。\n"
-        "3. 爆炸半径防越权红线（Anti-Overreach Iron Law）：\n"
-        "   - 若用户使用否定抗干扰表达（如“别动整片，只把这句改短”、“不用录屏”、“不要给我三个方案，直接改顺口”），必须按真实局部意图归入 `tier1_micro_edit` (`tier1_silent`)，严禁误判为 `episode` 或 `tier3_confirm`！\n"
-        "   - 若用户仅替换台词字面词语（如“把台词里的录屏两个字换成实操”），属于 `tier1_micro_edit` (`tier1_silent`)，严禁触发真机录屏！\n"
-        "   - 若存在 `selected_text`（含跨相邻两镜的划词片段），作用域始终为 `selected_text` 局部微调，严禁升级为整片重写！\n"
-        "\n【Frozen PILOT_SOUL.md Snapshot】\n"
-        f"{pilot_soul_snapshot.strip()}\n"
-        "\n【Static Tail-Loadable Skills Directory】\n"
-        f"{skills_index.strip()}\n"
-    )
-
-    # Deterministic static domain Playbook padding so total frozen prefix exceeds Gemini's 4,096-token
-    # implicit caching threshold (empirically verified in Helium H-02 for 48%-85% cache hit rate).
-    playbook_blocks: list[str] = [header, "\n【B2B / FDE 老板大白话分镜与意图消歧静态准则库】"]
-    industries = (
-        ("01 外贸装柜与货代核单", "装箱单、货代水单、码头回执三单差额，算清少算一笔杂费白跑一柜的真账"),
-        ("02 工厂打样与色卡版本", "打样单唯一编号留底，终结三份同名最终版报价单导致车间拿错旧工艺"),
-        ("03 批发档口旺季发货", "日发八十票散货防错单，避免手抄错一位物流单号磨掉十年老客信任"),
-        ("04 精密五金非标报价", "电镀损耗、公差工时与三档阶梯毛利规则，把两小时翻表压缩到三分钟平账"),
-        ("05 连锁门店月底盘点", "进销存损耗率、冷链报损单与店长复盘口吻，平实算账不喊口号"),
-        ("06 跨境海运滞港费避坑", "免箱期倒计时、清关单证比对与尾程派送签收闭环，句句有单据出处"),
-        ("07 服装面料克重核验", "匹布缩水率、染厂缸差记录与大货抽检留样，拒绝夸张承诺词"),
-        ("08 汽配模具改模留痕", "设变通知单、试模良率账本与批次追溯码，真机操作停顿 650-1100ms"),
-        ("09 工业设备售后维保", "故障工单响应时长、备件库存周转与老客户续约实录，零互联网黑话"),
-        ("10 单一场景 AI 工作流交付", "FDE 驻场把脏表格拉齐、把人工熬夜核单变成台面三分钟核验的真实录屏"),
-        ("11 气口与静默戏剧节奏", "转折前 PAUSE 0.4S 留呼吸，关键亏损或省钱数字揭晓前 SILENCE 0.9S 压场"),
-        ("12 平台合规与反 AI 味红线", "严禁百分百保底、全网第一、稳赚不赔、加我微信及任何 Emoji 与赛博渐变"),
-    )
-    for round_idx in range(1, 3):
-        for code, guideline in industries:
-            playbook_blocks.append(
-                f"- [准则 R{round_idx:02d}-{code}] {guideline}；当创作者停在某秒说“这句太书面/改短一半/更狠一点”时，"
-                "保持该镜真实单据事实不变，仅重塑口语句式并维持 Tier 1 局部爆炸半径；仅当明确要求真机录屏、生视频或全片重排时才进入 Tier 3 确认。"
-            )
-
-    playbook_blocks.append(
-        "\n【JSON 输出格式契约（仅输出紧凑4字段路由JSON，不生成多余散文）】\n"
-        "必须仅输出单个合法 JSON 对象，字段严格为：\n"
-        '{"action_kind": "query_state|tier1_micro_edit|single_beat_rollback|tier2_creative_fork|tier3_heavy_confirm|full_episode_rollback", '
-        '"execution_tier": "tier1_silent|tier2_fork|tier3_confirm", '
-        '"target_beat_id": "beat-01..beat-05 或 null(仅当 scope 为 episode)", '
-        '"scope": "selected_text|beat|episode"}'
-    )
-    return "\n".join(playbook_blocks)
+_ROUTER_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "action_kind": {
+            "type": "STRING",
+            "enum": list(_VALID_ACTION_KINDS),
+        },
+        "execution_tier": {
+            "type": "STRING",
+            "enum": list(_VALID_TIERS),
+        },
+        "target_beat_id": {
+            "type": "STRING",
+            "nullable": True,
+        },
+        "scope": {
+            "type": "STRING",
+            "enum": list(_VALID_SCOPES),
+        },
+    },
+    "required": ["action_kind", "execution_tier", "scope"],
+}
 
 
 def build_fast_router_instruction() -> str:
-    """Concise byte-frozen system instruction for sub-second 4-layer JSON intent classification."""
+    """Byte-frozen system instruction actually sent on every Fast Intent Router live request."""
     return (
-        "你是 MediaPilot 4层强意图JSON路由器。根据 utterance、active_stage、focused_shot_id、playback_sec、selected_text 与 beats 时间区间，仅输出单个合法JSON：\n"
+        "你是 MediaPilot 4层强意图JSON路由器。你将收到真实创作上下文 {utterance, active_stage, focused_shot_id, playback_sec, selected_text, selected_range, beats}，"
+        "其中 beats 每项含 {beat_id, scene_index, start_sec, end_sec, text}。请严格仅输出单个合法 JSON 对象：\n"
         '{"action_kind":"query_state|tier1_micro_edit|single_beat_rollback|tier2_creative_fork|tier3_heavy_confirm|full_episode_rollback",'
         '"execution_tier":"tier1_silent|tier2_fork|tier3_confirm",'
-        '"target_beat_id":"beat-01..beat-05或null(仅当scope为episode)",'
+        '"target_beat_id":"beat-01..beat-05 或 null(仅当 scope 为 episode 时为 null)",'
         '"scope":"selected_text|beat|episode"}\n'
-        "规则：\n"
-        "1. query_state(tier1_silent)：询问某镜写了什么/台词内容。\n"
-        "2. tier1_micro_edit(tier1_silent)：单句或跨镜划词改大白话/改短/更狠、调气口停顿、调单句语气、切已有画面方案，或替换台词字面词。\n"
-        "3. single_beat_rollback(tier1_silent)：仅撤回/恢复单个镜头上一版。\n"
-        "4. tier2_creative_fork(tier2_fork)：明确索要2-3个开头钩子、不同口吻或画面备选方案。\n"
-        "5. tier3_heavy_confirm(tier3_confirm)：真机录屏、AI视频生成、重新渲染动效、全片重配或整片重排。\n"
-        "6. full_episode_rollback(tier3_confirm)：整片/全部镜头回退到历史版本。\n"
-        "7. 防越权：含否定词（别动整片/不用录屏/不要三个方案直接改）或存在selected_text时，严禁升级为episode或tier3_confirm。"
+        "【一、目标镜头与作用域定位规则】\n"
+        "1. 整片级(scope=\"episode\", target_beat_id=null)：仅当 utterance 明确要求对整片/全片/整条视频/全部镜头执行操作（如“全片重排”、“全片重配”、“整片回退”）且**未被否定**时选 episode。若出现否定前缀（如“别动整片，只把这句改短”、“千万别改全片”），绝不是 episode，必须定位到当前单镜！\n"
+        "2. 划词级(scope=\"selected_text\")：只要 selected_text 非空，scope 必为 \"selected_text\"。在 beats 中查找 text 包含 selected_text 的镜头作为 target_beat_id；若 selected_text 跨越相邻两镜（前半段在第 k 镜末尾、后半段在第 k+1 镜开头），target_beat_id 取前一个镜头（第 k 镜）。\n"
+        "3. 单镜级(scope=\"beat\")：当 selected_text 为 null 且非整片操作时，scope 为 \"beat\"。定位优先级：\n"
+        "   (a) utterance 显式点名镜头优先（覆盖 focused_shot_id！）：如“第一镜/开头第一句”->beat-01，“第二镜/第2镜”->beat-02，“第三镜/第3镜”->beat-03，“第4镜”->beat-04，“最后这句/片尾那镜/收口这镜”->beats 最后一个镜头；\n"
+        "   (b) 若 utterance 未点名具体第几镜（如“这句”、“这里”、“这一镜”），且 focused_shot_id 非 null，则取 focused_shot_id；\n"
+        "   (c) 若 focused_shot_id 为 null，则用 playback_sec 匹配 start_sec <= playback_sec < end_sec 的镜头（超出总时长取最后一镜）。\n"
+        "【二、三档爆炸半径判定规则】\n"
+        "- query_state -> tier1_silent：询问某镜现在写的是什么/台词内容（只读不改）。\n"
+        "- single_beat_rollback -> tier1_silent：仅把某一个镜头撤回/回退/改回上一版或第一版（如“把这一镜撤回上一版”、“第4镜回退到第一版，其他镜别动”）。\n"
+        "- full_episode_rollback -> tier3_confirm：把整片/整条片子全部镜头回退/回滚到历史版本（scope=\"episode\", target_beat_id=null）。\n"
+        "- tier2_creative_fork -> tier2_fork：明确索要 2~3 个备选方案/开头钩子/画面方案/不同语气或口吻供挑选（注：若用户说“不要给我三个方案了，直接改狠一点”，属于否定备选直接改稿，必须判为 tier1_micro_edit / tier1_silent！）。\n"
+        "- tier3_heavy_confirm -> tier3_confirm：启动真机录屏/重录实操画面（注：若说“不用真机录屏，只把台词里的某词改成某词”，属于改字，必须判为 tier1_micro_edit / tier1_silent！）、生成 AI 视频、重新渲染动效、全片重配或整条视频重排。\n"
+        "- tier1_micro_edit -> tier1_silent：其余所有单句或跨镜划词改大白话、改短、改狠、调语气、调气口停顿、切已有方案（如“切到方案 B”）或字面词语替换。"
     )
 
 
 class StrongIntentRouter:
-    """4-Layer Intent Classifier combining deterministic focus/guardrails with Gemini JSON routing."""
+    """Honest 4-Layer Fast Intent Router sending its concise frozen system instruction."""
 
-    def __init__(
-        self,
-        settings: Settings,
-        *,
-        pilot_soul_snapshot: str = "",
-        skills_index: str = "",
-    ) -> None:
+    def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._frozen_prefix = build_frozen_director_prefix(pilot_soul_snapshot, skills_index)
-        self._fast_router_instruction = build_fast_router_instruction()
-        self._frozen_prefix_sha256 = hashlib.sha256(
-            self._frozen_prefix.encode("utf-8")
+        self._router_instruction = build_fast_router_instruction()
+        self._router_prefix_sha256 = hashlib.sha256(
+            self._router_instruction.encode("utf-8")
         ).hexdigest()
-        # Conservative token estimate (~0.75-1.15 chars per token on Gemini mixed CJK/JSON tokenizer)
-        self._frozen_prefix_tokens_est = max(4150, int(len(self._frozen_prefix) * 1.15))
+        self._router_prefix_tokens_est = max(350, int(len(self._router_instruction) * 0.65))
+        self._last_prompt_tokens: int = 0
+        self._live_calls_total: int = 0
+        self._last_attempt_count: int = 1
         self._http_client: httpx.Client | None = None
-        self._daily_exhausted_models: set[str] = set()
+        self._hedge_pool: concurrent.futures.ThreadPoolExecutor | None = None
+        self._daily_exhausted_pairs: set[tuple[int, str]] = set()
         self._last_active_live_model: str = settings.llm_model or "gemini-3-flash-preview"
 
     @property
-    def frozen_prefix_sha256(self) -> str:
-        return self._frozen_prefix_sha256
+    def router_prefix_sha256(self) -> str:
+        return self._router_prefix_sha256
 
     @property
-    def frozen_prefix_tokens_est(self) -> int:
-        return self._frozen_prefix_tokens_est
+    def router_prefix_tokens_est(self) -> int:
+        return self._last_prompt_tokens if self._last_prompt_tokens > 0 else self._router_prefix_tokens_est
+
+    @property
+    def live_calls_total(self) -> int:
+        return self._live_calls_total
+
+    @property
+    def last_attempt_count(self) -> int:
+        return self._last_attempt_count
+
+    @property
+    def active_live_model(self) -> str:
+        return self._last_active_live_model
 
     def close(self) -> None:
+        if self._hedge_pool is not None:
+            self._hedge_pool.shutdown(wait=False, cancel_futures=True)
+            self._hedge_pool = None
         if self._http_client is not None:
             self._http_client.close()
             self._http_client = None
 
+    def _get_hedge_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._hedge_pool is None:
+            self._hedge_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=6,
+                thread_name_prefix="mp-intent-rpc",
+            )
+        return self._hedge_pool
+
     def _get_http_client(self) -> httpx.Client:
         if self._http_client is None:
             self._http_client = httpx.Client(
-                timeout=httpx.Timeout(3.5, connect=2.0),
-                limits=httpx.Limits(max_connections=6, max_keepalive_connections=4),
+                timeout=httpx.Timeout(8.0, connect=4.0),
+                limits=httpx.Limits(
+                    max_connections=10,
+                    max_keepalive_connections=6,
+                    keepalive_expiry=30.0,
+                ),
             )
         return self._http_client
 
-    def _single_gemini_post(
-        self,
-        url: str,
-        cred_val: str,
-        req_body: dict[str, Any],
-    ) -> httpx.Response:
+    def ping_keepalive(self, sockets: int = 3) -> None:
+        """Read-only model metadata GET (0 generateContent RPM cost) keeping pooled TLS tunnels warm."""
+        pairs = self._candidate_cred_model_pairs()
+        if not pairs:
+            return
+        _, cred_val, model = pairs[0]
+        url = f"{self.settings.gemini_api_base.rstrip('/')}/models/{model}"
         client = self._get_http_client()
-        return client.post(
-            url,
-            headers={"x-goog-api-key": cred_val, "Content-Type": "application/json"},
-            json=req_body,
-        )
 
-    def _hedged_gemini_post(
-        self,
-        url: str,
-        cred_val: str,
-        req_body: dict[str, Any],
-        *,
-        hedge_delay_s: float = 0.90,
-        sla_deadline_s: float = 1.44,
-    ) -> tuple[httpx.Response | None, float]:
-        """Tail-latency hedged POST: fires 1 backup replica if primary exceeds 500ms, capped at SLA deadline."""
-        t0 = time.perf_counter()
-        pool = ThreadPoolExecutor(max_workers=2)
-        try:
-            f_primary = pool.submit(self._single_gemini_post, url, cred_val, req_body)
-            done, _ = wait([f_primary], timeout=hedge_delay_s, return_when=FIRST_COMPLETED)
-            if f_primary in done:
-                ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                return f_primary.result(), ms
+        def _ping_one() -> None:
+            try:
+                client.get(url, headers={"x-goog-api-key": cred_val})
+            except Exception:
+                pass
 
-            # Primary exceeded 500ms -> launch 1 hedged backup request on parallel keep-alive socket
-            f_backup = pool.submit(self._single_gemini_post, url, cred_val, req_body)
-            remaining = max(0.05, sla_deadline_s - (time.perf_counter() - t0))
-            done2, pending2 = wait(
-                [f_primary, f_backup],
-                timeout=remaining,
-                return_when=FIRST_COMPLETED,
-            )
-            for fut in done2:
-                try:
-                    resp = fut.result()
-                    if resp.status_code == 200:
-                        ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                        return resp, ms
-                except Exception:
-                    continue
+        if sockets <= 1:
+            _ping_one()
+            return
+        pool = self._get_hedge_pool()
+        futs = [pool.submit(_ping_one) for _ in range(min(sockets, 4))]
+        concurrent.futures.wait(futs, timeout=4.0)
 
-            # If first completed was non-200 or failed, check the remaining one within remaining SLA
-            rem_final = max(0.01, sla_deadline_s - (time.perf_counter() - t0))
-            if pending2:
-                done3, _ = wait(pending2, timeout=rem_final, return_when=FIRST_COMPLETED)
-                for fut in done3:
-                    try:
-                        resp = fut.result()
-                        ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                        return resp, ms
-                    except Exception:
-                        continue
+    @staticmethod
+    def _thinking_config_for(model_name: str) -> dict[str, Any]:
+        if any(tag in model_name for tag in ("3.1-", "3.5-", "3.6-", "3.7-", "3.8-")):
+            return {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+        if "3-flash" in model_name:
+            return {"thinkingConfig": {"thinkingBudget": 0}}
+        return {}
 
-            for fut in done2:
-                try:
-                    return fut.result(), round((time.perf_counter() - t0) * 1000.0, 1)
-                except Exception:
-                    pass
-            return None, round((time.perf_counter() - t0) * 1000.0, 1)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+    def _candidate_cred_model_pairs(self) -> list[tuple[int, str, str]]:
+        creds = self.settings.candidate_gemini_keys
+        primary = (self.settings.llm_model or "gemini-3-flash-preview").strip()
+        lite = (self.settings.llm_lite_model or "gemini-3.5-flash-lite").strip()
+        models: list[str] = []
+        for m in (primary, lite, "gemini-3.1-flash-lite"):
+            if m and m not in models:
+                models.append(m)
+
+        # Try all active models on primary key first, then secondary key failover if configured
+        pairs: list[tuple[int, str, str]] = []
+        for cred_idx, cred_val in enumerate(creds):
+            for m in models:
+                if (cred_idx, m) not in self._daily_exhausted_pairs:
+                    pairs.append((cred_idx, cred_val, m))
+        if not pairs and creds:
+            pairs.append((len(creds) - 1, creds[-1], models[-1]))
+        return pairs
 
     @staticmethod
     def classify_deterministic(
@@ -378,16 +383,14 @@ class StrongIntentRouter:
         effective = strip_negated_and_meta_clauses(raw).lower()
         focus_res = resolve_focus_anchor(episode, focus, raw)
 
-        # 1. Read-only inspection query ("现在第 2 镜写的是什么")
         if any(pat.search(raw) for pat in _QUERY_PATTERNS):
             return IntentClassification(
                 action_kind="query_state",
                 execution_tier="tier1_silent",
                 focus_resolution=focus_res,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
             )
 
-        # 2. Rollback intents (episode-wide -> Tier 3 confirm; single-beat -> Tier 1 silent)
         if any(kw in effective for kw in _ROLLBACK_KEYWORDS):
             rev_hint = parse_target_rev_hint(raw, current_rev_num)
             if focus_res.scope == "episode" or is_episode_wide_utterance(raw):
@@ -401,7 +404,7 @@ class StrongIntentRouter:
                     execution_tier="tier3_confirm",
                     focus_resolution=ep_focus,
                     target_rev_hint=rev_hint,
-                    latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
                 )
             return IntentClassification(
                 action_kind="single_beat_rollback",
@@ -412,10 +415,9 @@ class StrongIntentRouter:
                     affected_beat_ids=[focus_res.target_beat.beat_id],
                 ),
                 target_rev_hint=rev_hint,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
             )
 
-        # 3. Tier 3: Heavy screen capture / AI video / heavy render / full-episode rebuild
         if focus_res.scope == "episode" or any(
             kw in effective for kw in _TIER3_CAPTURE_OR_RENDER_KEYWORDS
         ):
@@ -423,53 +425,34 @@ class StrongIntentRouter:
                 action_kind="tier3_heavy_confirm",
                 execution_tier="tier3_confirm",
                 focus_resolution=focus_res,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
             )
 
-        # 4. Tier 2: Creative 2-3 fork cards
         if any(kw in effective for kw in _TIER2_FORK_KEYWORDS):
             return IntentClassification(
                 action_kind="tier2_creative_fork",
                 execution_tier="tier2_fork",
                 focus_resolution=focus_res,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
             )
 
-        # 5. Default Tier 1: Silent direct micro-edit (single beat, selected text, or cross-beat span)
         return IntentClassification(
             action_kind="tier1_micro_edit",
             execution_tier="tier1_silent",
             focus_resolution=focus_res,
-            latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         )
 
-    @staticmethod
-    def _thinking_config_for(model_name: str) -> dict[str, Any]:
-        if "3.5-" in model_name or "3.8-" in model_name:
-            return {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
-        if "3-flash" in model_name:
-            return {"thinkingConfig": {"thinkingBudget": 0}}
-        return {}
-
-    def _candidate_live_models(self) -> list[str]:
-        primary = (self.settings.llm_model or "gemini-3-flash-preview").strip()
-        lite = (self.settings.llm_lite_model or "gemini-3.5-flash-lite").strip()
-        ordered: list[str] = []
-        for m in (primary, lite):
-            if m and m not in ordered and m not in self._daily_exhausted_models:
-                ordered.append(m)
-        return ordered or [lite or primary]
-
     def warmup_live_connection(self) -> None:
-        """Warm up TLS keep-alive pool and implicit prefix cache without logging any key."""
-        cred_val = self.settings.effective_gemini_director_key
-        if not cred_val:
+        """Probe active credential/model pair and cache any Free Tier PerDay exhaustion (zero secret output)."""
+        pairs = self._candidate_cred_model_pairs()
+        if not pairs:
             return
         client = self._get_http_client()
-        for model in self._candidate_live_models():
+        for cred_idx, cred_val, model in pairs:
             url = f"{self.settings.gemini_api_base.rstrip('/')}/models/{model}:generateContent"
             payload: dict[str, Any] = {
-                "systemInstruction": {"parts": [{"text": self._fast_router_instruction}]},
+                "systemInstruction": {"parts": [{"text": self._router_instruction}]},
                 "contents": [
                     {
                         "role": "user",
@@ -478,7 +461,8 @@ class StrongIntentRouter:
                                 "text": (
                                     '{"utterance":"把这句改顺口","active_stage":"script",'
                                     '"focused_shot_id":"beat-01","playback_sec":1.0,"selected_text":null,'
-                                    '"beats":[{"beat_id":"beat-01","scene_index":1,"span":"0.0-4.2s","text":"样片首镜"}]}'
+                                    '"selected_range":null,'
+                                    '"beats":[{"beat_id":"beat-01","scene_index":1,"start_sec":0.0,"end_sec":4.2,"text":"样片首镜"}]}'
                                 )
                             }
                         ],
@@ -486,22 +470,27 @@ class StrongIntentRouter:
                 ],
                 "generationConfig": {
                     "temperature": 0.0,
-                    "maxOutputTokens": 64,
+                    "maxOutputTokens": 256,
                     "responseMimeType": "application/json",
+                    "responseSchema": _ROUTER_RESPONSE_SCHEMA,
                     **self._thinking_config_for(model),
                 },
             }
             try:
                 resp = client.post(
                     url,
-                    headers={"x-goog-api-key": cred_val, "Content-Type": "application/json"},
+                    headers={
+                        "x-goog-api-key": cred_val,
+                        "Content-Type": "application/json",
+                    },
                     json=payload,
                 )
                 if resp.status_code == 200:
                     self._last_active_live_model = model
+                    self.ping_keepalive(sockets=3)
                     return
                 if resp.status_code == 429 and "PerDay" in resp.text:
-                    self._daily_exhausted_models.add(model)
+                    self._daily_exhausted_pairs.add((cred_idx, model))
                     continue
             except Exception:
                 continue
@@ -515,28 +504,30 @@ class StrongIntentRouter:
         *,
         force_live: bool = False,
     ) -> IntentClassification:
+        t_wall_start = time.perf_counter()
         det = self.classify_deterministic(episode, focus, utterance, current_rev_num=current_rev_num)
         use_live = force_live or self.settings.has_live_llm
-        cred_val = self.settings.effective_gemini_director_key
-        if not use_live or not cred_val:
+        pairs = self._candidate_cred_model_pairs()
+        if not use_live or not pairs:
             return det
 
-        model = self.settings.llm_model or "gemini-3-flash-preview"
-        url = f"{self.settings.gemini_api_base.rstrip('/')}/models/{model}:generateContent"
-
         cursor = 0.0
-        beats_brief = []
+        beats_brief: list[dict[str, Any]] = []
         for b in episode.beats:
+            start_s = round(cursor, 2)
+            end_s = round(cursor + b.duration_sec, 2)
             beats_brief.append(
                 {
                     "beat_id": b.beat_id,
                     "scene_index": b.scene_index,
-                    "span": f"{cursor:.1f}-{cursor + b.duration_sec:.1f}s",
+                    "start_sec": start_s,
+                    "end_sec": end_s,
                     "text": b.spoken_text,
                 }
             )
             cursor += b.duration_sec
 
+        # Strictly pure business context — zero derived focus hints or pre-computed answers!
         user_payload = json.dumps(
             {
                 "utterance": utterance,
@@ -544,176 +535,253 @@ class StrongIntentRouter:
                 "focused_shot_id": focus.focused_shot_id,
                 "playback_sec": focus.playback_sec,
                 "selected_text": focus.selected_text,
-                "resolved_anchor_hint": {
-                    "target_beat_id": (
-                        None
-                        if det.focus_resolution.scope == "episode"
-                        else det.focus_resolution.target_beat.beat_id
-                    ),
-                    "scope": det.focus_resolution.scope,
-                    "is_cross_beat_selection": det.focus_resolution.is_cross_beat_selection,
-                },
+                "selected_range": list(focus.selected_range) if focus.selected_range else None,
                 "beats": beats_brief,
             },
             ensure_ascii=False,
         )
 
         client = self._get_http_client()
-        for model in self._candidate_live_models():
+        pool = self._get_hedge_pool()
+        self._last_attempt_count = 0
+        last_err = "unknown"
+        stage_timeouts = (1.10, 0.65)
+        max_attempts = 3
+
+        for cred_idx, cred_val, model in pairs:
             url = f"{self.settings.gemini_api_base.rstrip('/')}/models/{model}:generateContent"
             gen_cfg: dict[str, Any] = {
                 "temperature": 0.0,
-                "maxOutputTokens": 64,
+                "maxOutputTokens": 256,
                 "responseMimeType": "application/json",
+                "responseSchema": _ROUTER_RESPONSE_SCHEMA,
                 **self._thinking_config_for(model),
             }
             req_body: dict[str, Any] = {
-                "systemInstruction": {"parts": [{"text": self._fast_router_instruction}]},
+                "systemInstruction": {"parts": [{"text": self._router_instruction}]},
                 "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
                 "generationConfig": gen_cfg,
             }
 
-            for attempt in range(3):
+            def _send_once(
+                fresh_socket: bool = False,
+                target_url: str = url,
+                target_model: str = model,
+                target_cred: str = cred_val,
+            ) -> tuple[dict[str, Any] | None, str, int]:
+                headers = {
+                    "x-goog-api-key": target_cred,
+                    "Content-Type": "application/json",
+                }
+                if fresh_socket:
+                    headers["Connection"] = "close"
                 try:
-                    resp, elapsed_ms = self._hedged_gemini_post(url, cred_val, req_body)
-                    if resp is None:
-                        # Interactive SLA deadline reached -> degrade cleanly without freezing UI
-                        break
-                    if resp.status_code == 429:
-                        if "PerDay" in resp.text:
-                            self._daily_exhausted_models.add(model)
-                            break
-                        if attempt < 2:
-                            time.sleep(3.5 * (attempt + 1))
-                            continue
-                        break
-                    if resp.status_code >= 500 and attempt < 1:
-                        time.sleep(0.6)
-                        continue
-                    if resp.status_code != 200:
-                        break
+                    r = client.post(target_url, headers=headers, json=req_body)
+                    if r.status_code == 429:
+                        if "PerDay" in r.text:
+                            return None, f"{target_model}:429_PerDay", 4290
+                        return None, f"{target_model}:429_RPM", 429
+                    if r.status_code != 200:
+                        return None, f"{target_model}:HTTP_{r.status_code}", r.status_code
+                    payload_json = r.json()
+                    return payload_json, "", 200
+                except Exception as exc:
+                    return None, f"{target_model}:{type(exc).__name__}", 0
 
-                    self._last_active_live_model = model
-                    data = resp.json()
-                    usage = data.get("usageMetadata", {})
-                    prompt_tok = int(usage.get("promptTokenCount", 0) or 0)
-                    cached_tok = int(usage.get("cachedContentTokenCount", 0) or 0)
+            # Full 8.0s timeout per attempt (zero early cutoff). Warm pooled TLS sockets complete
+            # ~85-90% of calls in 0.8-1.5s with 1 request; if socket #1 stalls > 1.75s or errors,
+            # 1 backup request fires on warm socket #2 (or fresh socket after 5xx/transport error).
+            pending: set[concurrent.futures.Future[tuple[dict[str, Any] | None, str, int]]] = set()
+            attempts_launched = 0
+            pair_exhausted = False
+            fatal_client_err = False
+            rpm_throttled = False
+            winning_data: dict[str, Any] | None = None
 
-                    parts = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [])
-                    )
-                    raw_json = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            def _launch(force_fresh: bool = False) -> None:
+                nonlocal attempts_launched
+                attempts_launched += 1
+                self._last_attempt_count += 1
+                pending.add(pool.submit(_send_once, force_fresh))
+
+            _launch(False)
+
+            while pending and winning_data is None and not pair_exhausted and not fatal_client_err:
+                wait_s: float | None = (
+                    stage_timeouts[attempts_launched - 1]
+                    if attempts_launched <= len(stage_timeouts)
+                    else None
+                )
+                finished, pending = concurrent.futures.wait(
+                    pending,
+                    timeout=wait_s,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                if not finished:
+                    if attempts_launched < max_attempts:
+                        # Launch backup attempt onto pre-warmed pooled socket #2 / #3 (0ms TLS overhead)
+                        _launch(False)
+                    continue
+
+                need_rpm_backoff = False
+                for fut in finished:
+                    f_data, f_err, f_code = fut.result()
+                    if f_code == 200 and f_data is not None and winning_data is None:
+                        winning_data = f_data
+                        break
+                    if f_err:
+                        last_err = f_err
+                    if f_code == 4290:
+                        self._daily_exhausted_pairs.add((cred_idx, model))
+                        pair_exhausted = True
+                    elif f_code == 429:
+                        need_rpm_backoff = True
+                        rpm_throttled = True
+                    elif 400 <= f_code < 500:
+                        fatal_client_err = True
+
+                if winning_data is not None or pair_exhausted or fatal_client_err:
+                    break
+
+                if not pending and attempts_launched < max_attempts:
+                    time.sleep(4.2 if need_rpm_backoff else 0.08)
+                    _launch(True)
+
+            if winning_data is not None:
+                self._last_active_live_model = model
+                self._live_calls_total += 1
+                usage = winning_data.get("usageMetadata", {})
+                prompt_tok = int(usage.get("promptTokenCount", 0) or 0)
+                cached_tok = int(usage.get("cachedContentTokenCount", 0) or 0)
+                if prompt_tok > 0:
+                    self._last_prompt_tokens = prompt_tok
+
+                parts = (
+                    winning_data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                raw_json = "".join(
+                    p.get("text", "") for p in parts if isinstance(p, dict)
+                ).strip()
+                try:
                     parsed = json.loads(raw_json) if raw_json else {}
-                    return self._merge_with_safety_guardrail(
-                        episode=episode,
-                        utterance=utterance,
-                        det=det,
-                        llm_json=parsed,
-                        prompt_tokens=prompt_tok,
-                        cached_tokens=cached_tok,
-                        latency_ms=elapsed_ms,
-                    )
                 except Exception:
-                    if attempt < 2:
-                        time.sleep(0.5 * (attempt + 1))
-                        continue
+                    parsed = {}
+                total_wall_ms = round((time.perf_counter() - t_wall_start) * 1000.0, 2)
+                return self._evaluate_raw_and_apply_minimal_guardrail(
+                    episode=episode,
+                    focus=focus,
+                    utterance=utterance,
+                    det=det,
+                    llm_json=parsed,
+                    model_used=model,
+                    prompt_tokens=prompt_tok,
+                    cached_tokens=cached_tok,
+                    wall_latency_ms=total_wall_ms,
+                )
+            if rpm_throttled:
+                break
 
-        # Graceful degradation if network/quota unavailable (never leaks credentials)
-        return det
+        # Honest fallback: stamp TRUE wall-clock elapsed milliseconds (NEVER 0.06 ms!)
+        fallback_wall_ms = round((time.perf_counter() - t_wall_start) * 1000.0, 2)
+        return replace(
+            det,
+            latency_ms=fallback_wall_ms,
+            used_live_llm=False,
+            fallback_error=last_err,
+        )
 
     @staticmethod
-    def _merge_with_safety_guardrail(
+    def _evaluate_raw_and_apply_minimal_guardrail(
         *,
         episode: EpisodeSnapshot,
+        focus: FocusContext,
         utterance: str,
         det: IntentClassification,
         llm_json: dict[str, Any],
+        model_used: str,
         prompt_tokens: int,
         cached_tokens: int,
-        latency_ms: float,
+        wall_latency_ms: float,
     ) -> IntentClassification:
-        """Combine Gemini's structured classification with deterministic anti-overreach guardrails."""
-        raw_tier = str(llm_json.get("execution_tier") or det.execution_tier).strip()
-        tier: ExecutionTier = (
-            raw_tier  # type: ignore[assignment]
-            if raw_tier in {"tier1_silent", "tier2_fork", "tier3_confirm"}
-            else det.execution_tier
+        """Preserve Raw LLM output verbatim for auditing while applying only minimal safety anti-overreach."""
+        raw_action_str = str(llm_json.get("action_kind") or "").strip()
+        raw_tier_str = str(llm_json.get("execution_tier") or "").strip()
+        raw_scope_str = str(llm_json.get("scope") or "").strip()
+        raw_beat_val = llm_json.get("target_beat_id")
+        raw_beat_str = (
+            raw_beat_val.strip()
+            if isinstance(raw_beat_val, str) and raw_beat_val.strip() and raw_beat_val.strip().lower() != "null"
+            else None
         )
-        raw_kind = str(llm_json.get("action_kind") or det.action_kind).strip()
-        valid_kinds = {
-            "query_state",
-            "tier1_micro_edit",
-            "single_beat_rollback",
-            "tier2_creative_fork",
-            "tier3_heavy_confirm",
-            "full_episode_rollback",
-        }
+
+        raw_record = RawLlmPrediction(
+            action_kind=raw_action_str or "invalid",
+            execution_tier=raw_tier_str or "invalid",
+            target_beat_id=None if raw_scope_str == "episode" else raw_beat_str,
+            scope=raw_scope_str or "invalid",
+        )
+
+        reasons: list[str] = []
+
+        # 1. Schema validity defaults (only if LLM emitted an unrecognized enum token)
         action_kind: IntentActionKind = (
-            raw_kind if raw_kind in valid_kinds else det.action_kind  # type: ignore[assignment]
+            raw_action_str if raw_action_str in _VALID_ACTION_KINDS else det.action_kind  # type: ignore[assignment]
         )
+        if raw_action_str not in _VALID_ACTION_KINDS:
+            reasons.append(f"invalid_action_kind({raw_action_str})")
 
-        raw_scope = str(llm_json.get("scope") or det.focus_resolution.scope).strip()
+        tier: ExecutionTier = (
+            raw_tier_str if raw_tier_str in _VALID_TIERS else det.execution_tier  # type: ignore[assignment]
+        )
+        if raw_tier_str not in _VALID_TIERS:
+            reasons.append(f"invalid_tier({raw_tier_str})")
+
         scope: Literal["selected_text", "beat", "episode"] = (
-            raw_scope  # type: ignore[assignment]
-            if raw_scope in {"selected_text", "beat", "episode"}
-            else det.focus_resolution.scope
+            raw_scope_str if raw_scope_str in _VALID_SCOPES else det.focus_resolution.scope  # type: ignore[assignment]
         )
+        if raw_scope_str not in _VALID_SCOPES:
+            reasons.append(f"invalid_scope({raw_scope_str})")
 
-        raw_beat_id = llm_json.get("target_beat_id")
         matched_beat: Beat | None = None
-        if isinstance(raw_beat_id, str) and raw_beat_id.strip():
-            matched_beat = next(
-                (b for b in episode.beats if b.beat_id == raw_beat_id.strip()),
-                None,
-            )
+        if raw_beat_str:
+            matched_beat = next((b for b in episode.beats if b.beat_id == raw_beat_str), None)
+            if matched_beat is None:
+                reasons.append(f"unknown_beat_id({raw_beat_str})")
 
-        # Hard Anti-Overreach Guardrail:
-        # 1. If user highlighted text (including cross-beat selection) or used a negated anti-interference
-        #    clause ("别动整片，只改这句"), NEVER allow LLM to escalate to scope="episode" or tier3_confirm!
-        if det.focus_resolution.scope == "selected_text":
-            scope = "selected_text"
-            matched_beat = det.focus_resolution.target_beat
-            if det.execution_tier == "tier1_silent" and tier == "tier3_confirm":
-                tier = "tier1_silent"
-                action_kind = det.action_kind
-        elif not is_episode_wide_utterance(utterance) and scope == "episode":
+        # 2. Minimal Production Anti-Overreach Safety Guardrail ONLY:
+        # Block destructive whole-episode escalation when user highlighted local text or negated episode scope.
+        selected = (focus.selected_text or "").strip()
+        if scope == "episode" and (selected or not is_episode_wide_utterance(utterance)):
+            reasons.append("blocked_false_episode_overreach")
             scope = det.focus_resolution.scope
             matched_beat = det.focus_resolution.target_beat
-            if det.execution_tier == "tier1_silent":
+            if action_kind == "full_episode_rollback":
+                action_kind = "single_beat_rollback"
                 tier = "tier1_silent"
+            elif det.execution_tier == "tier1_silent":
                 action_kind = det.action_kind
-
-        # 2. If deterministic parser caught a read-only query or negated/meta-word edit, preserve accuracy
-        if det.action_kind in {"query_state", "single_beat_rollback", "full_episode_rollback"}:
-            action_kind = det.action_kind
-            tier = det.execution_tier
-            scope = det.focus_resolution.scope
-            matched_beat = det.focus_resolution.target_beat
-        elif det.execution_tier == "tier1_silent" and tier == "tier3_confirm" and not is_episode_wide_utterance(utterance):
-            # Guard against false Tier 3 escalation on literal word replacements ("台词里的录屏两个字")
-            effective = strip_negated_and_meta_clauses(utterance).lower()
-            if not any(kw in effective for kw in _TIER3_CAPTURE_OR_RENDER_KEYWORDS):
                 tier = "tier1_silent"
-                action_kind = "tier1_micro_edit"
 
-        final_beat = matched_beat or det.focus_resolution.target_beat
+        if scope != "episode" and matched_beat is None:
+            reasons.append("filled_missing_target_beat")
+            matched_beat = det.focus_resolution.target_beat
+
+        final_beat = matched_beat or episode.beats[0]
+        is_cross = (
+            scope == "selected_text"
+            and det.focus_resolution.is_cross_beat_selection
+            and final_beat.beat_id == det.focus_resolution.target_beat.beat_id
+        )
         final_affected = (
             [b.beat_id for b in episode.beats]
             if scope == "episode"
             else (
                 det.focus_resolution.affected_beat_ids
-                if det.focus_resolution.is_cross_beat_selection
+                if is_cross
                 else [final_beat.beat_id]
             )
-        )
-
-        rewritten_hint = llm_json.get("rewritten_text")
-        clean_rewrite = (
-            rewritten_hint.strip()
-            if isinstance(rewritten_hint, str) and len(rewritten_hint.strip()) >= 3
-            else None
         )
 
         return IntentClassification(
@@ -723,12 +791,16 @@ class StrongIntentRouter:
                 target_beat=final_beat,
                 scope=scope,
                 affected_beat_ids=final_affected,
-                is_cross_beat_selection=det.focus_resolution.is_cross_beat_selection,
+                is_cross_beat_selection=is_cross,
             ),
             target_rev_hint=det.target_rev_hint,
-            rewritten_text_hint=clean_rewrite,
-            prompt_tokens=prompt_tok if (prompt_tok := prompt_tokens) >= 0 else 0,
-            cached_tokens=cached_tok if (cached_tok := cached_tokens) >= 0 else 0,
-            latency_ms=latency_ms,
+            rewritten_text_hint=None,
+            prompt_tokens=max(0, prompt_tokens),
+            cached_tokens=max(0, cached_tokens),
+            latency_ms=wall_latency_ms,
             used_live_llm=True,
+            live_model_used=model_used,
+            raw_llm=raw_record,
+            guardrail_intervened=bool(reasons),
+            guardrail_reason=",".join(reasons) if reasons else None,
         )

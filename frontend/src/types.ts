@@ -292,6 +292,10 @@ export interface HealthResponse {
 
 export interface KVCacheTelemetry {
   cache_mode: string;
+  router_prefix_sha256?: string;
+  router_prefix_tokens_est?: number;
+  router_live_calls?: number;
+  router_active_model?: string;
   frozen_prefix_sha256: string;
   frozen_prefix_tokens_est: number;
   prefix_frozen_across_turns: boolean;

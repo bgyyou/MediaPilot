@@ -374,14 +374,13 @@ export function DeveloperDrawer({
 
         {/* TAB 2: Context & Skills */}
         {tab === 'context_skills' && (
-          <div className="space-y-5">
-            <div
-              data-testid="kv-cache-telemetry-card"
-              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[11px] leading-6"
-            >
+          <div className="space-y-4">
+            {/* Runtime & Bridge Summary */}
+            <div className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[11px] leading-6">
               <p className="text-ivory">
                 LLM · {runtimeStatus?.llm_provider ?? 'gemini'} /{' '}
-                {runtimeStatus?.llm_model ?? 'gemini-3-flash-preview'}
+                {runtimeStatus?.llm_model ?? 'gemini-3-flash-preview'} (fallback:{' '}
+                {runtimeStatus?.llm_lite_model ?? 'gemini-3.5-flash-lite'})
               </p>
               <p className="text-editorial">
                 Embedding · {runtimeStatus?.embedding_provider ?? 'gemini'} /{' '}
@@ -392,6 +391,41 @@ export function DeveloperDrawer({
                 Bridge · {runtimeStatus?.runtime_bridge ?? 'deterministic_stub'} (
                 {piRpc?.mode ?? 'offline_stub'} · restarts:{piRpc?.restart_count ?? 0})
               </p>
+              <p className="text-telemetry">
+                Credentials Loaded ·{' '}
+                {runtimeStatus?.credentials_configured ? 'yes (redacted)' : 'no (offline)'}
+              </p>
+            </div>
+
+            {/* Pipeline 1: Fast Intent Router (Short Wire-Sent Frozen Instruction) */}
+            <div
+              data-testid="fast-router-telemetry-card"
+              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[10.5px] leading-5"
+            >
+              <p className="telemetry-label mb-1 text-[10px] text-ivory">
+                1. FAST INTENT ROUTER (SHORT WIRE-SENT PREFIX)
+              </p>
+              <p className="truncate text-editorial" data-testid="router-prefix-hash">
+                Router SHA-256 ·{' '}
+                {kvCache?.router_prefix_sha256
+                  ? `${kvCache.router_prefix_sha256.slice(0, 20)}...`
+                  : 'pending'}
+              </p>
+              <p className="text-telemetry">
+                Wire Size · ~{kvCache?.router_prefix_tokens_est ?? 450} tok · Active:{' '}
+                {kvCache?.router_active_model ?? 'gemini-3-flash-preview'} · Live Calls:{' '}
+                {kvCache?.router_live_calls ?? 0}
+              </p>
+            </div>
+
+            {/* Pipeline 2: Multi-Turn Director Session (>= 4,096 tok Implicit KV-Cache) */}
+            <div
+              data-testid="kv-cache-telemetry-card"
+              className="border border-[rgba(244,241,234,0.12)] bg-obsidian p-3 font-mono text-[10.5px] leading-5"
+            >
+              <p className="telemetry-label mb-1 text-[10px] text-ivory">
+                2. DIRECTOR MULTI-TURN SESSION (&gt;= 4,096 TOK IMPLICIT CACHE)
+              </p>
               <p className="truncate text-ivory" data-testid="frozen-prefix-hash">
                 Prefix SHA-256 ·{' '}
                 {kvCache?.frozen_prefix_sha256
@@ -401,16 +435,16 @@ export function DeveloperDrawer({
               <p className="text-editorial">
                 Prefix Invariant ·{' '}
                 {kvCache?.prefix_frozen_across_turns !== false
-                  ? `FROZEN (~${kvCache?.frozen_prefix_tokens_est ?? 4200} tok)`
+                  ? `FROZEN (~${kvCache?.frozen_prefix_tokens_est ?? 9800} tok)`
                   : 'DRIFT DETECTED'}
               </p>
               <p className="text-editorial" data-testid="kv-cache-hit-stats">
-                Implicit Cache Hit · {(kvCache?.last_cache_hit_pct ?? 0).toFixed(1)}% (avg{' '}
+                Implicit Cache Hit · {(kvCache?.last_cache_hit_pct ?? 0).toFixed(1)}% (post-warmup avg{' '}
                 {(kvCache?.avg_cache_hit_pct ?? 0).toFixed(1)}% · turns:{kvCache?.turn_count ?? 0})
               </p>
               <p className="text-telemetry">
-                Credentials Loaded ·{' '}
-                {runtimeStatus?.credentials_configured ? 'yes (redacted)' : 'no (offline)'}
+                Tokens Cached · {kvCache?.cached_tokens_total ?? 0} /{' '}
+                {kvCache?.prompt_tokens_total ?? 0} · soul_deltas:{kvCache?.soul_delta_count ?? 0}
               </p>
             </div>
 

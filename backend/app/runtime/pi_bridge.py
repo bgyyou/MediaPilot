@@ -19,6 +19,7 @@ from app.intent.distiller import TasteDistiller
 from app.intent.focus_anchor import resolve_focus_anchor
 from app.intent.router import IntentClassification, StrongIntentRouter, compute_next_cta
 from app.memory.store import MemoryStore
+from app.runtime.director_session import PilotDirectorSession
 from app.schemas import (
     Beat,
     BeatUpdateRequest,
@@ -149,6 +150,15 @@ class PiRuntimeBridge(ABC):
         """Lazy-load a specialist skill at conversation tail without mutating frozen prefix."""
 
     @abstractmethod
+    def run_director_turn(
+        self,
+        prompt: str,
+        *,
+        tail_skill_id: str | None = None,
+    ) -> dict[str, object]:
+        """Execute a multi-turn Director session step against the >= 4,096-tok frozen prefix."""
+
+    @abstractmethod
     def notify_soul_updated(self, new_soul_content: str) -> None:
         """Record a mid-session <soul_delta> at tail without invalidating frozen KV-cache prefix."""
 
@@ -184,24 +194,20 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         self.distiller = TasteDistiller(memory)
 
         soul_boot = self.memory.read(MemoryTier.SOUL).content
-        self.intent_router = StrongIntentRouter(
-            self.settings,
+        self.intent_router = StrongIntentRouter(self.settings)
+        self.director_session = PilotDirectorSession(
+            settings=self.settings,
+            skills=self.skills,
             pilot_soul_snapshot=soul_boot,
-            skills_index=self.skills.static_catalog_index_text(),
         )
 
-        self._boot_prefix_sha256: str = self.intent_router.frozen_prefix_sha256
-        self._prefix_invariant_ok: bool = True
-        self._loaded_tail_skills: list[str] = []
-        self._soul_delta_count: int = 0
-        self._prompt_tokens_total: int = 0
-        self._cached_tokens_total: int = 0
-        self._last_cache_hit_pct: float = 0.0
+        self._boot_prefix_sha256: str = self.director_session.director_prefix_sha256
         self._pending_confirms: dict[str, _PendingConfirmation] = {}
         self._turn_counter: int = 0
 
     def close(self) -> None:
         self.intent_router.close()
+        self.director_session.close()
 
     def _next_pi_entry_id(self) -> str:
         self._turn_counter += 1
@@ -212,12 +218,8 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         classification: IntentClassification,
         active_stage: StageName,
     ) -> None:
-        # Verify frozen prefix SHA-256 invariance on every single turn
-        current_sha = self.intent_router.frozen_prefix_sha256
-        if current_sha != self._boot_prefix_sha256:
-            self._prefix_invariant_ok = False
-
-        # Lazy-load stage-appropriate skill at tail if not yet loaded
+        _ = classification
+        # Lazy-load stage-appropriate skill at tail of Director session if not yet loaded
         stage_skill_map: dict[StageName, str] = {
             "topics": "owner_plain_speech",
             "script": "owner_plain_speech",
@@ -226,16 +228,8 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
             "reel": "ruthless_critic_audit",
         }
         auto_skill = stage_skill_map.get(active_stage, "owner_plain_speech")
-        if auto_skill not in self._loaded_tail_skills:
-            self._loaded_tail_skills.append(auto_skill)
-
-        if classification.prompt_tokens > 0:
-            self._prompt_tokens_total += classification.prompt_tokens
-            self._cached_tokens_total += classification.cached_tokens
-            self._last_cache_hit_pct = round(
-                (classification.cached_tokens / classification.prompt_tokens) * 100.0,
-                1,
-            )
+        if auto_skill not in self.director_session.loaded_tail_skills:
+            self.director_session.append_tail_skill(auto_skill)
 
     @staticmethod
     def classify_policy(utterance: str) -> BlastRadiusPolicy:
@@ -1053,43 +1047,68 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         )
 
     def load_tail_skill(self, skill_id: str) -> dict[str, object]:
-        skill = self.skills.get(skill_id)
-        if skill.skill_id not in self._loaded_tail_skills:
-            self._loaded_tail_skills.append(skill.skill_id)
-        # Verify prefix hash stayed invariant
-        if self.intent_router.frozen_prefix_sha256 != self._boot_prefix_sha256:
-            self._prefix_invariant_ok = False
+        return self.director_session.append_tail_skill(skill_id)
+
+    def run_director_turn(
+        self,
+        prompt: str,
+        *,
+        tail_skill_id: str | None = None,
+    ) -> dict[str, object]:
+        if self.settings.has_live_llm:
+            rec = self.director_session.run_live_turn(prompt, tail_skill_id=tail_skill_id)
+            return {
+                "mode": "live",
+                "turn_index": rec.turn_index,
+                "model": rec.model,
+                "latency_ms": rec.latency_ms,
+                "prompt_tokens": rec.prompt_tokens,
+                "cached_tokens": rec.cached_tokens,
+                "cache_hit_pct": rec.cache_hit_pct,
+                "prefix_sha256": rec.prefix_sha256_after,
+                "prefix_immutable": rec.prefix_immutable,
+                "loaded_tail_skills": rec.loaded_tail_skills,
+                "reply_preview": rec.reply_preview,
+            }
+        if tail_skill_id:
+            self.director_session.append_tail_skill(tail_skill_id)
+        self._turn_counter += 1
         return {
-            "skill_id": skill.skill_id,
-            "name": skill.name,
-            "delivery": "tail_tool_result",
-            "token_budget": skill.token_budget,
-            "frozen_prefix_sha256": self._boot_prefix_sha256,
-            "prefix_frozen_across_turns": self._prefix_invariant_ok,
+            "mode": "deterministic_offline",
+            "turn_index": self._turn_counter,
+            "model": "deterministic_stub",
+            "latency_ms": 0.1,
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "cache_hit_pct": 0.0,
+            "prefix_sha256": self.director_session.director_prefix_sha256,
+            "prefix_immutable": self.director_session.prefix_immutable,
+            "loaded_tail_skills": self.director_session.loaded_tail_skills,
+            "reply_preview": "离线模式已追加尾部技能并保持导演前缀不变。",
         }
 
     def notify_soul_updated(self, new_soul_content: str) -> None:
-        _ = new_soul_content
-        self._soul_delta_count += 1
+        self.director_session.append_soul_delta(new_soul_content)
 
     def get_kv_cache_telemetry(self) -> KVCacheTelemetry:
-        avg_pct = (
-            round((self._cached_tokens_total / self._prompt_tokens_total) * 100.0, 1)
-            if self._prompt_tokens_total > 0
-            else 0.0
-        )
+        ds = self.director_session.telemetry_summary()
+        live_turns = int(ds["turn_count"])  # type: ignore[arg-type]
         return KVCacheTelemetry(
-            cache_mode="gemini_implicit_frozen_prefix",
-            frozen_prefix_sha256=self._boot_prefix_sha256,
-            frozen_prefix_tokens_est=self.intent_router.frozen_prefix_tokens_est,
-            prefix_frozen_across_turns=self._prefix_invariant_ok,
-            turn_count=self._turn_counter,
-            loaded_tail_skills=list(self._loaded_tail_skills),
-            prompt_tokens_total=self._prompt_tokens_total,
-            cached_tokens_total=self._cached_tokens_total,
-            last_cache_hit_pct=self._last_cache_hit_pct,
-            avg_cache_hit_pct=avg_pct,
-            soul_delta_count=self._soul_delta_count,
+            cache_mode="scheme_b_dual_pipeline_implicit",
+            router_prefix_sha256=self.intent_router.router_prefix_sha256,
+            router_prefix_tokens_est=self.intent_router.router_prefix_tokens_est,
+            router_live_calls=self.intent_router.live_calls_total,
+            router_active_model=self.intent_router.active_live_model,
+            frozen_prefix_sha256=str(ds["director_prefix_sha256"]),
+            frozen_prefix_tokens_est=int(ds["director_prefix_tokens_est"]),  # type: ignore[arg-type]
+            prefix_frozen_across_turns=bool(ds["prefix_sha256_immutable"]),
+            turn_count=live_turns if live_turns > 0 else self._turn_counter,
+            loaded_tail_skills=list(ds["loaded_tail_skills"]),  # type: ignore[arg-type]
+            prompt_tokens_total=int(ds["prompt_tokens_total"]),  # type: ignore[arg-type]
+            cached_tokens_total=int(ds["cached_tokens_total"]),  # type: ignore[arg-type]
+            last_cache_hit_pct=float(ds["last_cache_hit_pct"]),  # type: ignore[arg-type]
+            avg_cache_hit_pct=float(ds["avg_cache_hit_pct"]),  # type: ignore[arg-type]
+            soul_delta_count=int(ds["soul_delta_count"]),  # type: ignore[arg-type]
         )
 
     def runtime_diagnostics(self) -> dict[str, object]:

@@ -218,12 +218,24 @@ class Settings:
         )
 
     @property
+    def candidate_gemini_keys(self) -> tuple[str, ...]:
+        """Ordered deduplicated Gemini Developer API credentials for Free Tier PerDay failover."""
+        ordered: list[str] = []
+        for candidate in (
+            self.gemini_director_api_key,
+            self.gemini_api_key,
+            self.gemini_embedding_api_key,
+        ):
+            if _is_real_secret(candidate):
+                cleaned = candidate.strip()
+                if cleaned not in ordered:
+                    ordered.append(cleaned)
+        return tuple(ordered)
+
+    @property
     def effective_gemini_director_key(self) -> str:
-        if _is_real_secret(self.gemini_director_api_key):
-            return self.gemini_director_api_key.strip()
-        if _is_real_secret(self.gemini_api_key):
-            return self.gemini_api_key.strip()
-        return ""
+        creds = self.candidate_gemini_keys
+        return creds[0] if creds else ""
 
     @property
     def has_configured_key(self) -> bool:
