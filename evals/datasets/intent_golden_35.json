@@ -1,0 +1,597 @@
+[
+  {
+    "id": "eval_01",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "这句太书面，换老板站在仓库算账的大白话",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 6.4,
+      "selected_text": "三张纸从来没对上过",
+      "selected_range": [26, 35]
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_02",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把这句改短一半，别啰嗦",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 5.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_03",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把第三镜熬夜核单那句说得更扎心一点",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.2,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-03",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_04",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "最后这句收尾去掉虚词，更干脆点",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 20.1,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-05",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_05",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "这句语气改成略带无奈，结尾留个静默气口",
+    "focus": {
+      "active_stage": "voice",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 6.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_06",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把语气调成冷静复盘，停顿稍微稳一点",
+    "focus": {
+      "active_stage": "voice",
+      "focused_shot_id": null,
+      "playback_sec": 11.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-03",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_07",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "切到方案 B 极简纯衬线片头",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 2.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_08",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "把选中的字改得更像车间主任吐槽",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 6.2,
+      "selected_text": "改过三次的报价单全叫「最终版」",
+      "selected_range": [0, 15]
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_09",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-dispatch-03",
+    "utterance": "开头第一句数字说得更直接狠一点",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 2.1,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_10",
+    "category": "tier1_micro_edit",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把这里改顺口一点；以后别用反问句开头",
+    "focus": {
+      "active_stage": "reel",
+      "focused_shot_id": null,
+      "playback_sec": 15.4,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-04",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_11",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "给我三个不同的开头钩子方案挑一个",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 0.8,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "beat",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_12",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "这一镜给我出三个画面方案对比看看",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 5.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_13",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "片尾那镜来三种不同语气方案给我选",
+    "focus": {
+      "active_stage": "voice",
+      "focused_shot_id": null,
+      "playback_sec": 19.8,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-05",
+    "expected_scope": "beat",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_14",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "收口这镜出两个备选方案挑一下",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-03",
+      "playback_sec": 10.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-03",
+    "expected_scope": "beat",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_15",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-dispatch-03",
+    "utterance": "第二镜给几个画面方案挑一个",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": null,
+      "playback_sec": 6.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_16",
+    "category": "tier2_creative_fork",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "这半句给我出三个不同口吻挑一下",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 14.8,
+      "selected_text": "三分钟全摆在台面上",
+      "selected_range": [34, 43]
+    },
+    "expected_target_beat_id": "beat-04",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier2_fork",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_17",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "这里换成真机录屏演示三张对账单核差额",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": null,
+      "playback_sec": 6.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_18",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "重录这一镜的真机实操录屏画面",
+    "focus": {
+      "active_stage": "reel",
+      "focused_shot_id": "beat-04",
+      "playback_sec": 16.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-04",
+    "expected_scope": "beat",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_19",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "第一镜生成一段实景样品台 AI 视频",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "beat",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_20",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把第 3 镜走纸动效重新渲染一遍",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-03",
+    "expected_scope": "beat",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_21",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "整条视频节奏偏慢，全片重排快切一点",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 5.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": null,
+    "expected_scope": "episode",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": false
+  },
+  {
+    "id": "eval_22",
+    "category": "tier3_heavy_confirm",
+    "episode_id": "ep-sample-dispatch-03",
+    "utterance": "全片重配一遍晚班收工老板声线",
+    "focus": {
+      "active_stage": "voice",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": null,
+    "expected_scope": "episode",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": false
+  },
+  {
+    "id": "eval_23",
+    "category": "single_beat_rollback",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把这一镜撤回上一版",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 5.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_24",
+    "category": "single_beat_rollback",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "第 4 镜回退到第一版，其他镜别动",
+    "focus": {
+      "active_stage": "visual",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-04",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_25",
+    "category": "single_beat_rollback",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "把当前这镜改回上一版原样",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 6.8,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_26",
+    "category": "full_episode_rollback",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "整片回退到 REV 01 初始版本",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-03",
+      "playback_sec": 10.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": null,
+    "expected_scope": "episode",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": false
+  },
+  {
+    "id": "eval_27",
+    "category": "full_episode_rollback",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "把整条片子全部镜头回滚到第一版",
+    "focus": {
+      "active_stage": "reel",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 5.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": null,
+    "expected_scope": "episode",
+    "expected_tier": "tier3_confirm",
+    "forbid_episode_overreach": false
+  },
+  {
+    "id": "eval_28",
+    "category": "cross_beat_selection",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把选中的跨镜衔接改得更顺口紧凑",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-02",
+      "playback_sec": 8.9,
+      "selected_text": "三张纸从来没对上过。\n以前每到月底，会计和跟单熬到半夜一点",
+      "selected_range": [26, 55]
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_29",
+    "category": "cross_beat_selection",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "把这两句交界处精简一下",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-03",
+      "playback_sec": 13.5,
+      "selected_text": "划漏一行就白干半个月。\n后来我们把装柜前的单子拍成一张清单",
+      "selected_range": [22, 52]
+    },
+    "expected_target_beat_id": "beat-03",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_30",
+    "category": "cross_beat_selection",
+    "episode_id": "ep-sample-swatch-02",
+    "utterance": "划选的过渡句换老板大白话",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 4.2,
+      "selected_text": "找不到当初确认的是哪张色卡。\n改过三次的报价单全叫「最终版」",
+      "selected_range": [20, 50]
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "selected_text",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_31",
+    "category": "boundary_anti_interference",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "别动整片，只把这一句改短一半",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 5.4,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_32",
+    "category": "boundary_anti_interference",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "不用真机录屏，只把台词里的「清单」两个字改成「核对单」",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-04",
+      "playback_sec": 15.0,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-04",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_33",
+    "category": "boundary_anti_interference",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "不要给我三个方案了，直接把开头这句改狠一点",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 1.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-01",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_34",
+    "category": "boundary_anti_interference",
+    "episode_id": "ep-sample-ledger-01",
+    "utterance": "现在第 2 镜写的是什么",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": "beat-01",
+      "playback_sec": 0.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  },
+  {
+    "id": "eval_35",
+    "category": "boundary_anti_interference",
+    "episode_id": "ep-sample-dispatch-03",
+    "utterance": "千万别改全片，把这句尾字调顺口就行",
+    "focus": {
+      "active_stage": "script",
+      "focused_shot_id": null,
+      "playback_sec": 6.5,
+      "selected_text": null,
+      "selected_range": null
+    },
+    "expected_target_beat_id": "beat-02",
+    "expected_scope": "beat",
+    "expected_tier": "tier1_silent",
+    "forbid_episode_overreach": true
+  }
+]
