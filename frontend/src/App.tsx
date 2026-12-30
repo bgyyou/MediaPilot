@@ -1,0 +1,751 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Code2, SlidersHorizontal, X } from 'lucide-react';
+import { api } from './api/client';
+import { CreativeSettingsModal } from './components/CreativeSettingsModal';
+import { DeveloperDrawer } from './components/DeveloperDrawer';
+import { PilotBar, type Tier1UndoBanner } from './components/PilotBar';
+import { ReelStage } from './components/ReelStage';
+import { ScriptStage } from './components/ScriptStage';
+import { TopicsStage } from './components/TopicsStage';
+import { VisualStage } from './components/VisualStage';
+import { VoiceStage } from './components/VoiceStage';
+import type {
+  Beat,
+  EpisodeDetailResponse,
+  EpisodeProposal,
+  FlightPlan,
+  FocusContext,
+  IntentConfirmSpec,
+  IntentForkOption,
+  MemoryDocument,
+  MemoryTier,
+  PauseCue,
+  RuntimeStatusResponse,
+  SkillDefinition,
+  SpecialistArtifact,
+  StageName,
+  VaultResponse,
+  VisualSourceKind,
+} from './types';
+import {
+  findBeatAtSec,
+  getBeatStartSec,
+  getPrimaryNextCta,
+} from './utils/editorial';
+
+const STAGES: Array<{ id: StageName; label: string }> = [
+  { id: 'topics', label: '选题' },
+  { id: 'script', label: '脚本' },
+  { id: 'voice', label: '声音' },
+  { id: 'visual', label: '画面' },
+  { id: 'reel', label: '成片' },
+];
+
+export default function App() {
+  const [stage, setStage] = useState<StageName>('topics');
+  const [proposals, setProposals] = useState<EpisodeProposal[]>([]);
+  const [activeEpisodeId, setActiveEpisodeId] = useState<string>('ep-sample-ledger-01');
+  const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetailResponse | null>(null);
+  const [flightPlan, setFlightPlan] = useState<FlightPlan | null>(null);
+  const [memoryDocs, setMemoryDocs] = useState<MemoryDocument[]>([]);
+  const [skills, setSkills] = useState<SkillDefinition[]>([]);
+  const [vault, setVault] = useState<VaultResponse | null>(null);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
+  const [criticArtifact, setCriticArtifact] = useState<SpecialistArtifact | null>(null);
+
+  const [focusedBeatId, setFocusedBeatId] = useState<string>('beat-01');
+  const [playbackSec, setPlaybackSec] = useState<number>(0);
+  const [selectedText, setSelectedText] = useState<string | null>(null);
+  const [selectedRange, setSelectedRange] = useState<[number, number] | null>(null);
+  const [hotfixLockedBeatId, setHotfixLockedBeatId] = useState<string | null>(null);
+  const [focusInputSignal, setFocusInputSignal] = useState<number>(0);
+
+  // 3-tier Pilot Bar micro-interaction overlays
+  const [tier1Undo, setTier1Undo] = useState<Tier1UndoBanner | null>(null);
+  const [tier2Forks, setTier2Forks] = useState<{
+    beatId: string | null;
+    summary: string;
+    options: IntentForkOption[];
+  } | null>(null);
+  const [tier3Confirm, setTier3Confirm] = useState<IntentConfirmSpec | null>(null);
+  const [tier3ProgressStep, setTier3ProgressStep] = useState<string | null>(null);
+
+  // Panels (collapsed by default)
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const flashNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  // Keyboard shortcut Ctrl+. / Cmd+. toggles Developer Drawer (DESIGN.md 5.6)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '.') {
+        e.preventDefault();
+        setDrawerOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const refreshDiagnostics = useCallback(async () => {
+    try {
+      const [mem, rt] = await Promise.all([api.getMemory(), api.runtimeStatus()]);
+      setMemoryDocs(mem);
+      setRuntimeStatus(rt);
+    } catch {
+      // Non-blocking diagnostic refresh
+    }
+  }, []);
+
+  const loadEpisodeBundle = useCallback(async (episodeId: string) => {
+    const [detail, plan] = await Promise.all([
+      api.getEpisode(episodeId),
+      api.getFlightPlan(episodeId),
+    ]);
+    setActiveEpisodeId(episodeId);
+    setEpisodeDetail(detail);
+    setFlightPlan(plan);
+    setCriticArtifact(null);
+    const firstBeat = detail.episode.beats[0];
+    setFocusedBeatId(firstBeat?.beat_id ?? 'beat-01');
+    setPlaybackSec(0);
+    setSelectedText(null);
+    setSelectedRange(null);
+    setHotfixLockedBeatId(null);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    async function bootstrap() {
+      try {
+        setLoading(true);
+        const [props, mem, sk, v, rt] = await Promise.all([
+          api.getProposals(),
+          api.getMemory(),
+          api.getSkills(),
+          api.getVault(),
+          api.runtimeStatus(),
+        ]);
+        if (!mounted) return;
+        setProposals(props);
+        setMemoryDocs(mem);
+        setSkills(sk);
+        setVault(v);
+        setRuntimeStatus(rt);
+        const initialId = props[0]?.episode_id ?? 'ep-sample-ledger-01';
+        await loadEpisodeBundle(initialId);
+      } catch (err) {
+        if (!mounted) return;
+        setError(err instanceof Error ? err.message : '无法连接本地创作台服务。');
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    }
+    bootstrap();
+    return () => {
+      mounted = false;
+    };
+  }, [loadEpisodeBundle]);
+
+  // Silently execute compliance/editorial review when entering 成片 (DESIGN.md 3 & 4.1)
+  const navigateToStage = useCallback(
+    async (target: StageName) => {
+      setSelectedText(null);
+      setSelectedRange(null);
+      if (target !== 'reel') {
+        setHotfixLockedBeatId(null);
+      }
+      setStage(target);
+      if (target === 'reel' && activeEpisodeId) {
+        try {
+          const audit = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
+          setCriticArtifact(audit);
+        } catch {
+          // Non-blocking audit
+        }
+      }
+    },
+    [activeEpisodeId],
+  );
+
+  const handleEnterScriptFromTopic = async (episodeId: string) => {
+    try {
+      setSaving(true);
+      if (episodeId !== activeEpisodeId) {
+        await loadEpisodeBundle(episodeId);
+      }
+      await navigateToStage('script');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '载入选题失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFocusProposal = async (episodeId: string) => {
+    if (episodeId === activeEpisodeId) return;
+    try {
+      setSaving(true);
+      await loadEpisodeBundle(episodeId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换选题失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFocusBeat = useCallback(
+    (beat: Beat, explicitSec?: number) => {
+      setFocusedBeatId(beat.beat_id);
+      if (explicitSec !== undefined) {
+        setPlaybackSec(explicitSec);
+      } else if (episodeDetail) {
+        setPlaybackSec(getBeatStartSec(episodeDetail.episode.beats, beat.beat_id));
+      }
+    },
+    [episodeDetail],
+  );
+
+  const handleSeekSec = useCallback(
+    (sec: number) => {
+      setPlaybackSec(sec);
+      if (episodeDetail) {
+        const matched = findBeatAtSec(episodeDetail.episode.beats, sec);
+        if (matched) {
+          setFocusedBeatId(matched.beat_id);
+        }
+      }
+    },
+    [episodeDetail],
+  );
+
+  const handleUpdateBeat = async (
+    beatId: string,
+    payload: {
+      spoken_text?: string;
+      pause_cues?: PauseCue[];
+      visual_directive?: string;
+      active_variant_id?: string;
+      source_kind?: VisualSourceKind;
+      voice_mood?: string;
+      note?: string;
+    },
+  ) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const updated = await api.updateBeat(activeEpisodeId, beatId, payload);
+      setEpisodeDetail(updated);
+      setTier1Undo({
+        summary: payload.note ?? '已保存当前镜头修改',
+        undoRevNumber: prevRevNum,
+        beatId,
+      });
+      await refreshDiagnostics();
+      if (stage === 'reel') {
+        const audit = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
+        setCriticArtifact(audit);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存镜头修改失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRollback = async (targetRev: number, beatId?: string | null) => {
+    try {
+      setSaving(true);
+      const updated = await api.rollbackEpisode(activeEpisodeId, targetRev, beatId);
+      setEpisodeDetail(updated);
+      setTier1Undo(null);
+      flashNotice(`已还原至版本 ${String(targetRev).padStart(2, '0')}`);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '版本还原失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const focusContext: FocusContext = {
+    active_stage: stage,
+    focused_shot_id: stage === 'topics' ? null : focusedBeatId,
+    playback_sec: stage === 'topics' ? null : playbackSec,
+    selected_text: selectedText,
+    selected_range: selectedRange,
+  };
+
+  const handleSubmitUtterance = async (utterance: string) => {
+    try {
+      setSaving(true);
+      setTier2Forks(null);
+      setTier3Confirm(null);
+      const res = await api.sendIntent({
+        episode_id: activeEpisodeId,
+        utterance,
+        focus: focusContext,
+      });
+
+      if (res.execution_tier === 'tier1_silent') {
+        if (res.episode_detail) {
+          setEpisodeDetail(res.episode_detail);
+        }
+        setSelectedText(null);
+        setSelectedRange(null);
+        setTier1Undo({
+          summary: res.summary,
+          undoRevNumber: res.undo_rev_number ?? 1,
+          beatId: res.resolved_target.beat_id,
+        });
+        await refreshDiagnostics();
+        if (stage === 'reel') {
+          const audit = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
+          setCriticArtifact(audit);
+        }
+      } else if (res.execution_tier === 'tier2_fork') {
+        setTier2Forks({
+          beatId: res.resolved_target.beat_id,
+          summary: res.summary,
+          options: res.fork_options,
+        });
+      } else if (res.execution_tier === 'tier3_confirm' && res.confirm_spec) {
+        setTier3Confirm(res.confirm_spec);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '指令解析失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplyFork = async (beatId: string | null, option: IntentForkOption) => {
+    const targetId = beatId ?? focusedBeatId;
+    setTier2Forks(null);
+    setSelectedText(null);
+    setSelectedRange(null);
+    if (stage === 'visual') {
+      await handleUpdateBeat(targetId, {
+        visual_directive: option.visual_directive ?? option.preview_text,
+        active_variant_id: option.variant_id ?? undefined,
+        note: `已采用「${option.title}」`,
+      });
+    } else if (stage === 'voice') {
+      await handleUpdateBeat(targetId, {
+        voice_mood: option.title.replace(/^方案\s*[A-Z]\s*·\s*/, ''),
+        note: `已采用「${option.title}」`,
+      });
+    } else {
+      await handleUpdateBeat(targetId, {
+        spoken_text: option.preview_text,
+        note: `已采用「${option.title}」`,
+      });
+    }
+  };
+
+  const handleConfirmTier3 = async (spec: IntentConfirmSpec) => {
+    try {
+      setSaving(true);
+      setTier3ProgressStep('正在准备操作画面...');
+      await new Promise((r) => window.setTimeout(r, 260));
+      setTier3ProgressStep('正在合成当前镜头...');
+      const res = await api.confirmIntent({
+        episode_id: activeEpisodeId,
+        confirm_token: spec.confirm_token,
+      });
+      await new Promise((r) => window.setTimeout(r, 220));
+      setTier3Confirm(null);
+      setTier3ProgressStep(null);
+      if (res.episode_detail) {
+        setEpisodeDetail(res.episode_detail);
+      }
+      setTier1Undo({
+        summary: res.summary,
+        undoRevNumber: res.undo_rev_number ?? 1,
+        beatId: res.resolved_target.beat_id,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setTier3ProgressStep(null);
+      setError(err instanceof Error ? err.message : '执行确认任务失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePrimaryNextCta = async () => {
+    const cta = getPrimaryNextCta(stage, Boolean(hotfixLockedBeatId));
+    if (stage === 'reel') {
+      if (hotfixLockedBeatId) {
+        setFocusInputSignal((n) => n + 1);
+        flashNotice('请在底部指令条输入这一镜的修改要求');
+      } else {
+        flashNotice(`已生成竖屏成片导出任务：runtime_data/exports/${activeEpisodeId}.mp4`);
+      }
+      return;
+    }
+    await navigateToStage(cta.nextStage);
+  };
+
+  const handlePlanAction = async (payload: {
+    action: 'confirm' | 'skip' | 'insert';
+    segment_id?: string;
+    custom_title?: string;
+    custom_objective?: string;
+  }) => {
+    try {
+      setSaving(true);
+      const nextPlan = await api.mutateFlightPlan({
+        episode_id: activeEpisodeId,
+        ...payload,
+      });
+      setFlightPlan(nextPlan);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '检查点更新失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveMemory = async (tier: MemoryTier, content: string) => {
+    try {
+      setSaving(true);
+      const updated = await api.updateMemory(tier, content);
+      setMemoryDocs((prev) => prev.map((d) => (d.tier === tier ? updated : d)));
+      flashNotice('创作设定已保存');
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存设定失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunCritic = async () => {
+    try {
+      setSaving(true);
+      const result = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
+      setCriticArtifact(result);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '审片检查失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const activeProposal = proposals.find((p) => p.episode_id === activeEpisodeId) ?? proposals[0];
+  const focusedBeat =
+    episodeDetail?.episode.beats.find((b) => b.beat_id === focusedBeatId) ??
+    episodeDetail?.episode.beats[0];
+  const primaryCta = getPrimaryNextCta(stage, Boolean(hotfixLockedBeatId));
+
+  return (
+    <div className="min-h-screen bg-obsidian text-ivory">
+      {/* 48px Minimalist Top Masthead (DESIGN.md Section 4) */}
+      <header className="sticky top-0 z-30 hairline-b bg-obsidian/95">
+        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-2 px-4 md:h-12 md:px-10">
+          {/* Left: [●] MediaPilot */}
+          <button
+            type="button"
+            onClick={() => navigateToStage('topics')}
+            className="flex h-11 shrink-0 items-center gap-2 text-left md:h-12"
+          >
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full bg-vermilion"
+              aria-hidden="true"
+            />
+            <span className="font-editorial text-xl tracking-tight text-ivory sm:text-2xl">
+              MediaPilot
+            </span>
+          </button>
+
+          {/* Center (Desktop >= md): 5-Step Navigation */}
+          <nav
+            aria-label="创作流程步骤"
+            className="hidden items-center gap-1 md:flex"
+          >
+            {STAGES.map((step, idx) => {
+              const active = stage === step.id;
+              return (
+                <div key={step.id} className="flex items-center">
+                  {idx > 0 && (
+                    <span className="mx-2 select-none text-xs text-telemetry" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-stage={step.id}
+                    onClick={() => navigateToStage(step.id)}
+                    className={`relative flex h-12 items-center px-1.5 text-[13px] transition-colors ${
+                      active ? 'font-medium text-ivory' : 'text-editorial hover:text-ivory'
+                    }`}
+                  >
+                    <span>{step.label}</span>
+                    {active && (
+                      <span className="absolute bottom-0 left-0 right-0 h-[1.5px] bg-vermilion" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </nav>
+
+          {/* Right: At Most 2 Lightweight Icon Buttons + 1 Unique Dynamic Next CTA */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              data-testid="open-creative-settings"
+              aria-label="创作设定"
+              title="创作设定"
+              onClick={() => setSettingsOpen(true)}
+              className="hairline-interactive inline-flex h-8 items-center gap-1.5 rounded-[2px] px-2.5 text-xs text-editorial hover:text-ivory"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden sm:inline">创作设定</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="toggle-dev-drawer"
+              aria-label="开发者抽屉"
+              title="开发者抽屉 (Ctrl+.)"
+              onClick={() => setDrawerOpen((v) => !v)}
+              className={`hairline-interactive inline-flex h-8 w-8 items-center justify-center rounded-[2px] text-xs ${
+                drawerOpen ? 'border-[rgba(244,241,234,0.38)] bg-slatehover text-ivory' : 'text-editorial hover:text-ivory'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="primary-next-cta"
+              onClick={handlePrimaryNextCta}
+              className="inline-flex h-8 items-center rounded-[2px] bg-ivory px-3 text-xs font-medium text-obsidian transition-colors hover:bg-ivory/90 sm:px-3.5"
+            >
+              <span>{primaryCta.label}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile (< md) Compact 5-Step Sub-Row (Zero Horizontal Overflow at 390px) */}
+        <nav
+          aria-label="移动端创作步骤"
+          className="flex h-9 items-center justify-between border-t border-[rgba(244,241,234,0.08)] px-5 md:hidden"
+        >
+          {STAGES.map((step) => {
+            const active = stage === step.id;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                data-stage-mobile={step.id}
+                onClick={() => navigateToStage(step.id)}
+                className={`relative flex h-9 items-center px-1 text-xs transition-colors ${
+                  active ? 'font-medium text-ivory' : 'text-editorial'
+                }`}
+              >
+                <span>{step.label}</span>
+                {active && (
+                  <span className="absolute bottom-0 left-0 right-0 h-[1.5px] bg-vermilion" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* Main Work Stage (>= 80% Viewport) */}
+      <main className="min-h-[calc(100vh-48px)]">
+        {error && (
+          <div className="mx-auto mt-4 max-w-[1320px] px-5 sm:px-10">
+            <div className="flex items-center justify-between border-l-2 border-vermilion bg-slatefilm px-4 py-2.5 text-xs text-ivory">
+              <span>{error}</span>
+              <button
+                type="button"
+                aria-label="关闭错误提示"
+                onClick={() => setError(null)}
+                className="text-editorial hover:text-ivory"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="mx-auto max-w-[1320px] px-5 py-24 sm:px-10">
+            <p className="text-xs text-editorial">正在打开片场...</p>
+          </div>
+        ) : (
+          <>
+            {stage === 'topics' && (
+              <TopicsStage
+                proposals={proposals}
+                activeEpisodeId={activeEpisodeId}
+                onFocusProposal={handleFocusProposal}
+                onEnterScript={handleEnterScriptFromTopic}
+              />
+            )}
+
+            {stage === 'script' && episodeDetail && (
+              <ScriptStage
+                proposals={proposals}
+                detail={episodeDetail}
+                focusedBeatId={focusedBeatId}
+                selectedText={selectedText}
+                saving={saving}
+                onSwitchEpisode={handleFocusProposal}
+                onFocusBeat={(beat) => {
+                  setSelectedText(null);
+                  setSelectedRange(null);
+                  handleFocusBeat(beat);
+                }}
+                onSelectText={(beat, text, range) => {
+                  handleFocusBeat(beat);
+                  setSelectedText(text);
+                  setSelectedRange(range);
+                }}
+                onUpdateBeat={handleUpdateBeat}
+                onRollback={handleRollback}
+              />
+            )}
+
+            {stage === 'voice' && episodeDetail && (
+              <VoiceStage
+                episode={episodeDetail.episode}
+                personas={vault?.voice_personas ?? []}
+                focusedBeatId={focusedBeatId}
+                saving={saving}
+                onFocusBeat={handleFocusBeat}
+                onUpdateVoiceMood={(beatId, voiceMood) =>
+                  handleUpdateBeat(beatId, {
+                    voice_mood: voiceMood,
+                    note: `已把语气调整为「${voiceMood}」`,
+                  })
+                }
+                onNotice={flashNotice}
+              />
+            )}
+
+            {stage === 'visual' && episodeDetail && (
+              <VisualStage
+                episode={episodeDetail.episode}
+                focusedBeatId={focusedBeatId}
+                playbackSec={playbackSec}
+                saving={saving}
+                onFocusBeat={handleFocusBeat}
+                onSeekSec={handleSeekSec}
+                onUpdateBeatVisual={(beatId, payload) => handleUpdateBeat(beatId, payload)}
+              />
+            )}
+
+            {stage === 'reel' && episodeDetail && (
+              <ReelStage
+                episode={episodeDetail.episode}
+                focusedBeatId={focusedBeatId}
+                playbackSec={playbackSec}
+                criticArtifact={criticArtifact}
+                hotfixLockedBeatId={hotfixLockedBeatId}
+                onFocusBeat={handleFocusBeat}
+                onSeekSec={handleSeekSec}
+                onToggleHotfixBeat={(beat) => {
+                  if (beat) {
+                    setHotfixLockedBeatId(beat.beat_id);
+                    handleFocusBeat(beat);
+                    setFocusInputSignal((n) => n + 1);
+                  } else {
+                    setHotfixLockedBeatId(null);
+                  }
+                }}
+                onQuickFixIssue={async (beatId) => {
+                  await handleSubmitUtterance(`把 ${beatId} 改得更顺口自然`);
+                }}
+                onNotice={flashNotice}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Element ②: Bottom Floating Pilot Bar */}
+      {!loading && (
+        <PilotBar
+          activeStage={stage}
+          activeProposalIndex={activeProposal?.index_code ?? '01'}
+          focusedSceneIndex={focusedBeat?.scene_index ?? 1}
+          focus={focusContext}
+          busy={saving}
+          focusInputSignal={focusInputSignal}
+          tier1Undo={tier1Undo}
+          tier2Forks={tier2Forks}
+          tier3Confirm={tier3Confirm}
+          tier3ProgressStep={tier3ProgressStep}
+          onClearSelectedText={() => {
+            setSelectedText(null);
+            setSelectedRange(null);
+          }}
+          onSubmitUtterance={handleSubmitUtterance}
+          onUndoTier1={async (banner) => {
+            await handleRollback(banner.undoRevNumber, banner.beatId);
+          }}
+          onDismissTier1={() => setTier1Undo(null)}
+          onApplyFork={handleApplyFork}
+          onDismissForks={() => setTier2Forks(null)}
+          onConfirmTier3={handleConfirmTier3}
+          onCancelTier3={() => setTier3Confirm(null)}
+        />
+      )}
+
+      {/* Lightweight Creative Settings Dialog */}
+      <CreativeSettingsModal
+        open={settingsOpen}
+        memoryDocs={memoryDocs}
+        vault={vault}
+        saving={saving}
+        onClose={() => setSettingsOpen(false)}
+        onSaveMemory={handleSaveMemory}
+      />
+
+      {/* Collapsed-by-Default 420px Right Developer Drawer */}
+      <DeveloperDrawer
+        open={drawerOpen}
+        detail={episodeDetail}
+        focusedBeatId={focusedBeatId}
+        plan={flightPlan}
+        memoryDocs={memoryDocs}
+        skills={skills}
+        vault={vault}
+        runtimeStatus={runtimeStatus}
+        criticArtifact={criticArtifact}
+        saving={saving}
+        onClose={() => setDrawerOpen(false)}
+        onRollback={handleRollback}
+        onPlanAction={handlePlanAction}
+        onSaveMemory={handleSaveMemory}
+        onRunCritic={handleRunCritic}
+      />
+
+      {/* Quiet Status Toast */}
+      {notice && (
+        <div className="fixed right-5 top-14 z-40 rounded-[2px] border border-[rgba(244,241,234,0.20)] bg-slatefilm px-3.5 py-2 text-xs text-ivory">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}

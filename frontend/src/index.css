@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --mp-canvas: #0A0A09;
+  --mp-surface: #121210;
+  --mp-surface-elevated: #181715;
+  --mp-hairline: rgba(244, 241, 234, 0.10);
+  --mp-hairline-strong: rgba(244, 241, 234, 0.22);
+  --mp-ink-primary: #F4F1EA;
+  --mp-ink-secondary: #8C887E;
+  --mp-ink-telemetry: #56534C;
+  --mp-signal-rec: #D9381E;
+  --mp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0A0A09;
+    color: #F4F1EA;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  .font-editorial {
+    font-family: 'Instrument Serif', 'Noto Serif SC', Georgia, serif;
+    letter-spacing: -0.02em;
+  }
+
+  .timecode-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+  }
+
+  .telemetry-label {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--mp-hairline);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--mp-hairline);
+}
+
+.hairline-l {
+  border-left: 1px solid var(--mp-hairline);
+}
+
+.hairline-r {
+  border-right: 1px solid var(--mp-hairline);
+}
+
+.hairline-all {
+  border: 1px solid var(--mp-hairline);
+}
+
+.hairline-interactive {
+  border: 1px solid var(--mp-hairline);
+  transition:
+    border-color 200ms var(--mp-ease),
+    background-color 200ms var(--mp-ease),
+    color 200ms var(--mp-ease);
+}
+
+.hairline-interactive:hover {
+  border-color: var(--mp-hairline-strong);
+}
+
+/* Subtle darkroom scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0A09;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 241, 234, 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 241, 234, 0.28);
+}

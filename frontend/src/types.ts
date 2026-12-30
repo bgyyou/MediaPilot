@@ -1,0 +1,269 @@
+export type MemoryTier = 'soul' | 'taste' | 'flight_log';
+
+export type StageName = 'topics' | 'script' | 'voice' | 'visual' | 'reel';
+
+export type ExecutionTier = 'tier1_silent' | 'tier2_fork' | 'tier3_confirm';
+
+export type VisualSourceKind =
+  | 'computer_use_capture'
+  | 'hyperframes_motion'
+  | 'ai_image_still'
+  | 'ai_video_clip'
+  | 'user_footage';
+
+export interface MemoryDocument {
+  tier: MemoryTier;
+  filename: string;
+  title: string;
+  description: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface SkillDefinition {
+  skill_id: string;
+  name: string;
+  protocol: 'skill' | 'mcp';
+  triggers: string[];
+  summary: string;
+  prompt_fragment: string;
+  token_budget: number;
+}
+
+export interface PauseCue {
+  kind: 'PAUSE' | 'SILENCE';
+  seconds: number;
+  position: 'before' | 'inline' | 'after';
+}
+
+export type VisualMotif =
+  | 'ledger_diff'
+  | 'split_invoice'
+  | 'macro_stamp'
+  | 'quiet_slate'
+  | 'receipt_proof';
+
+export interface BeatVariant {
+  variant_id: string;
+  label: string;
+  composition: string;
+  camera_note: string;
+  headline_overlay: string;
+  sub_caption: string;
+  visual_motif: VisualMotif;
+}
+
+export interface Beat {
+  beat_id: string;
+  scene_index: number;
+  timecode: string;
+  duration_sec: number;
+  spoken_text: string;
+  pause_cues: PauseCue[];
+  visual_directive: string;
+  framing_label: string;
+  lufs_target: number;
+  active_variant_id: string;
+  variants: BeatVariant[];
+  source_evidence: string;
+  source_kind?: VisualSourceKind;
+  voice_mood?: string;
+}
+
+export interface EpisodeProposal {
+  index_code: string;
+  episode_id: string;
+  title: string;
+  owner_hook: string;
+  estimated_duration: string;
+  source_material: string;
+  angle_tag: string;
+  cover_image?: string;
+  is_sample_slate: boolean;
+  beat_count: number;
+}
+
+export interface EpisodeSnapshot {
+  episode_id: string;
+  title: string;
+  slate_label: string;
+  cover_image?: string;
+  is_sample_slate: boolean;
+  fps: number;
+  aspect_ratio: string;
+  target_lufs: number;
+  beats: Beat[];
+  updated_at: string;
+}
+
+export interface RevisionRecord {
+  rev_id: string;
+  rev_number: number;
+  rev_label: string;
+  branch_id: string;
+  parent_rev_id: string | null;
+  pi_entry_id: string | null;
+  blob_hash: string;
+  parent_hash: string | null;
+  summary: string;
+  changed_beat_id: string | null;
+  created_at: string;
+}
+
+export interface EpisodeDetailResponse {
+  episode: EpisodeSnapshot;
+  current_revision: RevisionRecord;
+  revisions: RevisionRecord[];
+}
+
+export interface FocusContext {
+  active_stage: StageName;
+  focused_shot_id: string | null;
+  playback_sec: number | null;
+  selected_text: string | null;
+  selected_range: [number, number] | null;
+}
+
+export interface IntentResolvedTarget {
+  beat_id: string | null;
+  scene_index: number | null;
+  scope: 'selected_text' | 'beat' | 'episode';
+  active_stage: StageName;
+}
+
+export interface IntentForkOption {
+  option_id: string;
+  title: string;
+  preview_text: string;
+  visual_directive?: string | null;
+  variant_id?: string | null;
+  thumbnail_url?: string | null;
+}
+
+export interface IntentConfirmSpec {
+  confirm_token: string;
+  message: string;
+  estimated_seconds: number;
+  affected_beats: string[];
+  operation: string;
+}
+
+export interface IntentNextCta {
+  label: string;
+  target_stage: StageName;
+  enabled: boolean;
+  quick_actions: string[];
+}
+
+export interface IntentResponse {
+  intent_id: string;
+  episode_id: string;
+  resolved_target: IntentResolvedTarget;
+  execution_tier: ExecutionTier;
+  summary: string;
+  undo_rev_id: string | null;
+  undo_rev_number: number | null;
+  new_rev_id: string | null;
+  new_rev_number: number | null;
+  pi_entry_id: string | null;
+  fork_options: IntentForkOption[];
+  confirm_spec: IntentConfirmSpec | null;
+  next_cta: IntentNextCta;
+  episode_detail: EpisodeDetailResponse | null;
+}
+
+export interface FlightSegment {
+  segment_id: string;
+  order: number;
+  code: string;
+  title: string;
+  objective: string;
+  specialist: 'PilotDirector' | 'VisualCodeArtist' | 'ComputerUseOperator' | 'RuthlessCritic';
+  skill_ids: string[];
+  status: 'pending' | 'active' | 'confirmed' | 'skipped';
+  checkpoint_prompt: string;
+  user_note: string | null;
+}
+
+export interface FlightPlan {
+  plan_id: string;
+  episode_id: string;
+  mode: 'llm' | 'deterministic_offline';
+  rationale: string;
+  segments: FlightSegment[];
+  injected_skills: string[];
+  updated_at: string;
+}
+
+export interface SpecialistArtifact {
+  specialist: 'VisualCodeArtist' | 'ComputerUseOperator' | 'RuthlessCritic';
+  episode_id: string;
+  beat_id: string | null;
+  status: 'approved' | 'ready' | 'needs_revision';
+  headline: string;
+  notes: string[];
+  payload: Record<string, unknown>;
+}
+
+export interface VaultVoicePersona {
+  persona_id: string;
+  name: string;
+  cadence: string;
+  provider: string;
+  sample_quote: string;
+  lufs_profile: string;
+}
+
+export interface VaultStyleDna {
+  dna_id: string;
+  name: string;
+  origin: string;
+  avg_shot_sec: number;
+  palette_summary: string;
+  typography_note: string;
+  status: 'active' | 'v0.3_extractable';
+}
+
+export interface VaultAmmoItem {
+  ammo_id: string;
+  label: string;
+  source_type: string;
+  trace_ref: string;
+  excerpt: string;
+  verified: boolean;
+}
+
+export interface VaultResponse {
+  voice_personas: VaultVoicePersona[];
+  style_dna_packs: VaultStyleDna[];
+  ammo_lattice: VaultAmmoItem[];
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  director_mode: 'llm' | 'deterministic_offline';
+  llm_provider?: string;
+  llm_model?: string;
+  embedding_provider?: string;
+  embedding_model?: string;
+  embedding_dim?: number;
+  credentials_configured?: boolean;
+  web_dist_mounted: boolean;
+}
+
+export interface RuntimeStatusResponse {
+  llm_provider: string;
+  llm_model: string;
+  llm_lite_model: string;
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dim: number;
+  credentials_configured: boolean;
+  runtime_bridge: string;
+  recent_events: Array<{
+    event: string;
+    timestamp: string;
+    payload: Record<string, unknown>;
+  }>;
+}

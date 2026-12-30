@@ -1,3 +1,1 @@
-"""
-MediaPilot 后端测试包
-"""
+"""MediaPilot backend test suite."""

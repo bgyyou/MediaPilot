@@ -1,90 +1,66 @@
-# ===== Python =====
+# Environment & secrets (never commit real credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+id_rsa
+id_rsa.*
+tok.txt
+*token*.txt
+cookies*.json
+
+# Media & render binaries
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.flac
+*.aac
+*.m4a
+*.ogg
+
+# Local runtime state & CAS storage
+runtime_data/
+cas/
+episodes/
+shots/
+screenshots/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python
+.venv/
+venv/
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
 *.egg-info/
-.eggs/
-build/
-dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-# venv — 项目虚拟环境不应入仓（backend/.venv 是开发用）
-backend/.venv/
-.venv/
 
-# ===== Env / Secrets =====
-.env
-.env.local
-.env.*.local
-*.env.local
-tok.txt
-test_token.txt
-
-# ===== Database (dev) =====
-*.db
-*.db-shm
-*.db-wal
-*.sqlite
-*.sqlite3
-
-# ===== Node / Frontend =====
+# Node / Frontend
 node_modules/
-dist/
-dist-ssr/
-.vite/
-*.local
+frontend/node_modules/
+frontend/dist/
+web_dist/
+*.tsbuildinfo
 
-# ===== Runtime artifacts =====
-logs/
+# Logs & OS artifacts
 *.log
-uploads/
-!uploads/.gitkeep
-
-# ===== IDE / Editor =====
-.vscode/*
-!.vscode/extensions.json
-.idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# ===== OS =====
+*.tmp
 .DS_Store
 Thumbs.db
-desktop.ini
-
-# ===== Stray dev files =====
-Users19802Desktopagent_resp.json
-
-# ===== Claude / agent working files =====
-.claude/settings.local.json
-
-# ===== Stray shell redirects =====
-/x
-web/x
-
-# ===== Stray debug / probe scripts =====
-backend/debug_*.py
-backend/test_*.py
-!/backend/tests/
-check_users.py
-backend/trending_test_result.json
-prompt_smoke.py
-*_smoke.py
-
-# ===== Jupyter / IDE checkpoints =====
-.ipynb_checkpoints/
-
-# ===== Agent scratch space =====
-.harness/scratch/
-
-# ===== Debug artifacts =====
-board_dbg.html
-debug_*.html
-*.dbg.html
+.vscode/
+.idea/
