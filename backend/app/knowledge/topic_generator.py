@@ -550,6 +550,9 @@ class TopicSlateGenerator:
             self.settings.llm_model,
             self.settings.llm_lite_model,
             "gemini-3.1-flash-lite",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
         ):
             if m and m not in models:
                 models.append(m)
@@ -577,7 +580,7 @@ class TopicSlateGenerator:
                         },
                     }
                     url = f"{base}/models/{model}:generateContent"
-                    for attempt in range(2):
+                    for attempt in range(3):
                         resp = client.post(
                             url,
                             headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
@@ -588,6 +591,9 @@ class TopicSlateGenerator:
                                 self._daily_exhausted.add((cred_idx, model))
                                 break
                             time.sleep(2.5 * (attempt + 1))
+                            continue
+                        if resp.status_code in {500, 502, 503, 504} and attempt < 2:
+                            time.sleep(1.8 * (attempt + 1))
                             continue
                         if resp.status_code != 200:
                             last_err = f"HTTP {resp.status_code} on {model}"

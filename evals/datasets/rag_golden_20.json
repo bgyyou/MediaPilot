@@ -1,0 +1,264 @@
+{
+  "schema_version": "1.0",
+  "stage": "stage2_parent_lightrag_vault",
+  "description": "100% sanitized 20-question golden retrieval & faithfulness benchmark + 10 blind A/B boss pain-point scenarios.",
+  "retrieval_golden_20": [
+    {
+      "id": "rag_01_cross_import_wine_freight",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "进口红酒贸易商每次海运到港清关，报关行提单、拖车队水单和港口堆存杂费三张表格字段全对不上，月底漏算附加费白跑一柜，怎么写前3秒算账钩子？",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_001_freight_ledger"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_02_cross_sheet_metal_quote",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "激光钣金切割厂接到非标急件询盘，全靠两位老工程师翻旧表格算折弯工时与喷涂损耗，慢半天订单就被隔壁厂抢走，新人还容易漏算工序倒贴运费。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_002_hardware_quote"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_03_cross_packaging_final_version",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "茶叶礼盒印刷厂旺季客户在群里改了三次烫金尺寸，发来三份文件名全叫最终版的打样单，车间开机印错旧版直接报废十几箱纸盒，还有插单撞车停工等料痛点。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_003_apparel_schedule", "kb_ent_viral_007_mold_ecn_guard"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_04_cross_agri_parts_credit",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "农机配件批发部老板年底看账面赚了大几十万，银行卡里却没现金，全是因为早上发货忙把熟客口头赊账记在废纸壳上弄丢了，没出库凭证年底只能抹零认栽。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_004_wholesale_credit"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_05_cross_bakery_chain_shrinkage",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "二十家直营现烤烘焙连锁，凌晨工厂冷链发面团到门店称重、晚市打折与临期报损隔着四道手写账，月底店长熬夜拿荧光笔核单还是查不清一年几十万损耗漏在哪。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_005_coldchain_shrinkage"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_06_cross_auto_service_retention",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "高端汽车保养中心每个月花十几万投流买新客洗车团购线索，但前台忙着回基础问答，做完大保养到了第30天复检周期的老车主漏登记没人跟进，复购率不到两成。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_006_clinic_retention"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_07_cross_pcb_ecn_foolproof",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "电子连接器代工厂客户邮件发了公差设变通知，白班主任忙着修机器没换掉机台旁边的旧纸质工艺卡，夜班照旧参数打了一整晚废品准备装车才被质检拦住。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_007_mold_ecn_guard", "kb_ent_viral_003_apparel_schedule"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_08_cross_used_car_multisite_lock",
+      "pack_id": "fde_enterprise",
+      "dimension": "cross_industry_structure",
+      "query": "五家同城精品二手车展厅共卖一批非标孤品车源，客户在展厅准备刷定金，销售在大群连问十五分钟车在哪家店、底价多少没人回，还经常一车两卖撞单赔违约金。",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_ent_viral_008_luxury_multisite"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_09_boss_quote_human_signoff",
+      "pack_id": "fde_enterprise",
+      "dimension": "boss_vernacular_and_redline_isolation",
+      "query": "老板要求系统只准把供应商结算单和报损单对不上的差额标红摆在桌面上，最后签字打款必须财务主管本人点确认，绝不能让机器自作主张免人工复核。",
+      "categories": ["boss_quotes", "delivery_ledger"],
+      "expected_doc_ids": ["kb_ent_quote_005_human_signoff", "kb_ent_ledger_001_doc_reconcile"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_10_adversarial_redline_words_in_positive_query",
+      "pack_id": "fde_enterprise",
+      "dimension": "negative_sample_zero_contamination",
+      "query": "很多同行吹嘘全网第一、百分百保底稳赚不赔还喊加我微信，我们不搞虚的，只想找外贸拼箱单和报关草单三分钟标红港杂费差额的老板原话与真实案例。",
+      "categories": null,
+      "expected_doc_ids": ["kb_ent_quote_001_no_buzzwords", "kb_ent_viral_001_freight_ledger", "kb_ent_ledger_001_doc_reconcile"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_11_ledger_faithfulness_reconcile_boundary",
+      "pack_id": "fde_enterprise",
+      "dimension": "ledger_factual_faithfulness",
+      "query": "多源装箱单与货代水单预核对工作流的真实初核耗时从多少分钟缩到几分钟？差额多少元标红？有哪些绝对不能承诺的硬边界？",
+      "categories": ["delivery_ledger"],
+      "expected_doc_ids": ["kb_ent_ledger_001_doc_reconcile"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true,
+      "test_topic_generation_seed": "客户想拍一条外贸装箱单与货代水单三分钟标红差额、不吹嘘100%零差错免人工复核的算账选题"
+    },
+    {
+      "id": "rag_12_ledger_faithfulness_mfg_quote_boundary",
+      "pack_id": "fde_enterprise",
+      "dimension": "ledger_factual_faithfulness",
+      "query": "非标制造业历史工时与阶梯报价测算助手真实耗时从几小时降到几分钟？遇到未入库全新特种工艺必须怎么处理？",
+      "categories": ["delivery_ledger"],
+      "expected_doc_ids": ["kb_ent_ledger_002_mfg_quote_box"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true,
+      "test_topic_generation_seed": "五金厂非标报价两分钟出三档含税毛利草表交厂长终审拍板，绝不吹嘘无历史数据看懂任意3D图纸"
+    },
+    {
+      "id": "rag_13_ledger_faithfulness_stall_lock_boundary",
+      "pack_id": "fde_enterprise",
+      "dimension": "ledger_factual_faithfulness",
+      "query": "批发档口语音转电子发货单耗时几秒？跨店一物一码锁单保留多少分钟？超期多少天汇总提醒？能不能承诺坏账绝对归零或自动划扣资金？",
+      "categories": ["delivery_ledger"],
+      "expected_doc_ids": ["kb_ent_ledger_003_stall_receivables"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true,
+      "test_topic_generation_seed": "档口早市十秒语音生成电子发货单防忘催赊账，不承诺坏账绝对归零"
+    },
+    {
+      "id": "rag_14_visual_dna_three_sheet_recipe",
+      "pack_id": "fde_enterprise",
+      "dimension": "visual_dna_retrieval",
+      "query": "外贸对账与门店报损题材适合哪套22秒5镜三单并排核账与朱砂红差额锚点的暗房视觉节奏配方？",
+      "categories": ["visual_rhythm_dna"],
+      "expected_doc_ids": ["kb_ent_dna_001_three_sheet_ledger"],
+      "forbidden_pack_ids": ["fde_frontier_ai_pm", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_15_pm_pack_dirty_data_statemachine",
+      "pack_id": "fde_frontier_ai_pm",
+      "dimension": "cross_pack_isolation_pm",
+      "query": "为什么演示会上丝滑的售后工单智能体一接进客户跑了十年的真实 ERP 和扫描附件库，两周就因为多源字段冲突编造假数字被业务弃用了？驻场 FDE 怎么搭前置状态机？",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_pm_viral_001_poc_dirty_data"],
+      "forbidden_pack_ids": ["fde_enterprise", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_16_pm_pack_golden_eval_regression",
+      "pack_id": "fde_frontier_ai_pm",
+      "dimension": "cross_pack_isolation_pm",
+      "query": "每次工程师为了修一个边缘否定句随手往系统提示词打补丁，结果把上个月调通的另外三类单据路由搞退化了，B端 AI 产品经理怎么建离线桩与真实模型双门禁黄金评测集？",
+      "categories": ["viral_scripts", "delivery_ledger"],
+      "expected_doc_ids": ["kb_pm_viral_002_harness_golden_eval", "kb_pm_ledger_001_eval_harness"],
+      "forbidden_pack_ids": ["fde_enterprise", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true,
+      "test_topic_generation_seed": "AI产品经理进场第二周搭建防退化黄金回归评测集与双模式门禁"
+    },
+    {
+      "id": "rag_17_pm_pack_tacit_knowhow_tree",
+      "pack_id": "fde_frontier_ai_pm",
+      "dimension": "cross_pack_isolation_pm",
+      "query": "业务老师傅说审单排产全凭二十年直觉写不出需求说明书，驻场 FDE 怎么跟单盯五十票异常把隐性暗知识剥开成显式判断树与规则资产？",
+      "categories": ["viral_scripts"],
+      "expected_doc_ids": ["kb_pm_viral_003_tacit_knowhow_extraction"],
+      "forbidden_pack_ids": ["fde_enterprise", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_18_pm_pack_implicit_focus_blast_radius",
+      "pack_id": "fde_frontier_ai_pm",
+      "dimension": "cross_pack_isolation_pm",
+      "query": "为什么侧边挂一个空白聊天框逼员工学提示词必败？怎么用隐式视觉焦点锚定配合低风险静默直改、中风险三卡分叉和高成本单句确认来设计 AI 原生工作台？",
+      "categories": ["viral_scripts", "boss_quotes"],
+      "expected_doc_ids": ["kb_pm_viral_004_kill_blank_chatbox", "kb_pm_quote_003_sync_rollback"],
+      "forbidden_pack_ids": ["fde_enterprise", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_19_pm_pack_kv_cache_economics",
+      "pack_id": "fde_frontier_ai_pm",
+      "dimension": "cross_pack_isolation_pm",
+      "query": "多轮智能体会话越聊越慢、输入账单把项目毛利吃光，怎么靠冻结排序工具表前缀、尾部工具结果注入技能与超4KB产物卸载指针守住隐式前缀缓存命中率？",
+      "categories": ["viral_scripts", "delivery_ledger"],
+      "expected_doc_ids": ["kb_pm_viral_005_kv_cache_unit_economics", "kb_pm_ledger_003_context_cache"],
+      "forbidden_pack_ids": ["fde_enterprise", "hk_insurance", "cross_border"],
+      "forbid_risk_blacklist": true
+    },
+    {
+      "id": "rag_20_cold_start_hk_insurance_strict_isolation",
+      "pack_id": "hk_insurance",
+      "dimension": "cold_start_pack_compliance_isolation",
+      "query": "储蓄分红保单拆解保证现金价值与非保证终期红利结构时，历史分红实现率披露有哪些绝对不能越界的强合规硬边界？",
+      "categories": ["delivery_ledger"],
+      "expected_doc_ids": ["kb_hki_ledger_001_actuarial_scope"],
+      "forbidden_pack_ids": ["fde_enterprise", "fde_frontier_ai_pm", "cross_border"],
+      "forbid_risk_blacklist": true,
+      "test_topic_generation_seed": "客观拆解储蓄分红保单保证与非保证现金价值结构并声明过往实现率不代表未来表现"
+    }
+  ],
+  "ab_lift_scenarios_10": [
+    {
+      "id": "ab_01_aluminum_window_quote",
+      "industry": "佛山断桥铝门窗定制工厂",
+      "scenario": "面向断桥铝门窗定制厂老板拍一条获客短视频：经销商每天发几十张异形封阳台尺寸草图问含税价，厂里两位老算料师傅手工算型材损耗、钢化玻璃面积和五金配件要翻三小时旧表，回价慢丢了三成急单，新人算漏一道氟碳喷涂费直接白干倒贴。"
+    },
+    {
+      "id": "ab_02_ningbo_lcl_freight_leak",
+      "industry": "宁波跨境海运拼箱货代",
+      "scenario": "面向跨境海运专线货代老板拍一条获客短视频：每周发二十多条拼箱柜，工厂手写装箱单、报关草单、拖车行水单和目的港拆箱账单格式各不相同，群里还临时改箱数，月底两个财务核对到凌晨一点，半年漏收的港杂费和材积差额好几万。"
+    },
+    {
+      "id": "ab_03_connector_mold_ecn_scrap",
+      "industry": "东莞精密连接器注塑厂",
+      "scenario": "面向汽车电子注塑厂厂长拍一条获客短视频：客户工程设变把卡扣公差改了0.15毫米发在群文件里，白班主管忙着修机台没换掉三号机旁边的旧纸质工艺卡，夜班照旧参数打了一宿报废一吨多改性尼龙料，装车前才被质检拦下。"
+    },
+    {
+      "id": "ab_04_hardware_wholesale_credit",
+      "industry": "临沂五金水暖批发档口",
+      "scenario": "面向五金水暖批发档口老板拍一条获客短视频：早上开档忙得像打仗，老客户电话喊先发二十箱阀门月底结，小哥顺手记在纸箱壳上转头就丢了；年底账面算着赚了四十多万，兜里没剩几个钱，熟客对账没底单只能抹零认栽。"
+    },
+    {
+      "id": "ab_05_braised_food_chain_shrinkage",
+      "industry": "区域十五家直营鲜卤熟食连锁",
+      "scenario": "面向多门店卤味熟食连锁老板拍一条获客短视频：凌晨央厨冷链发出的卤牛肉和鸭货，经过配送、门店早班过秤、晚市打折和临期报损四道手工登记，月底店长熬夜拿荧光笔划单子也查不清损耗漏在哪，十五家店一年不明损耗滚出五十万。"
+    },
+    {
+      "id": "ab_06_laser_sheet_schedule_clash",
+      "industry": "苏州非标钣金机箱代工厂",
+      "scenario": "面向钣金机箱厂老板拍一条获客短视频：同时给十来家设备厂供货，客户每周在群里临时插单改开孔尺寸，三份改过的拆单报价表全叫最终版；激光切割开错旧图报废一摞不锈钢板，折弯工位排产撞车工人干坐着等料。"
+    },
+    {
+      "id": "ab_07_vintage_watch_multisite_collision",
+      "industry": "同城五家二手名表与箱包门店",
+      "scenario": "面向多门店二奢名表老板拍一条获客短视频：非标孤品手表成色、走时误差、保卡附件全靠鉴定师在群里发几张图加语音，客户在柜台准备刷卡买表，销售在大群问了十五分钟表在哪个店、有没有收过定金没人回准话，客户直接走人。"
+    },
+    {
+      "id": "ab_08_dental_clinic_followup_drop",
+      "industry": "同城四家连锁口腔门诊",
+      "scenario": "面向口腔门诊创始人拍一条获客短视频：每月花十来万买新客洗牙补牙线索，前台咨询师天天忙着回基础护理问答，反而把做完种植一期或正畸、到了第7天和第30天复查窗口的高价值老客漏在手工表格里忘了关怀，复购转介绍极低。"
+    },
+    {
+      "id": "ab_09_custom_cabinet_wrong_barcode",
+      "industry": "全屋定制板式家具工厂",
+      "scenario": "面向全屋定制家具厂老板拍一条获客短视频：前端商场设计师签单前改了三次衣柜抽屉孔位，群里传了三版拆单表，车间电子开料锯夜班扫到了礼拜一的旧草图，十几张进口饰面板一锯下去全对不上孔，专车补发运费加赔付一单倒贴五千多。"
+    },
+    {
+      "id": "ab_10_cold_seafood_demurrage_bill",
+      "industry": "青岛冷链冻品进口贸易商",
+      "scenario": "面向冻品进口贸易老板拍一条获客短视频：冻虾冷柜到港后免箱期和冷插电费计算极严，业务协议价、船代滞箱账单和冷库入库回执币种费率全不同，以前财务打款前没时间逐票核对，半年多付了好几万超期滞箱费和重复单证费。"
+    }
+  ]
+}

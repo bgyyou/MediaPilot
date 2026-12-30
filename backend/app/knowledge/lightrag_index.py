@@ -21,6 +21,7 @@ Strictly enforces Helium H-03 empirical laws:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -338,7 +339,7 @@ class SQLiteFTS5KnowledgeIndex:
         return conn
 
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS kb_meta (
@@ -368,7 +369,7 @@ class SQLiteFTS5KnowledgeIndex:
         workspace = f"{doc.pack_id}__{doc.category}"
         indexed_text = format_doc_for_semantic_index(doc)
         tokens = build_fts5_tokens(indexed_text, extra_tags=doc.tags)
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT sha256 FROM kb_meta WHERE workspace = ? AND doc_id = ?",
                 (workspace, doc.doc_id),
@@ -411,7 +412,7 @@ class SQLiteFTS5KnowledgeIndex:
         cues = [t for t in raw_terms if t.startswith("iso_")]
         fts_expr = " OR ".join(f'"{t}"' for t in raw_terms[:48])
 
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT doc_id, -bm25(kb_fts) AS bm25_score
@@ -455,6 +456,8 @@ class KnowledgeVaultIndex:
         self._thread_guard = threading.RLock()
         self._workspace_thread_locks: dict[str, threading.RLock] = {}
         self._workspace_async_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        self._daily_exhausted_llm_pairs: set[tuple[int, str]] = set()
+        self._llm_rr_counter: int = 0
 
     def close(self) -> None:
         self.embedder.close()
@@ -540,9 +543,19 @@ class KnowledgeVaultIndex:
             }
 
     def _make_lightrag_gemini_llm_func(self) -> Any:
-        cred = self.settings.effective_gemini_director_key
+        creds = self.settings.candidate_gemini_keys
         base = self.settings.gemini_api_base.rstrip("/")
-        model = self.settings.llm_lite_model or "gemini-3.5-flash-lite"
+        candidate_models: list[str] = []
+        for m in (
+            self.settings.llm_lite_model,
+            "gemini-3.1-flash-lite",
+            "gemini-3.1-flash-lite-preview",
+            self.settings.llm_model,
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+        ):
+            if m and m not in candidate_models:
+                candidate_models.append(m)
 
         async def _llm_func(
             prompt: str,
@@ -555,33 +568,58 @@ class KnowledgeVaultIndex:
                 role = "model" if msg.get("role") == "assistant" else "user"
                 contents.append({"role": role, "parts": [{"text": str(msg.get("content", ""))}]})
             contents.append({"role": "user", "parts": [{"text": prompt}]})
-            payload: dict[str, Any] = {
+            base_payload: dict[str, Any] = {
                 "contents": contents,
                 "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048},
             }
             if system_prompt:
-                payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+                base_payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
             def _sync_call() -> str:
-                url = f"{base}/models/{model}:generateContent"
+                with self._thread_guard:
+                    self._llm_rr_counter += 1
+                    start_key_offset = self._llm_rr_counter
+
+                pairs: list[tuple[int, str, str]] = []
+                num_creds = len(creds)
+                for m in candidate_models:
+                    for offset in range(num_creds):
+                        c_idx = (start_key_offset + offset) % num_creds
+                        if (c_idx, m) not in self._daily_exhausted_llm_pairs:
+                            pairs.append((c_idx, creds[c_idx], m))
+
+                last_code = -1
                 with httpx.Client(timeout=45.0) as client:
-                    for attempt in range(3):
-                        resp = client.post(
-                            url,
-                            headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
-                            json=payload,
-                        )
-                        if resp.status_code == 200:
-                            cands = resp.json().get("candidates", [])
-                            if not cands:
-                                return ""
-                            parts = cands[0].get("content", {}).get("parts", [])
-                            return "".join(p.get("text", "") for p in parts if "text" in p)
-                        if resp.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                            time.sleep(2.0 * (attempt + 1))
-                            continue
-                        raise RuntimeError(f"LightRAG LLM HTTP {resp.status_code}")
-                return ""
+                    for c_idx, cred, mod in pairs:
+                        url = f"{base}/models/{mod}:generateContent"
+                        for attempt in range(3):
+                            resp = client.post(
+                                url,
+                                headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
+                                json=base_payload,
+                            )
+                            last_code = resp.status_code
+                            if resp.status_code == 200:
+                                cands = resp.json().get("candidates", [])
+                                if not cands:
+                                    return ""
+                                parts = cands[0].get("content", {}).get("parts", [])
+                                return "".join(p.get("text", "") for p in parts if "text" in p)
+                            if resp.status_code == 429:
+                                if "PerDay" in resp.text:
+                                    self._daily_exhausted_llm_pairs.add((c_idx, mod))
+                                    break
+                                if attempt < 2:
+                                    time.sleep(3.2 * (attempt + 1))
+                                    continue
+                                break
+                            if resp.status_code in {500, 502, 503, 504}:
+                                if attempt < 2:
+                                    time.sleep(1.8 * (attempt + 1))
+                                    continue
+                                break
+                            break
+                raise RuntimeError(f"LightRAG LLM HTTP {last_code}")
 
             return await asyncio.to_thread(_sync_call)
 
