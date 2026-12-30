@@ -13,10 +13,10 @@
 
 | # | Domain | Primary Pick | Fallback / Degradation Tier | Status | License Gate | Biggest Empirical Trap / Redline |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | Agent Base & Default LLM | `@earendil-works/pi-coding-agent` `0.86.0` via `node <bundle>/cli.js --mode rpc` + **Gemini 主控 (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`, optional `DeepSeek`)** | Deterministic offline stub (`DeterministicStubPiBridge`) when keys unset; keys loaded from `~/.mediapilot/.env` (fallback `.env`) | **PASS** | MIT | Invoking `pi.cmd` under Python `subprocess.Popen` **hangs on Windows pipes**; must invoke `node dist/bundle/cli.js --mode rpc`. |
-| 2 | 5-Platform Trend Discovery & ASR (抖音/小红书/视频号/X/Reddit) | **OSS Default**: `DailyHotApi` + `Reddit Official Free OAuth (100 QPM)` + `xiaohongshu-mcp` (local QR login) + single-URL / local MP4 feed deconstruction + Bailian `paraformer-v2` ASR; **Advanced Optional**: `TikHub API` + X official `xurl` pay-as-you-go API | Local `faster-whisper` (`medium`/`large-v3-turbo` on AVX2 host; `tiny` only for draft timing) + manual transcript/MP4 import | **CONDITIONAL** (Helium 5-platform re-probe before Stage 2) | Unlicense / Apache-2.0 / MIT (**`MediaCrawler` BANNED**; **B 站方向已彻底移除**) | `MediaCrawler` is **archived + `license: None`**. Anonymous Reddit RSS returns **404/429** (use official 100 QPM OAuth). Douyin/XHS/Channels unauthenticated scraping hits login walls (use dual-channel + local MP4 feed). `faster-whisper tiny` garbles CN/EN proper nouns. |
-| 3 | Parent Store + `LightRAG` 5-Ammo Vault | Local untruncated JSON/Markdown Parent Store + `lightrag-hku` `1.5.8` + **Gemini Embedding (`gemini-embedding-001` / `gemini-embedding-2`, 3072-dim MRL)** | Pluggable Bailian `text-embedding-v4` / SiliconFlow `bge-m3` / Zero-Key `SQLite FTS5` (zero AVX / zero vector runtime) | **CONDITIONAL** | MIT (`nano-vectordb` MIT, `networkx` BSD-3-Clause) | Cheap hash embedding only recalled **1/3** cross-industry docs — real 3072-dim Gemini MRL (or pluggable `text-embedding-v4` / `bge-m3`) dense embedding is **mandatory**. Windows lacks shared file locks (single-writer only). |
-| 4 | Expressive Voice Cloning & Alignment | 3-Tier Voice Capsule: Prod = Bailian `cosyvoice-v3.5-plus`/`flash` or Fish Audio `s3-pro`; Free GPU = `Fun-CosyVoice3-0.5B` / `IndexTTS-2-Demo` (ZeroGPU) | `edge-tts` (`7.4.3`) draft fallback + FFmpeg 2-pass/limiter `loudnorm` | **CONDITIONAL** | Apache-2.0 (CosyVoice3/IndexTTS-2/VoxCPM) / `LGPL-3.0-only AND MIT` (`edge-tts`) | `CosyVoice2-0.5B` and `F5-TTS` Spaces return **401**. `fish-speech-1` is **RUNTIME_ERROR + CC-BY-NC-SA-4.0**. `IndexTTS-2.5` uses custom Bilibili license (100M MAU / 100M RMB cap). `Fun-CosyVoice3` `prompt_text` mismatch truncates output (~1s). Raw `edge-tts` is `-24.2 LUFS`! |
+| 1 | Agent Base & Default LLM | `@earendil-works/pi-coding-agent` `0.86.0` via `node <bundle>/cli.js --mode rpc` + **Gemini 主控 (`gemini-3-flash-preview` / `gemini-3.5-flash-lite`, optional `DeepSeek`)** | Deterministic offline stub (`DeterministicStubPiBridge`) when keys unset; keys loaded from `~/.mediapilot/.env` (fallback `.env`) | **PASS** (R2 `H-02` KV-Cache verified) | MIT | Invoking `pi.cmd` under Python `subprocess.Popen` **hangs on Windows pipes**. Explicit `cachedContents` returns **429 `limit=0`** on Free Tier — use **Implicit Caching** with frozen prefix `>= 4,096` tokens (`47.7%–84.6%` hit). |
+| 2 | 5-Platform Trend Discovery & ASR (抖音/小红书/视频号/X/Reddit) | **OSS Default**: `DailyHotApi` (self-host) + `Reddit Official Free OAuth (100 QPM)` + `xiaohongshu-mcp` (Apache-2.0, local QR) + single-URL / local MP4 feed + **`gemini-transcribe-1` / `gemini-3.5-transcribe`** (or Bailian `paraformer-v2`); **Advanced Optional**: `TikHub API` + X official `xurl` | Local `faster-whisper` (`medium`/`large-v3-turbo` on AVX2 host; `tiny` only for draft timing) + manual transcript/MP4 import | **PASS** (Contract & ASR verified in R2 `H-03b`/`H-04b`; XHS/Reddit/X live tokens needed at Stage 2) | MIT / Apache-2.0 / Unlicense (**`MediaCrawler` BANNED**; **`x-mcp` `license: None` avoided**) | Public `api-hot.imsyy.top` demo hit SSL EOF (self-host instead). `xiaohongshu-mcp` logs out other web tabs on same account. Anonymous Reddit RSS returns **404/429**. `faster-whisper tiny` garbles CN/EN proper nouns; `gemini-transcribe-1` fixed phonetic errors in `1.57 s`. |
+| 3 | Parent Store + `LightRAG` 5-Ammo Vault | Local untruncated JSON/Markdown Parent Store + `lightrag-hku` `1.5.8` + **`gemini-embedding-2` (1536/3072 MRL, L2-norm)** (alt: `gemini-embedding-001`) | Pluggable Bailian `text-embedding-v4` / SiliconFlow `bge-m3` / Zero-Key `SQLite FTS5` (zero AVX / zero vector runtime) | **PASS** (R2 `H-03`: **`3/3`** recall, `100%` Parent hydration) | MIT (`nano-vectordb` MIT, `networkx` BSD-3-Clause) | `enable_rerank=False` goes on **`QueryParam`**, NOT `LightRAG.__init__()`. Truncated MRL dims MUST be L2-normalized. `gemini-embedding-001` & `-2` spaces are **incompatible**. Hybrid `only_need_context=True` takes `2.7–4.4 s` (use direct dense `~590 ms` for fast UI search). |
+| 4 | Expressive Voice Cloning & Alignment | 3-Tier Voice Capsule: **Default Gemini Key = `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`** (50 built-in voices + inline `[short pause]`, consent-gated cloning via `/v1beta/voices`); Prod Clone = Bailian `cosyvoice-v3.5-plus`/`flash` or Fish Audio `s3-pro`; Free GPU = `Fun-CosyVoice3-0.5B` / `IndexTTS-2-Demo` | `edge-tts` (`7.4.3`) draft fallback + FFmpeg compressor + 2-pass `loudnorm` | **PASS** (R2 `H-04b` Gemini TTS/ASR verified; non-consent zero-shot clone stays `CONDITIONAL` on Bailian/ZeroGPU) | Proprietary API / Apache-2.0 (CosyVoice3/IndexTTS-2) / `LGPL-3.0-only AND MIT` (`edge-tts`) | Gemini `3.8-flash-tts` **rejects `systemInstruction` (HTTP 400)** and Chinese meta-instructions in `contents` inflate clip `9.17s -> 23.43s`! Use pure script + `[short pause]` tags. Raw output is `-17.4 to -17.8 LUFS` (needs `loudnorm` to `-14.0`). |
 | 5 | Visuals, Code Render & Human Capture | `hyperframes` `0.10.81` (Apache-2.0, 451 catalog items, 22 blueprints) + Gemini Nano Banana 2.1/3 + Playwright/Edge CDP capture | Static archival slate + Ken Burns CSS motion; Veo 3.1 Lite/Fast or Seedance 2.0 Mini only for hero B-roll | **PASS** (Render) / **CONDITIONAL** (Capture & GenAI) | Apache-2.0 (HyperFrames) / Apache-2.0 (Playwright) (**Remotion = source-available, paid at 4+ seats**) | Playwright `record_video_dir` caps at **25 fps VP8 `.webm`** (not 30fps H.264). HyperFrames has ~11.3s Chromium setup overhead per CLI call. `gemini-2.5-flash-image` is deprecated (sunset 2027-03-15); standalone Imagen endpoints discontinued. |
 | 6 | Intent Routing & QA/Compliance Gates | LLM JSON Router (**Gemini default `gemini-3-flash-preview` / `gemini-3.5-flash-lite`**, optional `deepseek-chat`, `{active_stage, focused_shot_id, playback_sec, selected_text}`) + `pyahocorasick` `2.3.1` + FFmpeg `ebur128`/`blackdetect`/`freezedetect` | Rule-based deterministic offline stub (`DeterministicStubPiBridge`) when offline; mandatory 1-pass limiter + 2-pass `loudnorm` | **PASS** | BSD-3-Clause & Public-Domain (`pyahocorasick`) | Without a pre-limiter/compressor, 2-pass `loudnorm` capped at `-1.0 dBFS` Peak landed at `-15.2 LUFS` (not `-14.0 LUFS`). `hyperframes doctor` warns loudness numbers differ between FFmpeg `9.0.2` and `8.1.2`. |
 
@@ -346,3 +346,158 @@
 - [probe_pi_rpc.py](../scripts/tool_probes/probe_pi_rpc.py) — Pi CLI `node dist/bundle/cli.js --mode rpc` handshake & latency probe.
 - [probe_hf_tts_schemas.py](../scripts/tool_probes/probe_hf_tts_schemas.py) — Read-only HuggingFace ZeroGPU TTS Space metadata & license probe.
 - [probe_redlines_qa.py](../scripts/tool_probes/probe_redlines_qa.py) — `pyahocorasick` CN Ad Law/platform redline scan benchmark + FFmpeg `ebur128`/`blackdetect`/`freezedetect` QA probe.
+- [probe_gemini_kv_cache.py](../scripts/tool_probes/probe_gemini_kv_cache.py) — Round 2 `H-02`: Gemini implicit vs explicit `cachedContents` multi-turn KV-cache probe (zero secret output).
+- [probe_lightrag_gemini.py](../scripts/tool_probes/probe_lightrag_gemini.py) — Round 2 `H-03`: Parent Store + `LightRAG` + real `gemini-embedding-001`/`gemini-embedding-2` cross-industry recall probe.
+- [probe_5platforms.py](../scripts/tool_probes/probe_5platforms.py) — Round 2 `H-03b`: Read-only 5-platform OSS repository license, activity & DailyHot public endpoint check.
+- [probe_gemini_audio.py](../scripts/tool_probes/probe_gemini_audio.py) — Round 2 `H-04b`: Gemini `3.8-flash-tts`/`lite` + `gemini-3.5-transcribe`/`gemini-transcribe-1` live audio & `ebur128` probe.
+
+---
+
+## Round 2 Empirical Verification (`docs/helium-r2-probes` — Stage 1/2/3 Pre-Gate Clearance)
+
+> Date: `2026-12-30`
+> Credentials Policy: Read strictly in memory from `~/.mediapilot/.env` (`GEMINI_DIRECTOR_API_KEY` & `GEMINI_EMBEDDING_API_KEY`, both length 53, `AQ.` format). **Zero key values, prefixes, or host username absolute paths appear in any log, code, or report.**
+> Endpoint Discovery Catch: Both keys return **HTTP 200** against **Google AI Studio / Gemini Developer API** (`https://generativelanguage.googleapis.com/v1beta`, **75 live models**). Calling `aiplatform.googleapis.com` (Vertex Express) returns **HTTP 403** (`Agent Platform API has not been used`), and legacy `gemini-2.5-flash` / `text-embedding-004` return **HTTP 404** (use `gemini-3-flash-preview` / `gemini-3.5-flash-lite` and `gemini-embedding-2` / `gemini-embedding-001`).
+> Isolated Cache Workspace: `D:/hf-v3-cache/mp-helium-r2/` (`uv` venv w/ `lightrag-hku==1.5.8`, `google-genai==2.34.0`, `nano-vectordb==0.0.4.3`, `networkx==3.6.1`, `numpy==2.4.6`). Large artifacts cleaned post-verification.
+
+---
+
+### R2-1 (`H-02`): Gemini KV-Cache / Frozen Prefix + Trailing Skill Injection (`PASS`)
+
+**Experimental Setup**: 5-turn multi-turn conversation (`systemInstruction` = frozen `PILOT_SOUL`, static `tools` = 3 function declarations, Turn 3 injects an expert Skill strictly at the **tail** as a `functionCall` + `functionResponse` without touching the prefix). Tested two prefix sizes (~3.8K tokens and ~13.2K tokens) on both `gemini-3-flash-preview` (`thinkingBudget=0`) and `gemini-3.5-flash-lite`.
+
+#### Implicit Caching Results (Multi-Turn `usageMetadata`)
+
+| Model | Prefix Tier | Turn | HTTP | Latency (ms) | `promptTokenCount` | `cachedContentTokenCount` | Hit % | Est. Input Savings (90% off cached) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `gemini-3-flash-preview` | ~3.8K | 1 | 200 | `1,760.4` | 3,806 | 0 | 0.0% | 0.0% |
+| `gemini-3-flash-preview` | ~3.8K | 2 | 200 | `1,787.5` | 3,858 | 0 | 0.0% | 0.0% |
+| `gemini-3-flash-preview` | ~3.8K | **3 (Skill)** | 200 | `1,688.5` | 4,079 | **2,013** | **49.4%** | **44.5%** |
+| `gemini-3-flash-preview` | ~3.8K | 4 | 200 | `1,736.9` | 4,141 | **2,010** | **48.5%** | **43.7%** |
+| `gemini-3-flash-preview` | ~3.8K | 5 | 200 | `1,856.2` | 4,206 | **2,007** | **47.7%** | **42.9%** |
+| `gemini-3-flash-preview` | ~13.2K | 1 | 200 | `1,836.8` | 13,198 | 0 | 0.0% | 0.0% |
+| `gemini-3-flash-preview` | ~13.2K | 2 | 200 | `2,264.9` | 13,249 | **8,158** | **61.6%** | **55.4%** |
+| `gemini-3-flash-preview` | ~13.2K | 3 | **429** | `506.2` | — | — | — | Free Tier burst quota hit |
+| `gemini-3.5-flash-lite` | ~3.8K | 1–4 | 200 | `961.0–6,653.5` | 3,806–4,184 | 0 | 0.0% | Best-effort miss |
+| `gemini-3.5-flash-lite` | ~3.8K | 5 | 200 | `6,382.6` | 4,281 | **2,168** | **50.6%** | **45.5%** |
+| `gemini-3.5-flash-lite` | ~13.2K | 1 | 200 | `2,966.1` | 13,198 | 0 | 0.0% | 0.0% |
+| `gemini-3.5-flash-lite` | ~13.2K | 2 | 200 | `2,986.1` | 13,290 | **11,144** | **83.9%** | **75.5%** |
+| `gemini-3.5-flash-lite` | ~13.2K | **3 (Skill)** | 200 | `3,440.9` | 13,475 | **11,237** | **83.4%** | **75.1%** |
+| `gemini-3.5-flash-lite` | ~13.2K | 4 | 200 | `2,397.6` | 13,574 | 0 | 0.0% | Replica routing miss |
+| `gemini-3.5-flash-lite` | ~13.2K | 5 | 200 | **`1,457.7`** | 13,675 | **11,575** | **84.6%** | **76.1%** (2x faster) |
+
+#### Explicit `POST /v1beta/cachedContents` Results
+
+| Model | Prefix Tier | HTTP | Latency (ms) | Error / Finding |
+| :--- | :--- | :---: | :---: | :--- |
+| `gemini-3-flash-preview` | ~3.8K / ~13.2K | **429** | `1,136.9` / `1,090.6` | `TotalCachedContentStorageTokensPerModelFreeTier limit exceeded: limit=0` |
+| `gemini-3.5-flash-lite` | ~3.8K / ~13.2K | **429** | `1,153.5` / `865.4` | `TotalCachedContentStorageTokensPerModelFreeTier limit exceeded: limit=0` |
+
+#### Stage 1 Carbon Direct-Copy Configuration Lock
+- **Primary Director / Router Model**: **`gemini-3-flash-preview`** with `generationConfig.thinkingConfig = {"thinkingBudget": 0}` for fast (`~1.7–1.8 s`), crisp 1-sentence instruction following. Note: `gemini-3.5-flash-lite` had weaker formatting adherence (echoed `[active_stage: ...]` metadata template and returned empty text on Turn 2 while calling a tool) and spiky latency on small prompts, so reserve it for cheap background extraction/batch jobs.
+- **Caching Mode**: **Default to Implicit Caching** (`GEMINI_EXPLICIT_CACHE=0`); enable explicit `cachedContents` only behind a paid-tier flag.
+- **Minimum Frozen Prefix Threshold**: Pack `PILOT_SOUL` + static tool schemas + style contract to **`>= 4,096` tokens** (sweet spot `6K–12K` tokens for `61%–85%` hit rates, `44%–76%` input cost savings at 90%-off cached rates: `$0.05/M` vs `$0.50/M` on `3-flash-preview`, `$0.03/M` vs `$0.30/M` on `3.5-flash-lite`).
+- **Prefix Discipline**: Never mutate `systemInstruction` or `tools` mid-session; always lazy-load Skills as **trailing `functionResponse` tool results**. Wrap requests with exponential backoff for Free Tier HTTP 429 bursts.
+
+---
+
+### R2-2 (`H-03`): Untruncated Parent Store + `LightRAG` + Real Gemini Embedding (`PASS`)
+
+**Corpus**: 5 complete Chinese FDE boss-facing scripts (`270–289` chars incl. titles) spanning **五金制造** (`viral_001`), **医美诊所** (`viral_002`), **跨境物流** (`viral_003`), **批发档口** (`viral_004`), and **服装打样** (`viral_005`).
+**Queries**: 3 cross-industry thematic queries (`q1_mfg_scheduling` -> `{001, 005}`, `q2_hidden_leakage` -> `{003, 004}`, `q3_ai_workflow_roi` -> `{001, 002}`; 6 expected target docs total).
+
+#### Part A: Direct Dense Embedding Benchmark (`batchEmbedContents` + `embedContent` + L2-Norm)
+
+| Model | Dim (MRL) | Batch 5 Docs (ms) | Avg Query Embed (ms) | Queries Hit (@Top-3) | Expected Docs Recalled (@Top-3) | Top-1 / Top-2 Scores Range |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `gemini-embedding-001` | 3072 | `982.5` | `592.9` | **`3/3`** | **`6/6`** | `0.684–0.775` |
+| `gemini-embedding-001` | 1536 | `902.4` | `589.0` | **`3/3`** | **`6/6`** | `0.660–0.759` |
+| `gemini-embedding-2` | 3072 | `950.9` | `626.2` | **`3/3`** | **`6/6`** | `0.673–0.764` |
+| `gemini-embedding-2` | 1536 | `860.8` | `597.6` | **`3/3`** | **`6/6`** | `0.675–0.768` |
+
+#### Part B: Full `LightRAG` (`workspace="viral_script"`, `llm=gemini-3.5-flash-lite`)
+
+| Config | Ingest Total / Per-Doc | Graph (Nodes/Edges) | Embed Calls (Avg ms) | Parent Hydration Exact | Cross-Industry Recall | Full-Pair Recall | Avg `only_need_context=True` (`hybrid`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Round 1 Hash-Trigram (ref) | `13,038 ms` (`4.3 s`) | `36 / 38` | — | `3/3` (100%) | **`1/3`** (FAIL) | `0/3` | `555.3 ms` |
+| **`gemini-embedding-001` (1536 MRL)** | `30,570.8 ms` (`6.1 s`) | `12 / 8` | 15 (`651.3 ms`) | **`5/5` (100%)** | **`3/3`** (PASS) | `2/3` (`q3` missed `001`) | `2,734.1 ms` (`1,462–3,907 ms`) |
+| **`gemini-embedding-2` (3072)** | **`18,342.6 ms` (`3.7 s`)** | `13 / 7` | 15 (`739.6 ms`) | **`5/5` (100%)** | **`3/3`** (PASS) | **`3/3`** (PASS) | `4,394.7 ms` (`1,694–6,825 ms`) |
+
+#### Recommended Encapsulation Pattern & Verified Pitfalls
+1. **`enable_rerank=False` API Trap (`lightrag-hku==1.5.8`)**: Passing `enable_rerank=False` to `LightRAG(...)` throws `TypeError: unexpected keyword argument`. Pass it exclusively on **`QueryParam(mode="hybrid", only_need_context=True, enable_rerank=False)`**.
+2. **MRL L2 Normalization**: When requesting `outputDimensionality=1536` (half the storage of `3072`), you MUST L2-normalize vectors (`arr / np.linalg.norm(arr, axis=1, keepdims=True)`) before cosine similarity.
+3. **Incompatible Vector Spaces**: `gemini-embedding-001` and `gemini-embedding-2` cannot share an index. Lock **`gemini-embedding-2` (`1536` MRL or `3072`)** for new vaults (supports multimodal expansion + 8K token window + `$0.20/1M` text vs `$0.15/1M` on `-001`).
+4. **Latency Split (Fast UI vs Deep Synthesis)**: `hybrid` `only_need_context=True` spends `2.7–4.4 s` because LightRAG invokes the LLM to extract query keywords internally. Route interactive search bars to **direct dense Parent search (`~590 ms`)** and reserve `hybrid` graph retrieval for deep director synthesis.
+5. **Windows Single-Writer Queue**: LightRAG logs `this platform has no shared file lock` — keep one async writer queue per `workspace=<ammo_type>` inside FastAPI, and hydrate returned `doc_id`s from `runtime_data/ammo/<ammo_type>/<doc_id>.json` (`100%` exact, 0 truncation).
+
+```python
+rag = LightRAG(
+    working_dir=str(data_dir / "lightrag"),
+    workspace=ammo_type,  # viral_script | boss_quote | sku_ledger | redline_negative | visual_dna
+    llm_model_func=gemini_llm_func,
+    embedding_func=EmbeddingFunc(embedding_dim=1536, max_token_size=2048, func=gemini_l2_embed_func),
+    chunk_token_size=1200,
+    enable_llm_cache=False,
+    llm_model_max_async=2,
+    embedding_func_max_async=2,
+)
+ctx = await rag.aquery(query, param=QueryParam(mode="hybrid", only_need_context=True, top_k=5, chunk_top_k=5, enable_rerank=False))
+```
+
+---
+
+### R2-3 (`H-03b`): 5-Platform Dual-Channel Contract Audit (`PASS` Contract / Stage 2 Tokens Required)
+
+All checks strictly read-only & legal (zero login-wall bypasses, zero CAPTCHA solving). Live GitHub API + README/source checks via `scripts/tool_probes/probe_5platforms.py`:
+
+| Platform | OSS Default Route | Verified License / Activity | Key Read-Only Tools / Endpoints | Env Vars / Auth | Optional Paid Route & Cost/Rate Cap | Key Empirical Pitfall |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **抖音 (Douyin)** | Self-hosted `imsyy/DailyHotApi` (`/douyin`) + `Evil0ctal/Douyin_TikTok_Download_API` (`/api/v1/*` + `/mcp`) | MIT (`4,139★`, `2026-12-01`) / Apache-2.0 (`22,205★`, `2026-12-25`) | DailyHot `douyin.ts` returns `{id, title, timestamp, hot, url, mobileUrl}`; Evil0ctal exposes 126 REST ops + **10 MCP tools** sharing cache & identity pool | DailyHot: none (uses public `passport_csrf_token`); Evil0ctal: owner-imported identity cookies | `TikHub API` (`TIKHUB_API_KEY`, from `$0.001/req`) | Public demo `api-hot.imsyy.top` hit **SSL EOF** from probe host — self-host locally. Never mint anonymous Douyin cookies. |
+| **小红书 (Xiaohongshu)** | `xpzouying/xiaohongshu-mcp` (Windows binary `xiaohongshu-mcp-windows-amd64.exe` + `xiaohongshu-login-windows-amd64.exe`) | **Apache-2.0** (`18,112★`, Go, `2026-12-28`) | `check_login_status`, `get_login_qrcode` (local Base64 QR), `delete_cookies`, `list_feeds`, `search_feeds(keyword, publish_time)`, `get_feed_detail(feed_id, xsec_token)`, `user_profile` | Local QR login persists cookies on localhost only (zero repo commit) | `TikHub API` (`TIKHUB_API_KEY`, specialized cash balance only) | **Logging into MCP kicks out other web tabs** on same account (use mobile App to browse). Avoid `xpzouying/x-mcp`, `jobsonlook/xhs-mcp`, `luyike221/xiaohongshu-mcp-python`, `ToDieOrNot/xiaohongshu-mcp-nodejs` (**all `license: None`**). |
+| **微信视频号 (WeChat Channels)** | **Local MP4 drag-drop + creator own-account export** -> FFmpeg audio -> ASR | N/A (100% compliant user-owned media) | Local file ingest pipeline (`mp4` -> `16kHz wav` -> `gemini-transcribe-1`) | None | `TikHub WeChat Channels V2` (`GET /api/v1/wechat_channels/v2/fetch_video_detail`, `TIKHUB_API_KEY`, **`~$0.01/req`**) | WeChat Channels & XHS endpoints **cannot use bonus/promo credits** (cash balance only). Set HTTP timeout `>= 30s`. |
+| **X (Twitter)** | Single-URL / local MP4 paste (zero cost) | N/A | Manual benchmark paste -> ASR/text deconstruction | None | Official CLI **`xdevplatform/xurl`** (**MIT**, `1,433★`, Go, `2026-12-29`): OAuth 2.0 PKCE / Bearer, `/2/tweets/*`, `/2/tweets/search/stream`, **`xurl token`**, **`xurl mcp`** (`CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URI`) | Pay-as-you-go: Read Post `$0.005` (24h UTC dedup, 3M/mo cap), Owned Read `$0.001`, User Profile `$0.010`, Create Post `$0.015` (with URL `$0.200`). App must be in Production env to avoid `client-not-enrolled`. |
+| **Reddit** | **Official Free OAuth Data API** (thin async Python adapter; community `adhikasp/mcp-reddit` MIT `450★` stale since `2025-05-11`) | Official TOS (non-commercial free tier) | `POST https://www.reddit.com/api/v1/access_token` (`grant_type=client_credentials`) -> `GET https://oauth.reddit.com/r/<sub >/hot` | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` (opt: `REDDIT_USERNAME`, `REDDIT_PASSWORD`, `REDDIT_REDIRECT_URI`) | **`100 QPM`** (10-min rolling window); monitor `X-Ratelimit-Used/Remaining/Reset` | Anonymous RSS returns **404/429**. Free tier is strictly non-commercial. |
+
+#### Unified `TrendItem` Contract & Stage 2 Satisfaction Bar
+- **Expected Input**: `{platform, mode: "hotlist"|"search"|"url"|"local_mp4", keyword?, url?, local_path?}` with `platform in {"douyin", "xiaohongshu", "weixin_channels", "x", "reddit"}`.
+- **Expected Output (`TrendItem`)**: `{item_id, platform, source_url, title, author, duration_s, engagement: {hot_score?, likes?, comments?, views?}, published_at, raw_text, transcript_text, segments: [{start_s, end_s, text}], ingested_via}`.
+- **Stage 2 Satisfaction Bar**: Hotlist/search latency `< 5 s` (`>= 90%` configured success rate); local MP4 ingest -> `gemini-transcribe-1` `< 10 s` per 60s clip; **zero unauthenticated bypass attempts, zero cookies committed to git**.
+
+---
+
+### R2-4 (`H-04b`): Gemini Native Voice (`gemini-3.8-flash-tts`) & Transcribe (`gemini-3.5-transcribe` / `gemini-transcribe-1`) (`PASS`)
+
+**Ground-Truth Script (CN/EN code-switching + pause)**:
+`老板们，说句大实话……以前装柜对账熬到凌晨，现在用 AI Agent 配上 HyperFrames，三天就把 ROI 算得明明白白。`
+
+#### TTS Probe Results (`voiceName="Kore"`, `24kHz` Mono WAV)
+
+| Model / Variant | HTTP | Latency (ms) | Duration (s) | Bytes | Loudness (`ebur128`) | Empirical Finding |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `gemini-3.8-flash-tts` (Chinese style prefix in `contents`) | 200 | `7,845.1` | **`23.43`** | `1,132,400` | `-16.3 LUFS` / `LRA 4.3` / `TP -1.4 dBFS` | **BLOAT TRAP**: 586 audio tokens (**2.5x inflated** vs plain text; `silencedetect` caught a `1.96 s` silence boundary at `10.93–12.89 s`). |
+| **`gemini-3.8-flash-tts` (plain text)** | 200 | **`4,482.9`** | **`9.17`** | `447,920` | `-17.8 LUFS` / `LRA 2.3` / `TP -1.2 dBFS` | Fast, clean baseline (`~$0.0021` est. @ `$9/1M` audio tokens). |
+| **`gemini-3.8-flash-tts` (inline `[short pause]`)** | 200 | **`4,530.4`** | **`11.67`** | `567,920` | `-17.4 LUFS` / **`LRA 4.7`** / `TP -1.5 dBFS` | Natural `+2.5 s` pause & `+2.4 LU` expressiveness without speaking the tag! |
+| `gemini-3.8-flash-tts` (`systemInstruction`) | **400** | — | — | — | — | `Developer instruction is not enabled for this model`. **NEVER send `systemInstruction` to TTS.** |
+| `gemini-3.8-flash-lite-tts` (prefixed test) | 200 | **`5,403.7`** | `24.13` | `1,166,000` | `-16.7 LUFS` / `LRA 5.0` / `TP -1.4 dBFS` | ~31% faster than `flash-tts` on same prefixed prompt. |
+| `GET /v1beta/voices` | 200 | `679.3` | — | — | — | **50 built-in voices** returned (`id, display_name, language_code, accent, persona, gender, pitch`). |
+
+**Voice Cloning Boundary (Honest Comparison)**:
+- **Gemini `POST /v1beta/voices`**: Supports **prompt-based voice design (`type="prompted"`)** AND **consent-gated voice cloning (`type="replicated"`)**, which requires **BOTH** a 10–30 s `source_audio` AND a separate `consent_audio` recording from the speaker.
+- **Bailian `cosyvoice-v3.5-plus` (`¥1.50/10k chars`) / ZeroGPU `Fun-CosyVoice3-0.5B` (Apache-2.0)**: Supports **single-clip zero-shot cloning** (no separate consent audio clip required for creator's own voice sample).
+- **Recommended Stage 3 Voice Strategy**: Make **`gemini-3.8-flash-tts` (plain text + `[short pause]` tags, built-in/prompted voices) the zero-extra-key default** (~6–8 LU louder than `edge-tts`'s `-24.2 LUFS`, still pipe through `acompressor` + 2-pass `loudnorm` -> `-14.0 ± 0.5 LUFS`); retain Bailian `cosyvoice-v3.5-plus` / ZeroGPU `Fun-CosyVoice3-0.5B` for single-clip personal voice cloning.
+
+#### Transcribe Probe Results (vs Round 1 `faster-whisper tiny`)
+
+| Model | HTTP | Latency (ms) | Transcript Output | Proper Nouns & Punctuation Assessment |
+| :--- | :---: | :---: | :--- | :--- |
+| Round 1 `faster-whisper tiny` (ref) | local | `1,439.7` (`RTF 0.123`) | `...AI Agent和Hyper Friends做B2B或客的视频...反常时勾子,不要对参数` | **5 serious phonetic errors** + missing ending periods |
+| **`gemini-3.5-transcribe`** | 200 | `2,018.2` | `老板们，说句大实话，以前装柜对账熬到凌晨，现在用AI agent配上hyperframes，三天就把ROI算的明明白白。` | **4/4 semantic hits** (only lowercase `agent`/`hyperframes`, `得`->`的`), full CN punctuation |
+| **`gemini-transcribe-1`** *(recommended)* | 200 | **`1,570.0`** | `老板们，说句大实话，以前装柜对账熬到凌晨，现在用AI agent 配合 hyper-frames，三天就把ROI 算得明明白白。` | **22% faster & 37.5% cheaper** (`~$0.0032/min` vs `~$0.005/min`), `ROI`/`装柜对账`/`算得` exact, minor `配上->配合` & `hyper-frames` hyphen |
+
+---
+
+### Stage 1 / 2 / 3 Critical Architecture Parameters Summary
+
+1. **Stage 1 (Carbon — Director & Intent Router)**: `base_url=https://generativelanguage.googleapis.com/v1beta`, `model=gemini-3-flash-preview` (`thinkingBudget=0`), **Implicit KV-Cache** (`prefix >= 4,096` tokens, frozen `systemInstruction` + `tools`, Skills appended strictly as trailing `functionResponse`), `GEMINI_EXPLICIT_CACHE=0`, 429 exponential backoff.
+2. **Stage 2 (5-Platform Trend & Ammo Vault)**: `EMBEDDING_MODEL=gemini-embedding-2`, `EMBEDDING_DIM=1536` (MRL + L2-norm), `LightRAG` `workspace=<ammo_type>`, `QueryParam(enable_rerank=False)`, direct dense Parent search (`~590 ms`) for UI + `hybrid` (`2.7–4.4 s`) for deep synthesis. Dual-channel trend connectors: self-host `DailyHotApi` (MIT) / `Evil0ctal` (Apache-2.0) + `xpzouying/xiaohongshu-mcp` (Apache-2.0, local QR) + local MP4 drop (WeChat Channels) + official `xurl` (MIT, optional) + Reddit OAuth `100 QPM`.
+3. **Stage 3 (Voice & ASR)**: Default zero-extra-key **`gemini-3.8-flash-tts`** (NO `systemInstruction`, pure script + `[short pause]` tags) + **`gemini-transcribe-1`** (`1.57 s`, `~$0.0032/min`) + mandatory FFmpeg `acompressor` + 2-pass `loudnorm` (`-14.0 ± 0.5 LUFS`); retain Bailian `cosyvoice-v3.5-plus` / ZeroGPU `Fun-CosyVoice3-0.5B` for single-clip cloning.
