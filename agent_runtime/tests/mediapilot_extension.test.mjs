@@ -22,10 +22,12 @@ const EXT_PATH = path.resolve(__dirname, "..", "extensions", "mediapilot.mjs");
 
 const EXPECTED_TOOLS = [
   "distill_taste_rule",
+  "generate_topic_slates",
   "get_episode_pointer",
   "load_skill",
   "propose_script_forks",
   "rollback_episode_or_beat",
+  "search_knowledge",
   "update_beat_script",
 ];
 
@@ -122,7 +124,7 @@ function locatePiCliBundle() {
   return null;
 }
 
-test("registers all 6 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
+test("registers all 8 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-unit-"));
   try {
     process.env.MEDIAPILOT_DATA_DIR = tmpDir;
@@ -316,6 +318,125 @@ test("distill_taste_rule and session_before_compact hooks persist anchors cleanl
     const compactRet = await compactHandler({ reason: "threshold" }, ctx);
     assert.equal(compactRet, undefined);
     assert.ok(sessionEntries.some((e) => e.customType === "mp_compact_anchor"));
+  } finally {
+    delete process.env.MEDIAPILOT_DATA_DIR;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("search_knowledge and generate_topic_slates enforce Domain Pack isolation, exclude risk_blacklist, and hydrate 100% Parent text", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-kb-"));
+  try {
+    process.env.MEDIAPILOT_DATA_DIR = tmpDir;
+    const crypto = await import("node:crypto");
+    const sha = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
+
+    const entViralDir = path.join(tmpDir, "knowledge", "packs", "fde_enterprise", "viral_scripts");
+    const entLedgerDir = path.join(tmpDir, "knowledge", "packs", "fde_enterprise", "delivery_ledger");
+    const entRiskDir = path.join(tmpDir, "knowledge", "packs", "fde_enterprise", "risk_blacklist");
+    const pmViralDir = path.join(tmpDir, "knowledge", "packs", "fde_frontier_ai_pm", "viral_scripts");
+    for (const d of [entViralDir, entLedgerDir, entRiskDir, pmViralDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    const fullEntScript =
+      "做外贸装柜的老板最怕月底财务抱着三张单子熬夜核对，装箱单、报关底单和货代水单箱数总差四十八箱，漏收港杂费半年能买辆商务车。我们驻场搭了多单据预核对台账，三分钟自动标红差额超过五十块的异常项交财务签字拍板。".repeat(
+        2
+      );
+    fs.writeFileSync(
+      path.join(entViralDir, "kb_ent_v1.json"),
+      JSON.stringify({
+        doc_id: "kb_ent_v1",
+        pack_id: "fde_enterprise",
+        category: "viral_scripts",
+        title: "外贸货代装柜三单预核对算账",
+        full_text: fullEntScript,
+        sha256: sha(fullEntScript),
+        win_score: 2.4,
+      }),
+      "utf8"
+    );
+
+    const ledgerText = "单票初核从40分钟缩至3分钟，差额超50元标红交财务终审签字；严禁承诺免人工复核。";
+    fs.writeFileSync(
+      path.join(entLedgerDir, "kb_ent_l1.json"),
+      JSON.stringify({
+        doc_id: "kb_ent_l1",
+        pack_id: "fde_enterprise",
+        category: "delivery_ledger",
+        title: "交付账本：多源单据差异预核对工作流",
+        full_text: ledgerText,
+        sha256: sha(ledgerText),
+        structured_meta: { sku_name: "多源单据差异预核对工作流" },
+        win_score: 1.8,
+      }),
+      "utf8"
+    );
+
+    const negRiskText = "外贸装柜禁令：严禁宣称全网第一、百分百保底回本或加我微信领资料。";
+    fs.writeFileSync(
+      path.join(entRiskDir, "kb_ent_r1.json"),
+      JSON.stringify({
+        doc_id: "kb_ent_r1",
+        pack_id: "fde_enterprise",
+        category: "risk_blacklist",
+        title: "外贸装柜违禁词负样本",
+        full_text: negRiskText,
+        sha256: sha(negRiskText),
+        win_score: 5.0,
+      }),
+      "utf8"
+    );
+
+    const pmScript =
+      "驻场 FDE 与 AI 产品经理构建外贸装柜单据解析 Harness 时，必须设计黄金回归评测集与前置冲突状态机。".repeat(3);
+    fs.writeFileSync(
+      path.join(pmViralDir, "kb_pm_v1.json"),
+      JSON.stringify({
+        doc_id: "kb_pm_v1",
+        pack_id: "fde_frontier_ai_pm",
+        category: "viral_scripts",
+        title: "AI PM 单据状态机与评测门禁",
+        full_text: pmScript,
+        sha256: sha(pmScript),
+        win_score: 3.0,
+      }),
+      "utf8"
+    );
+
+    const { pi, ctx, registeredTools } = createMockPi(tmpDir);
+    mediapilotExtension(pi);
+
+    const searchTool = registeredTools.get("search_knowledge");
+    const sRes = await searchTool.execute(
+      "call_search",
+      { pack_id: "fde_enterprise", query: "外贸装柜三单对账漏收港杂费" },
+      null,
+      null,
+      ctx
+    );
+    const sBody = JSON.parse(sRes.content[0].text);
+    assert.equal(sBody.ok, true);
+    const hitIds = sBody.hits.map((h) => h.doc_id);
+    assert.ok(hitIds.includes("kb_ent_v1"));
+    assert.ok(!hitIds.includes("kb_ent_r1"), "risk_blacklist negative sample must never leak");
+    assert.ok(!hitIds.includes("kb_pm_v1"), "cross-pack fde_frontier_ai_pm doc must never leak");
+    const v1Hit = sBody.hits.find((h) => h.doc_id === "kb_ent_v1");
+    assert.equal(v1Hit.full_text, fullEntScript);
+    assert.equal(v1Hit.untruncated_verified, true);
+
+    const genTool = registeredTools.get("generate_topic_slates");
+    const gRes = await genTool.execute(
+      "call_gen",
+      { pack_id: "fde_enterprise", seed_topic: "货代月底对账差额", count: 2 },
+      null,
+      null,
+      ctx
+    );
+    const gBody = JSON.parse(gRes.content[0].text);
+    assert.equal(gBody.ok, true);
+    assert.equal(gBody.slates.length, 2);
+    assert.match(gBody.slates[0].source_material, /多源单据差异预核对工作流/);
   } finally {
     delete process.env.MEDIAPILOT_DATA_DIR;
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -464,7 +464,7 @@ class EpisodeDAGStore:
         self.cas = CASPool(cas_dir)
         self.episodes_dir = episodes_dir
         self.episodes_dir.mkdir(parents=True, exist_ok=True)
-        self._proposal_meta: dict[str, dict[str, str]] = {}
+        self._proposal_meta: dict[str, dict[str, object]] = {}
         self._seed_if_empty()
 
     def _index_path(self, episode_id: str) -> Path:
@@ -518,26 +518,57 @@ class EpisodeDAGStore:
             result.append(self._load_snapshot_from_rev(revs[-1]))
         return result
 
-    def list_proposals(self) -> list[EpisodeProposal]:
+    def register_generated_episode(
+        self,
+        snapshot: EpisodeSnapshot,
+        proposal: EpisodeProposal,
+    ) -> RevisionRecord:
+        """Persist a newly generated Domain-Pack topic episode into CAS DAG so it can enter Script stage immediately."""
+        self._proposal_meta[snapshot.episode_id] = {
+            "index_code": proposal.index_code,
+            "pack_id": proposal.pack_id,
+            "owner_hook": proposal.owner_hook,
+            "estimated_duration": proposal.estimated_duration,
+            "source_material": proposal.source_material,
+            "angle_tag": proposal.angle_tag,
+            "cover_image": proposal.cover_image,
+            "cited_doc_ids": list(proposal.cited_doc_ids),
+        }
+        if self._index_path(snapshot.episode_id).exists():
+            revs = self._load_revisions(snapshot.episode_id)
+            return revs[-1]
+        return self._write_initial_revision(
+            snapshot,
+            summary=f"基于弹药包 ({proposal.pack_id}) 生成选题立项",
+        )
+
+    def list_proposals(self, pack_id: str | None = None) -> list[EpisodeProposal]:
         proposals: list[EpisodeProposal] = []
         episodes = self.list_episodes()
         order = ["ep-sample-ledger-01", "ep-sample-swatch-02", "ep-sample-dispatch-03"]
         episodes.sort(key=lambda ep: order.index(ep.episode_id) if ep.episode_id in order else 99)
         for idx, ep in enumerate(episodes, start=1):
             m = self._proposal_meta.get(ep.episode_id, {})
+            ep_pack = str(m.get("pack_id", "fde_enterprise"))
+            if pack_id is not None and ep_pack != pack_id:
+                continue
             total_sec = int(round(sum(b.duration_sec for b in ep.beats)))
+            raw_cited = m.get("cited_doc_ids")
+            cited_ids = [str(x) for x in raw_cited] if isinstance(raw_cited, list) else []
             proposals.append(
                 EpisodeProposal(
-                    index_code=m.get("index_code", f"{idx:02d}"),
+                    index_code=str(m.get("index_code", f"{idx:02d}")),
                     episode_id=ep.episode_id,
+                    pack_id=ep_pack,
                     title=ep.title,
-                    owner_hook=m.get("owner_hook", ep.beats[0].spoken_text if ep.beats else ep.title),
-                    estimated_duration=m.get("estimated_duration", f"{total_sec} 秒"),
-                    source_material=m.get("source_material", ep.slate_label),
-                    angle_tag=m.get("angle_tag", "真实案例"),
-                    cover_image=m.get("cover_image", ep.cover_image),
+                    owner_hook=str(m.get("owner_hook", ep.beats[0].spoken_text if ep.beats else ep.title)),
+                    estimated_duration=str(m.get("estimated_duration", f"{total_sec} 秒")),
+                    source_material=str(m.get("source_material", ep.slate_label)),
+                    angle_tag=str(m.get("angle_tag", "真实案例")),
+                    cover_image=str(m.get("cover_image", ep.cover_image)),
                     is_sample_slate=ep.is_sample_slate,
                     beat_count=len(ep.beats),
+                    cited_doc_ids=cited_ids,
                 )
             )
         return proposals

@@ -43,6 +43,66 @@ function resolveDataDir(cwd = REPO_ROOT) {
   return path.resolve(REPO_ROOT, "runtime_data");
 }
 
+function resolvePacksDir(dataDir, cwd = REPO_ROOT) {
+  const kbOverride = (process.env.MEDIAPILOT_KNOWLEDGE_DIR || "").trim();
+  if (kbOverride) {
+    const absKb = path.isAbsolute(kbOverride) ? kbOverride : path.resolve(cwd, kbOverride);
+    if (
+      path.basename(absKb) === "domain_packs" ||
+      fs.existsSync(path.join(absKb, "fde_enterprise", "pack.json"))
+    ) {
+      return absKb;
+    }
+    return path.join(absKb, "packs");
+  }
+  return path.join(dataDir, "knowledge", "packs");
+}
+
+const POSITIVE_KNOWLEDGE_CATEGORIES = [
+  "viral_scripts",
+  "boss_quotes",
+  "delivery_ledger",
+  "visual_rhythm_dna",
+];
+
+function cjkBigramsAndTerms(text) {
+  const low = String(text || "").toLowerCase();
+  const terms = new Set();
+  const cjkRuns = low.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of cjkRuns) {
+    for (let i = 0; i < run.length - 1; i += 1) {
+      terms.add(run.slice(i, i + 2));
+    }
+  }
+  const asciiWords = low.match(/[a-z0-9_]{2,}/g) || [];
+  for (const w of asciiWords) {
+    terms.add(w);
+  }
+  return [...terms];
+}
+
+function readPackDocuments(packsDir, packId, categories) {
+  const safePack = String(packId || "fde_enterprise").trim();
+  const docs = [];
+  for (const cat of categories) {
+    const catDir = path.join(packsDir, safePack, cat);
+    if (!fs.existsSync(catDir)) continue;
+    for (const entry of fs.readdirSync(catDir).sort()) {
+      if (!entry.endsWith(".json")) continue;
+      const fullPath = path.join(catDir, entry);
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        if (parsed && parsed.pack_id === safePack && parsed.category === cat) {
+          docs.push(parsed);
+        }
+      } catch {
+        // Ignore malformed files
+      }
+    }
+  }
+  return docs;
+}
+
 function canonicalJson(value) {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
@@ -242,6 +302,30 @@ export const MEDIA_PILOT_TOOL_SPECS = [
     },
   },
   {
+    name: "generate_topic_slates",
+    label: "Generate Topic Slates",
+    description:
+      "Generate up to 3 Domain-Pack-isolated shoot-ready topic slates grounded in viral_scripts, boss_quotes, and delivery_ledger boundaries with zero risk_blacklist violations.",
+    parameters: {
+      type: "object",
+      properties: {
+        count: {
+          type: "integer",
+          description: "Number of topic slates to generate (1 to 3, default 3).",
+        },
+        pack_id: {
+          type: "string",
+          description: "Active Domain Pack identifier (default fde_enterprise; or fde_frontier_ai_pm).",
+        },
+        seed_topic: {
+          type: "string",
+          description: "Optional one-sentence creator pain point or industry prompt.",
+        },
+      },
+      required: [],
+    },
+  },
+  {
     name: "get_episode_pointer",
     label: "Get Episode Pointer",
     description:
@@ -333,6 +417,36 @@ export const MEDIA_PILOT_TOOL_SPECS = [
         },
       },
       required: ["episode_id", "target_rev"],
+    },
+  },
+  {
+    name: "search_knowledge",
+    label: "Search Knowledge Vault",
+    description:
+      "Search the active Domain Pack knowledge vault (strictly isolated by pack_id and excluding risk_blacklist negative samples unless explicitly requested) and hydrate Top-K (<=3) 100% untruncated Parent documents.",
+    parameters: {
+      type: "object",
+      properties: {
+        categories: {
+          type: "array",
+          description:
+            "Optional category filter subset of [viral_scripts, boss_quotes, delivery_ledger, visual_rhythm_dna, risk_blacklist]. Defaults to positive creative categories only.",
+          items: { type: "string" },
+        },
+        pack_id: {
+          type: "string",
+          description: "Active Domain Pack identifier (default fde_enterprise).",
+        },
+        query: {
+          type: "string",
+          description: "Thematic pain-point, hook structure, or delivery boundary query.",
+        },
+        top_k: {
+          type: "integer",
+          description: "Maximum untruncated Parent documents to hydrate (1 to 3, default 3).",
+        },
+      },
+      required: ["query"],
     },
   },
   {
@@ -719,6 +833,131 @@ export default function mediapilotExtension(pi) {
               },
             ],
             details: { distilled_rule: formattedRule },
+          };
+        }
+
+        if (spec.name === "search_knowledge") {
+          const packId = String(params?.pack_id || "fde_enterprise").trim();
+          const query = String(params?.query || "").trim();
+          const topK = Math.min(3, Math.max(1, Number(params?.top_k || 3)));
+          const requestedCats = Array.isArray(params?.categories) && params.categories.length > 0
+            ? params.categories.map((c) => String(c).trim())
+            : POSITIVE_KNOWLEDGE_CATEGORIES;
+          const targetCats =
+            requestedCats.length === 1 && requestedCats[0] === "risk_blacklist"
+              ? ["risk_blacklist"]
+              : requestedCats.filter((c) => POSITIVE_KNOWLEDGE_CATEGORIES.includes(c));
+          const packsDir = resolvePacksDir(dataDir, ctx?.cwd || REPO_ROOT);
+          const docs = readPackDocuments(
+            packsDir,
+            packId,
+            targetCats.length > 0 ? targetCats : POSITIVE_KNOWLEDGE_CATEGORIES
+          );
+          const qTerms = cjkBigramsAndTerms(query);
+          const scored = docs
+            .map((doc) => {
+              const hay = `${doc.title || ""}\n${JSON.stringify(doc.structured_meta || {})}\n${doc.full_text || ""}`.toLowerCase();
+              let hits = 0;
+              for (const t of qTerms) {
+                if (hay.includes(t)) hits += 1;
+              }
+              const rawScore = qTerms.length > 0 ? hits / qTerms.length : 0.1;
+              const winScore = Number(doc.win_score ?? 1.0);
+              const finalScore = Number(
+                (rawScore * (1 + 0.05 * Math.max(-0.8, Math.min(4.0, winScore - 1.0)))).toFixed(4)
+              );
+              return { doc, hits, rawScore, winScore, finalScore };
+            })
+            .filter((item) => item.hits > 0 || qTerms.length === 0)
+            .sort((a, b) => b.finalScore - a.finalScore || String(a.doc.doc_id).localeCompare(String(b.doc.doc_id)))
+            .slice(0, topK);
+
+          const hydratedHits = scored.map(({ doc, rawScore, winScore, finalScore }) => ({
+            doc_id: doc.doc_id,
+            pack_id: doc.pack_id,
+            category: doc.category,
+            title: doc.title,
+            full_text: doc.full_text,
+            char_count: String(doc.full_text || "").length,
+            sha256: doc.sha256,
+            untruncated_verified:
+              sha256Hex(String(doc.full_text || "").replace(/\r\n/g, "\n").trim()) === doc.sha256,
+            raw_score: Number(rawScore.toFixed(4)),
+            win_score: winScore,
+            final_score: finalScore,
+          }));
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  pack_id: packId,
+                  query,
+                  workspaces: (targetCats.length > 0 ? targetCats : POSITIVE_KNOWLEDGE_CATEGORIES).map(
+                    (c) => `${packId}__${c}`
+                  ),
+                  hits: hydratedHits,
+                }),
+              },
+            ],
+            details: { pack_id: packId, hit_count: hydratedHits.length },
+          };
+        }
+
+        if (spec.name === "generate_topic_slates") {
+          const packId = String(params?.pack_id || "fde_enterprise").trim();
+          const seedTopic = String(params?.seed_topic || "").trim();
+          const count = Math.min(3, Math.max(1, Number(params?.count || 3)));
+          const packsDir = resolvePacksDir(dataDir, ctx?.cwd || REPO_ROOT);
+          const virals = readPackDocuments(packsDir, packId, ["viral_scripts"]);
+          const ledgers = readPackDocuments(packsDir, packId, ["delivery_ledger"]);
+          const qTerms = cjkBigramsAndTerms(seedTopic);
+          const rankedVirals = [...virals].sort((a, b) => {
+            const hayA = `${a.title}\n${a.full_text}`.toLowerCase();
+            const hayB = `${b.title}\n${b.full_text}`.toLowerCase();
+            const hA = qTerms.reduce((acc, t) => acc + (hayA.includes(t) ? 1 : 0), 0);
+            const hB = qTerms.reduce((acc, t) => acc + (hayB.includes(t) ? 1 : 0), 0);
+            return hB - hA || Number(b.win_score ?? 1) - Number(a.win_score ?? 1);
+          });
+
+          const slates = [];
+          for (let i = 0; i < count; i += 1) {
+            const ref = rankedVirals[i % Math.max(1, rankedVirals.length)];
+            const ledger = ledgers[i % Math.max(1, ledgers.length)];
+            const firstSentence = ref
+              ? String(ref.full_text || "").split(/[。！？\n]/).find((s) => s.trim().length >= 8) || ref.title
+              : seedTopic || `${packId} 真实账本拆解`;
+            const ledgerName =
+              ledger?.structured_meta?.sku_name ||
+              (ledger?.title ? String(ledger.title).split("：").pop() : "交付边界台账");
+            slates.push({
+              index_code: String(i + 1).padStart(2, "0"),
+              pack_id: packId,
+              title:
+                seedTopic && i === 0 && ref
+                  ? `${seedTopic.slice(0, 16)}：${String(ref.title).split("：").pop()}`
+                  : ref?.title || `${packId} 选题 ${i + 1}`,
+              owner_hook: String(firstSentence).trim(),
+              source_material: `${ledgerName} + 同类实录`,
+              cited_doc_ids: [ref?.doc_id, ledger?.doc_id].filter(Boolean),
+            });
+          }
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  pack_id: packId,
+                  seed_topic: seedTopic,
+                  slates,
+                }),
+              },
+            ],
+            details: { pack_id: packId, count: slates.length },
           };
         }
 

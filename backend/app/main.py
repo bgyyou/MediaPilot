@@ -16,9 +16,15 @@ from app.agents.director import PilotDirector
 from app.api.routes import StudioState, create_router
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
+from app.knowledge.domain_pack import DomainPackManager
+from app.knowledge.lightrag_index import KnowledgeVaultIndex
+from app.knowledge.parent_store import ParentStore
+from app.knowledge.topic_generator import TopicSlateGenerator
+from app.knowledge.triage import ViralBatchTriageEngine
 from app.memory.store import MemoryStore
 from app.runtime.pi_rpc_bridge import build_runtime_bridge
 from app.skills.registry import SkillRegistry
+from app.trends.adapters import TrendAdapterRegistry
 
 
 def create_app(
@@ -43,6 +49,18 @@ def create_app(
         memory=memory_store,
         skills=skill_registry,
     )
+    parent_store = ParentStore(resolved_settings.knowledge_packs_dir)
+    pack_manager = DomainPackManager(parent_store)
+    triage_engine = ViralBatchTriageEngine(parent_store, pack_manager)
+    vault_index = KnowledgeVaultIndex(resolved_settings, parent_store)
+    trend_registry = TrendAdapterRegistry(resolved_settings)
+    topic_generator = TopicSlateGenerator(
+        settings=resolved_settings,
+        parent_store=parent_store,
+        pack_manager=pack_manager,
+        vault_index=vault_index,
+        dag_store=dag_store,
+    )
 
     state = StudioState(
         settings=resolved_settings,
@@ -51,6 +69,12 @@ def create_app(
         skills=skill_registry,
         director=director,
         pi_bridge=pi_bridge,
+        parent_store=parent_store,
+        pack_manager=pack_manager,
+        triage_engine=triage_engine,
+        vault_index=vault_index,
+        trend_registry=trend_registry,
+        topic_generator=topic_generator,
     )
 
     @asynccontextmanager
@@ -58,6 +82,7 @@ def create_app(
         try:
             yield
         finally:
+            state.vault_index.close()
             state.pi_bridge.close()
 
     app = FastAPI(
