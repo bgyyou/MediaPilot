@@ -863,10 +863,15 @@ class VisualAssetFactory:
             if any(v.variant_id == req.active_variant_id for v in beat.variants):
                 working_beat = beat.model_copy(update={"active_variant_id": req.active_variant_id})
 
+        clean_directive = (
+            req.visual_directive.strip()
+            if (req.visual_directive and req.visual_directive.strip())
+            else None
+        )
         spec = VisualSourceSpec(
             source_kind=req.source_kind,
             template_id=req.template_id,
-            visual_directive=req.visual_directive or working_beat.visual_directive,
+            visual_directive=clean_directive or working_beat.visual_directive,
             target_duration_sec=working_beat.duration_sec,
             capture_query=req.capture_query,
             audio_wav_sha256=working_beat.audio_sha256,
@@ -882,7 +887,7 @@ class VisualAssetFactory:
         patch = BeatUpdateRequest(
             source_kind=req.source_kind,
             active_variant_id=req.active_variant_id,
-            visual_directive=req.visual_directive,
+            visual_directive=clean_directive,
             visual_sha256=outcome.cas_sha256,
             visual_url=outcome.playable_url,
             visual_thumb_url=outcome.thumbnail_url,

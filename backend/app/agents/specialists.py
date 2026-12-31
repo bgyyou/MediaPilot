@@ -53,13 +53,12 @@ class VisualCodeArtist(SpecialistAgent):
                 "Zero emojis, zero neon gradients, REC vermilion (#D9381E) capped below 2% frame area.",
             ],
             payload={
-                "aspect_ratio": episode.aspect_ratio,
-                "fps": episode.fps,
-                "canvas_hex": "#0A0A09",
-                "ink_hex": "#F4F1EA",
-                "signal_hex": "#D9381E",
+                "shot_id": beat.beat_id,
+                "source_type": "hyperframes_motion",
+                "cas_sha256": beat.visual_sha256 or "",
+                "duration_sec": beat.duration_sec,
+                "status": "ready",
                 "motif": active.visual_motif if active else "quiet_slate",
-                "camera_note": active.camera_note if active else "50mm static",
             },
         )
 
@@ -76,15 +75,17 @@ class ComputerUseOperator(SpecialistAgent):
             status="ready",
             headline=f"Authentic Screen Capture Plan · {beat.beat_id.upper()}",
             notes=[
-                "Prepared human-paced capture waypoints (natural 720ms dwell on discrepancy row).",
+                "Prepared human-paced capture waypoints (natural 740ms dwell on discrepancy row).",
                 f"Evidence source pinned: {beat.source_evidence}.",
-                "Live browser/desktop execution engine activates in v0.2.0.",
+                "30fps H.264 CDP screencast + pre-record DOM privacy redaction active.",
             ],
             payload={
-                "capture_crop": "1080x1920",
-                "dwell_ms": 720,
-                "cursor_profile": "human_bezier_calm",
-                "evidence_ref": beat.source_evidence,
+                "shot_id": beat.beat_id,
+                "source_type": "computer_use_capture",
+                "cas_sha256": beat.visual_sha256 or "",
+                "duration_sec": beat.duration_sec,
+                "status": "ready",
+                "dwell_ms": 740,
             },
         )
 

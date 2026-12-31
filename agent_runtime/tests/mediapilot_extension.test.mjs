@@ -15,17 +15,23 @@ import mediapilotExtension, {
   offloadLargeToolResult,
   pruneStaleToolResults,
 } from "../extensions/mediapilot.mjs";
+import { runComputerUseOperator } from "../specialists/computer_use_operator.mjs";
+import { SPECIALIST_POINTER_MAX_BYTES } from "../specialists/session_isolation.mjs";
+import { runVisualCodeArtist } from "../specialists/visual_code_artist.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const EXT_PATH = path.resolve(__dirname, "..", "extensions", "mediapilot.mjs");
 
 const EXPECTED_TOOLS = [
+  "capture_real_demo",
   "distill_taste_rule",
   "generate_topic_slates",
+  "generate_visual_shot",
   "get_episode_pointer",
   "load_skill",
   "propose_script_forks",
+  "propose_visual_forks",
   "rollback_episode_or_beat",
   "scan_script_compliance",
   "search_knowledge",
@@ -126,7 +132,7 @@ function locatePiCliBundle() {
   return null;
 }
 
-test("registers all 10 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
+test("registers all 13 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-unit-"));
   try {
     process.env.MEDIAPILOT_DATA_DIR = tmpDir;
@@ -531,6 +537,127 @@ test("scan_script_compliance and synthesize_beat_voice enforce redline spans and
     );
     assert.equal(second.cache_hit, true);
     assert.equal(second.audio_sha256, first.audio_sha256);
+  } finally {
+    delete process.env.MEDIAPILOT_DATA_DIR;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("VisualCodeArtist and ComputerUseOperator execute in isolated in-memory sessions and return <300B CAS pointers with 0 HTML/log leakage", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-stage4-iso-"));
+  try {
+    process.env.MEDIAPILOT_DATA_DIR = tmpDir;
+    const { pi, ctx, registeredTools, sessionEntries } = createMockPi(tmpDir);
+    mediapilotExtension(pi);
+
+    const parentEntriesBefore = sessionEntries.length;
+
+    // 1. Direct specialist run: VisualCodeArtist
+    const vcaRes = await runVisualCodeArtist({
+      episode_id: "ep-sample-ledger-01",
+      shot_id: "beat-02",
+      source_type: "hyperframes_motion",
+      template_id: "ledger_comparison_split",
+      duration_sec: 2.5,
+      mode: "stub",
+      data_dir: tmpDir,
+    });
+    assert.ok(
+      vcaRes.byteLen < SPECIALIST_POINTER_MAX_BYTES,
+      `VisualCodeArtist payload (${vcaRes.byteLen}B) must be < 300B`
+    );
+    assert.equal(vcaRes.pointer.shot_id, "beat-02");
+    assert.equal(vcaRes.pointer.source_type, "hyperframes_motion");
+    assert.equal(vcaRes.pointer.status, "ready");
+    assert.match(vcaRes.pointer.cas_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(!vcaRes.serialized.includes("<html"), "Must leak 0 raw HTML tags");
+    assert.ok(!vcaRes.serialized.includes("<style"), "Must leak 0 raw CSS tags");
+    assert.ok(!vcaRes.serialized.includes("gsap.timeline"), "Must leak 0 raw GSAP code");
+    assert.ok(
+      fs.existsSync(path.join(tmpDir, "cas", "visual", `${vcaRes.pointer.cas_sha256}.mp4`)),
+      "Rendered MP4 must exist in CAS on disk"
+    );
+
+    // 2. Direct specialist run: ComputerUseOperator
+    const cuoRes = await runComputerUseOperator({
+      episode_id: "ep-sample-ledger-01",
+      shot_id: "beat-04",
+      capture_query: "402 差额核验",
+      duration_sec: 2.5,
+      mode: "stub",
+      data_dir: tmpDir,
+    });
+    assert.ok(
+      cuoRes.byteLen < SPECIALIST_POINTER_MAX_BYTES,
+      `ComputerUseOperator payload (${cuoRes.byteLen}B) must be < 300B`
+    );
+    assert.equal(cuoRes.pointer.shot_id, "beat-04");
+    assert.equal(cuoRes.pointer.source_type, "computer_use_capture");
+    assert.equal(cuoRes.pointer.status, "ready");
+    assert.match(cuoRes.pointer.cas_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(
+      fs.existsSync(path.join(tmpDir, "cas", "visual", `${cuoRes.pointer.cas_sha256}.mp4`)),
+      "Captured MP4 must exist in CAS on disk"
+    );
+
+    // 3. Extension tools `generate_visual_shot`, `capture_real_demo`, and `propose_visual_forks`
+    const genVisTool = registeredTools.get("generate_visual_shot");
+    const genToolOut = await genVisTool.execute(
+      "call_gen_vis",
+      {
+        episode_id: "ep-sample-ledger-01",
+        beat_id: "beat-03",
+        source_type: "hyperframes_motion",
+        template_id: "depth_parallax_receipt_reveal",
+        duration_sec: 2.5,
+        mode: "stub",
+      },
+      null,
+      null,
+      ctx
+    );
+    const genText = genToolOut.content[0].text;
+    assert.ok(Buffer.byteLength(genText, "utf8") < 300);
+    const genParsed = JSON.parse(genText);
+    assert.equal(genParsed.shot_id, "beat-03");
+    assert.equal(genParsed.status, "ready");
+
+    const capTool = registeredTools.get("capture_real_demo");
+    const capToolOut = await capTool.execute(
+      "call_cap_demo",
+      {
+        episode_id: "ep-sample-ledger-01",
+        beat_id: "beat-04",
+        duration_sec: 2.5,
+        mode: "stub",
+      },
+      null,
+      null,
+      ctx
+    );
+    const capText = capToolOut.content[0].text;
+    assert.ok(Buffer.byteLength(capText, "utf8") < 300);
+    const capParsed = JSON.parse(capText);
+    assert.equal(capParsed.source_type, "computer_use_capture");
+
+    // Verify ZERO specialist internal scratch entries leaked into parent Pi sessionEntries!
+    assert.equal(sessionEntries.length, parentEntriesBefore);
+
+    const forksTool = registeredTools.get("propose_visual_forks");
+    const forksOut = JSON.parse(
+      (
+        await forksTool.execute(
+          "call_vis_forks",
+          { episode_id: "ep-sample-ledger-01", beat_id: "beat-02", count: 2 },
+          null,
+          null,
+          ctx
+        )
+      ).content[0].text
+    );
+    assert.equal(forksOut.ok, true);
+    assert.equal(forksOut.execution_tier, "tier2_fork");
+    assert.equal(forksOut.fork_options.length, 2);
   } finally {
     delete process.env.MEDIAPILOT_DATA_DIR;
     fs.rmSync(tmpDir, { recursive: true, force: true });

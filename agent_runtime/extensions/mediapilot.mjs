@@ -18,6 +18,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runComputerUseOperator } from "../specialists/computer_use_operator.mjs";
+import { runVisualCodeArtist } from "../specialists/visual_code_artist.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -330,6 +332,38 @@ function readFrozenPilotSoul(dataDir) {
 
 export const MEDIA_PILOT_TOOL_SPECS = [
   {
+    name: "capture_real_demo",
+    label: "Capture Real Human-Paced Demo",
+    description:
+      "Dispatch isolated ComputerUseOperator session (`SessionManager.inMemory()`) to record a 1080x1920@30fps H.264 human-paced browser/ledger walkthrough with pre-record privacy redaction, returning a < 300B CAS pointer.",
+    parameters: {
+      type: "object",
+      properties: {
+        beat_id: {
+          type: "string",
+          description: "Target beat identifier (e.g. beat-04).",
+        },
+        capture_query: {
+          type: "string",
+          description: "Optional filter/search text typed with human jitter during walkthrough.",
+        },
+        duration_sec: {
+          type: "number",
+          description: "Target shot duration in seconds (default 4.6).",
+        },
+        episode_id: {
+          type: "string",
+          description: "Target episode identifier.",
+        },
+        mode: {
+          type: "string",
+          description: "Execution mode: auto, live, or stub.",
+        },
+      },
+      required: ["episode_id", "beat_id"],
+    },
+  },
+  {
     name: "distill_taste_rule",
     label: "Distill Taste Rule",
     description:
@@ -375,6 +409,48 @@ export const MEDIA_PILOT_TOOL_SPECS = [
         },
       },
       required: [],
+    },
+  },
+  {
+    name: "generate_visual_shot",
+    label: "Generate Visual Shot",
+    description:
+      "Dispatch isolated VisualCodeArtist session (`SessionManager.inMemory()`) to author & render a 1080x1920@30fps H.264 visual shot (hyperframes_motion, ai_image_still, ai_video_clip, or user_footage) into CAS, returning a < 300B CAS pointer.",
+    parameters: {
+      type: "object",
+      properties: {
+        beat_id: {
+          type: "string",
+          description: "Target beat identifier (e.g. beat-02).",
+        },
+        duration_sec: {
+          type: "number",
+          description: "Target shot duration in seconds (default 4.2).",
+        },
+        episode_id: {
+          type: "string",
+          description: "Target episode identifier.",
+        },
+        mode: {
+          type: "string",
+          description: "Execution mode: auto, live, or stub.",
+        },
+        source_type: {
+          type: "string",
+          description:
+            "Visual channel: hyperframes_motion, ai_image_still, ai_video_clip, or user_footage.",
+        },
+        template_id: {
+          type: "string",
+          description:
+            "Optional HyperFrames 9:16 template (ledger_comparison_split, depth_parallax_receipt_reveal, kinetic_proof_verdict_slate).",
+        },
+        visual_directive: {
+          type: "string",
+          description: "Optional plain-spoken visual staging note.",
+        },
+      },
+      required: ["episode_id", "beat_id"],
     },
   },
   {
@@ -445,6 +521,30 @@ export const MEDIA_PILOT_TOOL_SPECS = [
         },
       },
       required: ["episode_id", "beat_id", "options"],
+    },
+  },
+  {
+    name: "propose_visual_forks",
+    label: "Propose Visual Forks",
+    description:
+      "Propose 2 to 3 concise Tier 2 visual fork option cards for a beat without mutating the active episode HEAD until the creator selects one.",
+    parameters: {
+      type: "object",
+      properties: {
+        beat_id: {
+          type: "string",
+          description: "Target beat identifier (e.g. beat-02).",
+        },
+        count: {
+          type: "integer",
+          description: "Number of visual fork cards to propose (2 or 3, default 2).",
+        },
+        episode_id: {
+          type: "string",
+          description: "Target episode identifier.",
+        },
+      },
+      required: ["episode_id", "beat_id"],
     },
   },
   {
@@ -1315,6 +1415,96 @@ export default function mediapilotExtension(pi) {
               },
             ],
             details: { audio_sha256: casAudioKey, cache_hit: cacheHit },
+          };
+        }
+
+        if (spec.name === "generate_visual_shot") {
+          const epId = String(params?.episode_id || "ep-sample-ledger-01").trim();
+          const beatId = String(params?.beat_id || "beat-02").trim();
+          const sourceType = String(params?.source_type || "hyperframes_motion").trim();
+          const mode = String(params?.mode || "stub").trim();
+          const res = await runVisualCodeArtist({
+            episode_id: epId,
+            shot_id: beatId,
+            source_type: sourceType,
+            template_id: params?.template_id || null,
+            visual_directive: String(params?.visual_directive || ""),
+            duration_sec: Number(params?.duration_sec || 3.6),
+            mode,
+            data_dir: dataDir,
+            cache_dir: process.env.MEDIAPILOT_CACHE_DIR || "",
+          });
+          return {
+            content: [{ type: "text", text: res.serialized }],
+            details: {
+              pointer_bytes: res.byteLen,
+              cas_sha256: res.pointer.cas_sha256,
+              session_backend: res.isolationMeta.session_backend,
+            },
+          };
+        }
+
+        if (spec.name === "capture_real_demo") {
+          const epId = String(params?.episode_id || "ep-sample-ledger-01").trim();
+          const beatId = String(params?.beat_id || "beat-04").trim();
+          const mode = String(params?.mode || "stub").trim();
+          const res = await runComputerUseOperator({
+            episode_id: epId,
+            shot_id: beatId,
+            capture_query: String(params?.capture_query || "402 差额核验"),
+            duration_sec: Number(params?.duration_sec || 3.8),
+            mode,
+            data_dir: dataDir,
+            cache_dir: process.env.MEDIAPILOT_CACHE_DIR || "",
+          });
+          return {
+            content: [{ type: "text", text: res.serialized }],
+            details: {
+              pointer_bytes: res.byteLen,
+              cas_sha256: res.pointer.cas_sha256,
+              session_backend: res.isolationMeta.session_backend,
+            },
+          };
+        }
+
+        if (spec.name === "propose_visual_forks") {
+          const epId = String(params?.episode_id || "ep-sample-ledger-01").trim();
+          const beatId = String(params?.beat_id || "beat-02").trim();
+          const count = Math.min(3, Math.max(2, Number(params?.count || 2)));
+          const allCards = [
+            {
+              option_id: "opt_vis_a",
+              title: "方案 A · 三单对照电影动效",
+              source_kind: "hyperframes_motion",
+              template_id: "ledger_comparison_split",
+            },
+            {
+              option_id: "opt_vis_b",
+              title: "方案 B · 深夜走纸光影动效",
+              source_kind: "hyperframes_motion",
+              template_id: "depth_parallax_receipt_reveal",
+            },
+            {
+              option_id: "opt_vis_c",
+              title: "方案 C · 实景静帧镜头慢推",
+              source_kind: "ai_image_still",
+              template_id: null,
+            },
+          ];
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  execution_tier: "tier2_fork",
+                  episode_id: epId,
+                  beat_id: beatId,
+                  fork_options: allCards.slice(0, count),
+                }),
+              },
+            ],
+            details: { count },
           };
         }
 
