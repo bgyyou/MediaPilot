@@ -1,8 +1,11 @@
 import type {
+  BeatSynthesisResponse,
+  ComplianceScanResponse,
   DomainPackBundle,
   DomainPackManifest,
   EpisodeDetailResponse,
   EpisodeProposal,
+  EpisodeSynthesisResponse,
   EpisodeTreeResponse,
   FlightPlan,
   FocusContext,
@@ -16,11 +19,13 @@ import type {
   PauseCue,
   PlatformChannelStatus,
   RuntimeStatusResponse,
+  ScriptRewriteResponse,
   SkillDefinition,
   SpecialistArtifact,
   TopicGenerateResponse,
   VaultResponse,
   VisualSourceKind,
+  VoiceProfile,
 } from '../types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -142,6 +147,93 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ target_rev: targetRev, beat_id: beatId ?? null }),
     }),
+  addBeat: (
+    episodeId: string,
+    body: {
+      after_beat_id?: string | null;
+      spoken_text: string;
+      pause_cues?: PauseCue[];
+      voice_mood?: string;
+      visual_directive?: string;
+      source_evidence?: string;
+      note?: string;
+    },
+  ) =>
+    request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/beats`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteBeat: (episodeId: string, beatId: string) =>
+    request<EpisodeDetailResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}`,
+      { method: 'DELETE' },
+    ),
+  reorderBeats: (episodeId: string, beatIds: string[], note?: string) =>
+    request<EpisodeDetailResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/beats-reorder`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ beat_ids: beatIds, note }),
+      },
+    ),
+  scanScriptCompliance: (body: { pack_id: string; text?: string | null; episode_id?: string | null }) =>
+    request<ComplianceScanResponse>('/api/v1/scripts/compliance-scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rewriteScriptPlainSpeech: (body: {
+    pack_id: string;
+    full_text: string;
+    selected_text?: string | null;
+    instruction?: string;
+  }) =>
+    request<ScriptRewriteResponse>('/api/v1/scripts/rewrite', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getVoices: () => request<VoiceProfile[]>('/api/v1/voices'),
+  enrollVoice: (body: {
+    display_name: string;
+    ref_text: string;
+    audio_base64: string;
+    audio_mime_type?: string;
+    gender?: 'male' | 'female' | 'neutral';
+    cadence_label?: string;
+  }) =>
+    request<VoiceProfile>('/api/v1/voices/enroll', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  synthesizeBeat: (
+    episodeId: string,
+    beatId: string,
+    body: {
+      voice_id: string;
+      tone_tag?: string | null;
+      provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
+    },
+  ) =>
+    request<BeatSynthesisResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/synthesize`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  synthesizeAllBeats: (
+    episodeId: string,
+    body: {
+      voice_id: string;
+      provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
+    },
+  ) =>
+    request<EpisodeSynthesisResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/synthesize-all`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   sendIntent: (body: { episode_id: string; utterance: string; focus: FocusContext }) =>
     request<IntentResponse>('/api/v1/intent', {
       method: 'POST',

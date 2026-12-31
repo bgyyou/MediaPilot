@@ -14,6 +14,8 @@ interface StagePreviewCanvasProps {
   currentSec: number;
   totalSec: number;
   playing?: boolean;
+  activeWord?: string | null;
+  beatElapsedSec?: number;
   onTogglePlay?: () => void;
   onSeekSec?: (sec: number) => void;
   size?: 'compact' | 'large';
@@ -167,6 +169,7 @@ export function StagePreviewCanvas({
   currentSec,
   totalSec,
   playing = false,
+  activeWord = null,
   onTogglePlay,
   onSeekSec,
   size = 'compact',
@@ -213,8 +216,26 @@ export function StagePreviewCanvas({
 
         {/* Lower-Third Spoken Subtitle */}
         <div className="relative z-10 px-5 pb-3.5">
-          <p className="border-l border-[rgba(244,241,234,0.34)] pl-3 text-[12.5px] leading-relaxed text-ivory">
-            {beat.spoken_text}
+          <p
+            className={`border-l-2 pl-3 text-[12.5px] leading-relaxed transition-colors ${
+              playing
+                ? 'border-vermilion text-ivory'
+                : 'border-[rgba(244,241,234,0.34)] text-ivory/95'
+            }`}
+          >
+            {playing && activeWord && beat.spoken_text.includes(activeWord) ? (
+              <>
+                {beat.spoken_text.split(activeWord)[0]}
+                <span className="bg-ivory/15 px-0.5 text-ivory underline decoration-vermilion decoration-1 underline-offset-4">
+                  {activeWord}
+                </span>
+                {beat.spoken_text.slice(
+                  beat.spoken_text.indexOf(activeWord) + activeWord.length,
+                )}
+              </>
+            ) : (
+              beat.spoken_text
+            )}
           </p>
         </div>
 

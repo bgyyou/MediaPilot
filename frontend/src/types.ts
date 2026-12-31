@@ -36,6 +36,13 @@ export interface PauseCue {
   position: 'before' | 'inline' | 'after';
 }
 
+export interface WordTimestamp {
+  word: string;
+  start_s: number;
+  end_s: number;
+  confidence?: number;
+}
+
 export type VisualMotif =
   | 'ledger_diff'
   | 'split_invoice'
@@ -68,6 +75,124 @@ export interface Beat {
   source_evidence: string;
   source_kind?: VisualSourceKind;
   voice_mood?: string;
+  voice_id?: string | null;
+  audio_sha256?: string | null;
+  audio_url?: string | null;
+  audio_provider?: string | null;
+  audio_tier?: string | null;
+  measured_lufs?: number | null;
+  true_peak_dbfs?: number | null;
+  word_timestamps?: WordTimestamp[];
+}
+
+export interface ComplianceMatch {
+  matched_text: string;
+  pattern: string;
+  start_char: number;
+  end_char: number;
+  category: 'platform_redirect' | 'ad_law_absolute' | 'financial_regulatory' | 'pack_risk_blacklist';
+  severity: 'block' | 'warn';
+  human_label: string;
+  human_notice: string;
+  reason: string;
+  safe_replacement: string;
+  beat_id?: string | null;
+}
+
+export interface BeatComplianceResult {
+  beat_id: string;
+  scene_index: number;
+  clean: boolean;
+  matches: ComplianceMatch[];
+  safe_patched_text: string;
+}
+
+export interface ComplianceScanResponse {
+  pack_id: string;
+  backend_used: string;
+  dictionary_size: number;
+  clean: boolean;
+  block_count: number;
+  warn_count: number;
+  matches: ComplianceMatch[];
+  safe_patched_text: string;
+  by_beat: BeatComplianceResult[];
+  scan_ms: number;
+}
+
+export interface ScriptRewriteResponse {
+  pack_id: string;
+  mode_used: string;
+  model_used: string;
+  original_text: string;
+  rewritten_text: string;
+  cited_quote_ids: string[];
+  redlines_before: ComplianceMatch[];
+  redlines_after: ComplianceMatch[];
+  jargon_terms_removed: string[];
+  latency_ms: number;
+}
+
+export interface VoiceProfile {
+  voice_id: string;
+  display_name: string;
+  cadence_label: string;
+  gender: 'male' | 'female' | 'neutral';
+  tier: 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
+  provider: string;
+  is_cloned: boolean;
+  sample_quote: string;
+  ref_text?: string | null;
+  has_local_sample: boolean;
+  sample_duration_sec?: number | null;
+  created_at: string;
+}
+
+export interface LoudnessReport {
+  integrated_lufs: number;
+  true_peak_dbfs: number;
+  lra_lu: number;
+  duration_sec: number;
+  sample_rate_hz: number;
+  channels: number;
+  room_tone_dbfs: number;
+  pause_total_sec: number;
+  within_target_gate: boolean;
+}
+
+export interface BeatSynthesisOutcome {
+  episode_id: string;
+  beat_id: string;
+  scene_index: number;
+  voice_id: string;
+  tone_tag: string;
+  provider_tier: string;
+  provider_used: string;
+  audio_sha256: string;
+  audio_url: string;
+  cache_hit: boolean;
+  loudness: LoudnessReport;
+  timecode: string;
+  duration_sec: number;
+  synthesis_ms: number;
+}
+
+export interface BeatSynthesisResponse {
+  outcome: BeatSynthesisOutcome;
+  episode_detail: EpisodeDetailResponse;
+}
+
+export interface EpisodeSynthesisResponse {
+  episode_id: string;
+  voice_id: string;
+  provider_tier: string;
+  total_beats: number;
+  cache_hits: number;
+  synthesized_count: number;
+  cache_hit_rate: number;
+  total_duration_sec: number;
+  outcomes: BeatSynthesisOutcome[];
+  episode_detail: EpisodeDetailResponse;
 }
 
 export type KnowledgeCategory =

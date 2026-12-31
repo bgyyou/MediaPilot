@@ -141,7 +141,11 @@ class Settings:
     llm_api_key: str = field(default="", repr=False)
     bailian_api_key: str = field(default="", repr=False)
     siliconflow_api_key: str = field(default="", repr=False)
+    fish_audio_api_key: str = field(default="", repr=False)
     hf_token: str = field(default="", repr=False)
+    dashscope_ws_url: str = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/"
+    dashscope_http_base: str = "https://dashscope.aliyuncs.com/api/v1"
+    dashscope_compat_base: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     embedding_provider: str = "gemini"
     embedding_model: str = "gemini-embedding-2"
     embedding_dim: int = 3072
@@ -257,6 +261,23 @@ class Settings:
         raw_kb_dir = env.get("MEDIAPILOT_KNOWLEDGE_DIR", "").strip()
         kb_override = _resolve_relative(raw_kb_dir) if raw_kb_dir else None
 
+        fish_cred = env.get("FISH_AUDIO_API_KEY", "").strip()
+        raw_tts_prov = env.get("TTS_PROVIDER", "").strip()
+        if raw_tts_prov.lower() in {"", "auto"}:
+            if _is_real_secret(bailian_cred):
+                resolved_tts_prov = "bailian_cosyvoice_v35"
+            elif _is_real_secret(fish_cred):
+                resolved_tts_prov = "fish_audio_s3"
+            elif any(
+                _is_real_secret(env.get(k, ""))
+                for k in ("GEMINI_DIRECTOR_API_KEY", "GEMINI_API_KEY", "GEMINI_EMBEDDING_API_KEY")
+            ):
+                resolved_tts_prov = "gemini_flash_tts"
+            else:
+                resolved_tts_prov = "hf_zerogpu_pool"
+        else:
+            resolved_tts_prov = raw_tts_prov
+
         return cls(
             project_root=PROJECT_ROOT,
             data_dir=_resolve_relative(env.get("MEDIAPILOT_DATA_DIR", "runtime_data").strip() or "runtime_data"),
@@ -275,7 +296,20 @@ class Settings:
             llm_api_key=env.get("LLM_API_KEY", "").strip(),
             bailian_api_key=bailian_cred,
             siliconflow_api_key=silicon_cred,
+            fish_audio_api_key=fish_cred,
             hf_token=env.get("HF_TOKEN", "").strip(),
+            dashscope_ws_url=env.get(
+                "DASHSCOPE_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/inference/"
+            ).strip()
+            or "wss://dashscope.aliyuncs.com/api-ws/v1/inference/",
+            dashscope_http_base=env.get(
+                "DASHSCOPE_HTTP_BASE", "https://dashscope.aliyuncs.com/api/v1"
+            ).strip()
+            or "https://dashscope.aliyuncs.com/api/v1",
+            dashscope_compat_base=env.get(
+                "DASHSCOPE_COMPAT_BASE", "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            ).strip()
+            or "https://dashscope.aliyuncs.com/compatible-mode/v1",
             embedding_provider=resolved_emb_prov,
             embedding_model=resolved_emb_model,
             embedding_dim=embedding_dim,
@@ -288,7 +322,7 @@ class Settings:
             reddit_user_agent=env.get("REDDIT_USER_AGENT", "MediaPilot-OSS/0.2").strip() or "MediaPilot-OSS/0.2",
             tikhub_api_key=env.get("TIKHUB_API_KEY", "").strip(),
             xurl_bearer_token=env.get("XURL_BEARER_TOKEN", "").strip(),
-            tts_provider=env.get("TTS_PROVIDER", "hf_zerogpu_pool").strip() or "hf_zerogpu_pool",
+            tts_provider=resolved_tts_prov,
             runtime_bridge_mode=bridge_mode,
             offline_mode=offline_mode,
             allow_live_network_llm=allow_live,
@@ -335,6 +369,10 @@ class Settings:
         return self.siliconflow_api_key.strip() if _is_real_secret(self.siliconflow_api_key) else ""
 
     @property
+    def effective_fish_audio_api_key(self) -> str:
+        return self.fish_audio_api_key.strip() if _is_real_secret(self.fish_audio_api_key) else ""
+
+    @property
     def has_configured_key(self) -> bool:
         return (
             bool(self.effective_gemini_director_key)
@@ -342,12 +380,15 @@ class Settings:
             or _is_real_secret(self.llm_api_key)
             or bool(self.effective_bailian_api_key)
             or bool(self.effective_siliconflow_api_key)
+            or bool(self.effective_fish_audio_api_key)
         )
 
     @property
     def has_live_llm(self) -> bool:
         return self.allow_live_network_llm and (
-            bool(self.effective_gemini_director_key) or _is_real_secret(self.llm_api_key)
+            bool(self.effective_gemini_director_key)
+            or _is_real_secret(self.llm_api_key)
+            or bool(self.effective_bailian_api_key)
         )
 
     def public_summary(self, runtime_bridge_label: str = "deterministic_stub") -> dict[str, object]:
@@ -371,6 +412,14 @@ class Settings:
     @property
     def cas_dir(self) -> Path:
         return self.data_dir / "cas"
+
+    @property
+    def audio_cas_dir(self) -> Path:
+        return self.cas_dir / "audio"
+
+    @property
+    def voices_dir(self) -> Path:
+        return self.data_dir / "voices"
 
     @property
     def episodes_dir(self) -> Path:

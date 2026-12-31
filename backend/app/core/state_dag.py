@@ -8,8 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from uuid import uuid4
+
 from app.schemas import (
     Beat,
+    BeatCreateRequest,
+    BeatsReorderRequest,
     BeatUpdateRequest,
     BeatVariant,
     EpisodeProposal,
@@ -784,16 +788,55 @@ class EpisodeDAGStore:
                 continue
             found = True
             updates: dict[str, object] = {}
+            voice_content_mutated = False
             if patch.spoken_text is not None:
-                updates["spoken_text"] = patch.spoken_text.strip()
+                next_spoken = patch.spoken_text.strip()
+                if next_spoken != beat.spoken_text:
+                    voice_content_mutated = True
+                updates["spoken_text"] = next_spoken
             if patch.pause_cues is not None:
+                if patch.pause_cues != beat.pause_cues:
+                    voice_content_mutated = True
                 updates["pause_cues"] = patch.pause_cues
+                if patch.duration_sec is None:
+                    old_p = sum(c.seconds for c in beat.pause_cues)
+                    new_p = sum(c.seconds for c in patch.pause_cues)
+                    if abs(new_p - old_p) > 1e-4:
+                        updates["duration_sec"] = round(
+                            max(1.2, beat.duration_sec + (new_p - old_p)),
+                            2,
+                        )
             if patch.visual_directive is not None:
                 updates["visual_directive"] = patch.visual_directive.strip()
             if patch.source_kind is not None:
                 updates["source_kind"] = patch.source_kind
             if patch.voice_mood is not None:
-                updates["voice_mood"] = patch.voice_mood.strip()
+                next_mood = patch.voice_mood.strip()
+                if next_mood != beat.voice_mood:
+                    voice_content_mutated = True
+                updates["voice_mood"] = next_mood
+            if patch.duration_sec is not None:
+                updates["duration_sec"] = round(float(patch.duration_sec), 2)
+            if patch.voice_id is not None:
+                updates["voice_id"] = patch.voice_id.strip() or None
+            if patch.audio_sha256 is not None:
+                updates["audio_sha256"] = patch.audio_sha256.strip() or None
+            elif voice_content_mutated and beat.audio_sha256 is not None:
+                updates["audio_sha256"] = None
+                updates["audio_url"] = None
+                updates["word_timestamps"] = []
+            if patch.audio_url is not None:
+                updates["audio_url"] = patch.audio_url.strip() or None
+            if patch.audio_provider is not None:
+                updates["audio_provider"] = patch.audio_provider.strip() or None
+            if patch.audio_tier is not None:
+                updates["audio_tier"] = patch.audio_tier.strip() or None
+            if patch.measured_lufs is not None:
+                updates["measured_lufs"] = round(float(patch.measured_lufs), 2)
+            if patch.true_peak_dbfs is not None:
+                updates["true_peak_dbfs"] = round(float(patch.true_peak_dbfs), 2)
+            if patch.word_timestamps is not None:
+                updates["word_timestamps"] = patch.word_timestamps
             if patch.active_variant_id is not None:
                 valid_ids = {v.variant_id for v in beat.variants}
                 if patch.active_variant_id not in valid_ids:
@@ -864,6 +907,117 @@ class EpisodeDAGStore:
         revisions.append(rev)
         self._save_revisions(snapshot.episode_id, revisions)
         return normalized, rev, revisions
+
+    def add_beat(
+        self,
+        episode_id: str,
+        req: BeatCreateRequest,
+        *,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        head, _ = self.get_episode(episode_id)
+        existing_ids = {b.beat_id for b in head.beats}
+        next_idx = len(head.beats) + 1
+        candidate_id = f"beat-{next_idx:02d}"
+        if candidate_id in existing_ids:
+            candidate_id = f"beat-{next_idx:02d}-{uuid4().hex[:4]}"
+
+        clean_spoken = req.spoken_text.strip()
+        pause_sum = sum(c.seconds for c in req.pause_cues)
+        est_dur = round(max(2.4, min(14.0, len(clean_spoken) / 4.4 + pause_sum)), 1)
+        var_id = f"var-{candidate_id}-a"
+        headline = clean_spoken.split("，")[0].rstrip("。！？")[:12] or "新增现场单据镜头"
+
+        new_beat = Beat(
+            beat_id=candidate_id,
+            scene_index=next_idx,
+            timecode="00:00:00",
+            duration_sec=est_dur,
+            spoken_text=clean_spoken,
+            pause_cues=list(req.pause_cues),
+            visual_directive=req.visual_directive.strip(),
+            framing_label="新增分镜 · 账目实录",
+            lufs_target=-14.0,
+            active_variant_id=var_id,
+            source_kind="hyperframes_motion",
+            voice_mood=req.voice_mood.strip() or "平实算账",
+            variants=[
+                BeatVariant(
+                    variant_id=var_id,
+                    label="方案 A · 暗房留白字幕卡",
+                    composition="暖黑画布配象牙白衬线主句与单行依据细字",
+                    camera_note="静帧克制切入",
+                    headline_overlay=headline,
+                    sub_caption=req.source_evidence.strip()[:36],
+                    visual_motif="quiet_slate",
+                )
+            ],
+            source_evidence=req.source_evidence.strip(),
+        )
+
+        beats_list = list(head.beats)
+        if req.after_beat_id == "__start__":
+            beats_list.insert(0, new_beat)
+        elif req.after_beat_id:
+            pos = next(
+                (i for i, b in enumerate(beats_list) if b.beat_id == req.after_beat_id),
+                None,
+            )
+            if pos is None:
+                raise KeyError(f"after_beat_id '{req.after_beat_id}' not found in {episode_id}")
+            beats_list.insert(pos + 1, new_beat)
+        else:
+            beats_list.append(new_beat)
+
+        summary = req.note.strip() if req.note else f"新增分镜 ({candidate_id})"
+        draft = head.model_copy(update={"beats": beats_list})
+        return self.commit_snapshot(
+            draft,
+            summary=summary,
+            changed_beat_id=candidate_id,
+            pi_entry_id=pi_entry_id,
+        )
+
+    def delete_beat(
+        self,
+        episode_id: str,
+        beat_id: str,
+        *,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        head, _ = self.get_episode(episode_id)
+        if len(head.beats) <= 1:
+            raise ValueError("至少需要保留 1 个分镜，无法删除最后一个镜头")
+        remaining = [b for b in head.beats if b.beat_id != beat_id]
+        if len(remaining) == len(head.beats):
+            raise KeyError(f"Beat '{beat_id}' not found in episode '{episode_id}'")
+        draft = head.model_copy(update={"beats": remaining})
+        return self.commit_snapshot(
+            draft,
+            summary=f"删除分镜 ({beat_id}) 并重算时间码",
+            changed_beat_id=beat_id,
+            pi_entry_id=pi_entry_id,
+        )
+
+    def reorder_beats(
+        self,
+        episode_id: str,
+        req: BeatsReorderRequest,
+        *,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        head, _ = self.get_episode(episode_id)
+        by_id = {b.beat_id: b for b in head.beats}
+        if len(req.beat_ids) != len(by_id) or set(req.beat_ids) != set(by_id.keys()):
+            raise ValueError("重排列表必须包含当前分集的全部镜头且无重复")
+        reordered = [by_id[bid] for bid in req.beat_ids]
+        summary = req.note.strip() if req.note else "调整分镜先后顺序并重算时间码"
+        draft = head.model_copy(update={"beats": reordered})
+        return self.commit_snapshot(
+            draft,
+            summary=summary,
+            pi_entry_id=pi_entry_id,
+        )
 
     def rollback(
         self,

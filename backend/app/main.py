@@ -14,6 +14,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app.agents.director import PilotDirector
 from app.api.routes import StudioState, create_router
+from app.audio.alignment import AudioAligner
+from app.audio.voice_engine import VoiceCapsuleEngine
+from app.compliance.plain_rewriter import BossPlainSpeechRewriter
+from app.compliance.redline_scanner import RedlineScanner
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
 from app.knowledge.domain_pack import DomainPackManager
@@ -61,6 +65,19 @@ def create_app(
         vault_index=vault_index,
         dag_store=dag_store,
     )
+    redline_scanner = RedlineScanner(parent_store)
+    plain_rewriter = BossPlainSpeechRewriter(
+        settings=resolved_settings,
+        parent_store=parent_store,
+        memory_store=memory_store,
+        scanner=redline_scanner,
+    )
+    audio_aligner = AudioAligner(resolved_settings)
+    voice_engine = VoiceCapsuleEngine(
+        settings=resolved_settings,
+        dag_store=dag_store,
+        aligner=audio_aligner,
+    )
 
     state = StudioState(
         settings=resolved_settings,
@@ -75,6 +92,9 @@ def create_app(
         vault_index=vault_index,
         trend_registry=trend_registry,
         topic_generator=topic_generator,
+        redline_scanner=redline_scanner,
+        plain_rewriter=plain_rewriter,
+        voice_engine=voice_engine,
     )
 
     @asynccontextmanager

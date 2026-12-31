@@ -73,6 +73,13 @@ class PauseCue(BaseModel):
     position: Literal["before", "inline", "after"] = "after"
 
 
+class WordTimestamp(BaseModel):
+    word: str
+    start_s: float = Field(..., ge=0.0)
+    end_s: float = Field(..., ge=0.0)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
 class BeatVariant(BaseModel):
     variant_id: str
     label: str
@@ -104,6 +111,14 @@ class Beat(BaseModel):
         "user_footage",
     ] = "hyperframes_motion"
     voice_mood: str = "平实算账"
+    voice_id: str | None = None
+    audio_sha256: str | None = None
+    audio_url: str | None = None
+    audio_provider: str | None = None
+    audio_tier: str | None = None
+    measured_lufs: float | None = None
+    true_peak_dbfs: float | None = None
+    word_timestamps: list[WordTimestamp] = Field(default_factory=list)
 
 
 class EpisodeProposal(BaseModel):
@@ -207,6 +222,39 @@ class BeatUpdateRequest(BaseModel):
         "user_footage",
     ] | None = None
     voice_mood: str | None = Field(default=None, max_length=40)
+    duration_sec: float | None = Field(default=None, gt=0.0, le=120.0)
+    voice_id: str | None = Field(default=None, max_length=96)
+    audio_sha256: str | None = Field(default=None, max_length=64)
+    audio_url: str | None = Field(default=None, max_length=240)
+    audio_provider: str | None = Field(default=None, max_length=64)
+    audio_tier: str | None = Field(default=None, max_length=32)
+    measured_lufs: float | None = None
+    true_peak_dbfs: float | None = None
+    word_timestamps: list[WordTimestamp] | None = None
+    note: str | None = Field(default=None, max_length=200)
+
+
+class BeatCreateRequest(BaseModel):
+    after_beat_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Insert after this beat_id; '__start__' inserts at scene 01; None appends at tail.",
+    )
+    spoken_text: str = Field(..., min_length=1, max_length=600)
+    pause_cues: list[PauseCue] = Field(
+        default_factory=lambda: [PauseCue(kind="PAUSE", seconds=0.4, position="after")]
+    )
+    voice_mood: str = Field(default="平实算账", max_length=40)
+    visual_directive: str = Field(
+        default="暖黑留白配象牙白衬线主标题，聚焦真实业务单据细节。",
+        max_length=300,
+    )
+    source_evidence: str = Field(default="现场单据与台账核对记录", max_length=200)
+    note: str | None = Field(default=None, max_length=200)
+
+
+class BeatsReorderRequest(BaseModel):
+    beat_ids: list[str] = Field(..., min_length=1)
     note: str | None = Field(default=None, max_length=200)
 
 

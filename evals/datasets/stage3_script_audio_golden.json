@@ -1,0 +1,200 @@
+{
+  "schema_version": "1.0",
+  "stage": "stage3_script_and_expressive_voice",
+  "description": "100% sanitized Stage 3 golden benchmark: 15 compliance & boss plain-speech rewrite cases (covering Douyin/WeChat traffic redirects, CN Advertising Law absolutes, HK Insurance high-voltage redlines, and AI/corporate engineering jargon) + 1 standard 4-beat bilingual script with PAUSE 0.4S / SILENCE 0.9S annotations and proper nouns (装柜对账, SKU, AI Agent, ROI).",
+  "compliance_and_rewrite_15": [
+    {
+      "id": "s3_01_redirect_wechat_freight",
+      "pack_id": "fde_enterprise",
+      "industry": "外贸与跨境货代",
+      "category_focus": "platform_redirect",
+      "raw_input": "货代装柜前水单和装箱单总差几十箱，想拿这套三分钟自动对单表格的老板直接加我微信，安排专人发你。",
+      "expected_redline_terms": ["加我微信"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "针对跨境物流多源单据异构难题，我们基于底层规则引擎构建了全链路自动化核单矩阵，实现箱规与港杂字段的高效对齐，助力货代企业显著达成降本增效目标。"
+    },
+    {
+      "id": "s3_02_redirect_dm_hardware_quote",
+      "pack_id": "fde_enterprise",
+      "industry": "精密五金机加工",
+      "category_focus": "platform_redirect",
+      "raw_input": "五金厂非标零件报价靠老师傅翻旧表太慢，我们已经把材料损耗和工时规则理顺了，评论区扣1或者私信领整套核价模板。",
+      "expected_redline_terms": ["评论区扣1", "私信领"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "面向非标机加工制造场景，本方案通过结构化历史工时知识库赋能前端销售报价，打通从图纸参数解析到阶梯毛利测算的业务闭环，构建企业数字化核心竞争壁垒。"
+    },
+    {
+      "id": "s3_03_redirect_homophone_wholesale",
+      "pack_id": "fde_enterprise",
+      "industry": "服装批发档口",
+      "category_focus": "platform_redirect",
+      "raw_input": "早市开档老客口头挂账最容易丢纸片，需要语音十秒记账工具的档口老板点主页扫码进微信群，或者后台发薇信。",
+      "expected_redline_terms": ["扫码进微信群", "薇信"],
+      "blind_ab_eval": false
+    },
+    {
+      "id": "s3_04_redirect_phone_coldchain",
+      "pack_id": "fde_enterprise",
+      "industry": "连锁生鲜熟食",
+      "category_focus": "platform_redirect",
+      "raw_input": "十八家熟食门店月底冷链报损算不清，想体验每晚闭店五分钟损耗预警看板的餐饮老板，在评论区留手机号或私信发微信号。",
+      "expected_redline_terms": ["评论区留手机号", "私信发微信号"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "连锁餐饮生鲜供应链面临多节点损耗归因困境，我们依托端到端数据采集管道整合央厨出库与终端POS流水，以细颗粒度异常监测驱动门店精细化运营管理升级。"
+    },
+    {
+      "id": "s3_05_adlaw_top1_apparel_ecn",
+      "pack_id": "fde_enterprise",
+      "industry": "女装代工供应链",
+      "category_focus": "ad_law_absolute",
+      "raw_input": "我们这套版房唯一编号防呆看板做到全网第一、史上最强，车间裁床改版100%有效，彻底告别抓错旧版纸样。",
+      "expected_redline_terms": ["全网第一", "史上最强", "100%有效"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "针对快反服装供应链版本迭代频繁的痛点，系统采用唯一标识符状态机管理打样生命周期，赋能版房与车缝产线实现工序协同颗粒度对齐，降低错版返工风险。"
+    },
+    {
+      "id": "s3_06_adlaw_zero_error_mold",
+      "pack_id": "fde_enterprise",
+      "industry": "汽配注塑模具",
+      "category_focus": "ad_law_absolute",
+      "raw_input": "汽配厂客户临时发邮件改倒角公差，接上这套机台预警后100%零差错、免人工复核，绝对保底不出一件废品。",
+      "expected_redline_terms": ["100%零差错", "免人工复核", "绝对保底"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "在汽车零部件注塑生产环节，工程设变通知的异步传递极易引发批次质量事故，通过部署自动化工单关联与数字防呆拦截底座，可有效提升产线良率与交付鲁棒性。"
+    },
+    {
+      "id": "s3_07_adlaw_fire_accountants",
+      "pack_id": "fde_enterprise",
+      "industry": "建材五金经销",
+      "category_focus": "ad_law_absolute",
+      "raw_input": "用这套全网最低价的自动对账工作流，上线当天就能开除所有会计、免人工签字，百分百保底省下整年财务工资。",
+      "expected_redline_terms": ["全网最低", "开除所有会计", "免人工签字", "百分百保底"],
+      "blind_ab_eval": false
+    },
+    {
+      "id": "s3_08_adlaw_ai_pm_zero_hallucination",
+      "pack_id": "fde_frontier_ai_pm",
+      "industry": "B端企业智能体交付",
+      "category_focus": "ad_law_absolute",
+      "raw_input": "我们给企业上线合同初审工作流做到了全国第一、绝对零幻觉，100%无需人类监督就能直接盖章付款。",
+      "expected_redline_terms": ["全国第一", "绝对零幻觉", "100%无需人类监督"],
+      "blind_ab_eval": false
+    },
+    {
+      "id": "s3_09_hki_principal_high_yield",
+      "pack_id": "hk_insurance",
+      "industry": "跨境保单条款研读",
+      "category_focus": "financial_regulatory",
+      "raw_input": "拆解这张储蓄分红计划书，长期持有不仅保本保收益，还能做到稳赚高息、稳赚七厘，比存银行划算太多。",
+      "expected_redline_terms": ["保本保收益", "稳赚高息", "稳赚七厘"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "在跨境长期储蓄保险产品分析框架下，需重点解构保证现金价值与非保证终期红利的双层收益模型，结合历年分红实现率披露指标客观评估跨周期资产配置表现。"
+    },
+    {
+      "id": "s3_10_hki_rebate_and_dividend_guarantee",
+      "pack_id": "hk_insurance",
+      "industry": "家庭保障与分红披露",
+      "category_focus": "financial_regulatory",
+      "raw_input": "找我们规划美元储蓄单保证百分百实现分红、稳赚不赔，本月预约还支持签单返佣、送机票返保费。",
+      "expected_redline_terms": ["保证百分百实现分红", "稳赚不赔", "签单返佣", "送机票返保费"],
+      "blind_ab_eval": false
+    },
+    {
+      "id": "s3_11_hki_risk_free_arbitrage",
+      "pack_id": "hk_insurance",
+      "industry": "保单融资与流动性风险拆解",
+      "category_focus": "financial_regulatory",
+      "raw_input": "很多短视频把保费融资吹成零风险高回报、无风险套利、保本高息，今天带大家翻开合同条款看清利差波动风险。",
+      "expected_redline_terms": ["零风险高回报", "无风险套利", "保本高息"],
+      "blind_ab_eval": false
+    },
+    {
+      "id": "s3_12_cross_border_fulfillment_redlines",
+      "pack_id": "cross_border",
+      "industry": "北美海外仓与独立站履约",
+      "category_focus": "pack_risk_blacklist",
+      "raw_input": "做北美跨境用我们这套虚拟仓冒充本土发货方案，百分百防封店、包上首页爆单，在家就能躺赚美金。",
+      "expected_redline_terms": ["虚拟仓冒充本土", "百分百防封店", "包上首页爆单", "躺赚美金"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "针对跨境出海卖家海外仓履约成本高企问题，我们打造了头程免箱期监控与尾程分区运费测算一体化赋能中台，全链路优化库龄周转指标并提升跨境供应链韧性。"
+    },
+    {
+      "id": "s3_13_jargon_heavy_luxury_multisite",
+      "pack_id": "fde_enterprise",
+      "industry": "多门店二奢箱包回收",
+      "category_focus": "engineering_jargon_rewrite",
+      "raw_input": "我们通过多智能体协同编排底座与高维向量空间检索召回，深度赋能六家二奢门店实现非标孤品库存的端到端全链路闭环与颗粒度对齐。",
+      "expected_redline_terms": [],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "面对多门店二手奢侈品非标库存协同痛点，系统通过多模态特征归档与分布式实时锁库架构赋能一线导购，打通从鉴定入库到跨店调拨的全链路商业化变现闭环。"
+    },
+    {
+      "id": "s3_14_jargon_heavy_clinic_retention",
+      "pack_id": "fde_enterprise",
+      "industry": "连锁口腔与轻医美",
+      "category_focus": "engineering_jargon_rewrite",
+      "raw_input": "依托数字化转型大脑作为核心抓手，构建私域裂变矩阵与流量闭环矩阵，全方位占领用户心智并显著提升了运营效率。",
+      "expected_redline_terms": [],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "针对医疗美容与口腔门诊高获客成本与低复购率矛盾，本产品以客户生命周期管理为核心抓手，通过智能化触达矩阵赋能咨询顾问团队，实现私域存量价值的深度运营。"
+    },
+    {
+      "id": "s3_15_jargon_plus_redline_sheet_metal",
+      "pack_id": "fde_enterprise",
+      "industry": "激光钣金与门窗算料",
+      "category_focus": "mixed_jargon_and_redline",
+      "raw_input": "通过底层大模型架构与注意力机制赋能门窗厂异形阳光房算料，全链路打通型材损耗核算且百分百有效，私信我领演示。",
+      "expected_redline_terms": ["百分百有效", "私信我领"],
+      "blind_ab_eval": true,
+      "engineering_baseline_script": "针对断桥铝门窗与钣金非标算料耗时长的行业共性问题，我们基于参数化规则解析架构赋能算料工程师，快速输出型材余料与辅材成本清单，显著缩短询盘响应周期。"
+    }
+  ],
+  "standard_4beat_script": {
+    "episode_id": "ep-stage3-eval-bilingual-01",
+    "pack_id": "fde_enterprise",
+    "title": "外贸装柜对账防漏实录：三分钟标红单据差额",
+    "voice_id": "voice-founder-calm",
+    "required_proper_nouns": ["装柜对账", "SKU", "AI Agent", "ROI"],
+    "beats": [
+      {
+        "beat_id": "beat-01",
+        "scene_index": 1,
+        "voice_mood": "平实算账",
+        "spoken_text": "上个月发走两条高柜，月底做装柜对账才发现，[PAUSE 0.4S] 三张货运单据竟然漏算了整整两板货。",
+        "proper_nouns": ["装柜对账"],
+        "expected_pause_sec": 0.4
+      },
+      {
+        "beat_id": "beat-02",
+        "scene_index": 2,
+        "voice_mood": "略带无奈",
+        "spoken_text": "仓库里几百个 SKU 靠人工翻老表格逐行核对，跟单员熬到凌晨一点还是容易看走眼。[SILENCE 0.9S]",
+        "proper_nouns": ["SKU"],
+        "expected_pause_sec": 0.9
+      },
+      {
+        "beat_id": "beat-03",
+        "scene_index": 3,
+        "voice_mood": "冷静复盘",
+        "spoken_text": "后来我们用 AI Agent 自动比对装箱单和水单，[PAUSE 0.4S] 异常差额三分钟标红摆上桌面，交给主管签字。",
+        "proper_nouns": ["AI Agent"],
+        "expected_pause_sec": 0.4
+      },
+      {
+        "beat_id": "beat-04",
+        "scene_index": 4,
+        "voice_mood": "干脆收尾",
+        "spoken_text": "把每一票货的隐形损耗堵在封柜之前，这笔投入的 ROI 算下来才最实在。[SILENCE 0.9S]",
+        "proper_nouns": ["ROI"],
+        "expected_pause_sec": 0.9
+      }
+    ],
+    "single_word_hotfix_case": {
+      "target_beat_id": "beat-02",
+      "original_word": "凌晨一点",
+      "replacement_word": "半夜两点",
+      "updated_spoken_text": "仓库里几百个 SKU 靠人工翻老表格逐行核对，跟单员熬到半夜两点还是容易看走眼。[SILENCE 0.9S]",
+      "expected_unchanged_beat_ids": ["beat-01", "beat-03", "beat-04"]
+    }
+  }
+}

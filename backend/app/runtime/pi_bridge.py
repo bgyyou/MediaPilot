@@ -114,6 +114,24 @@ class PiRuntimeBridge(ABC):
         """Execute 1-click undo and/or distill creator correction feedback to TASTE_MEMORY.md."""
 
     @abstractmethod
+    def sync_external_commit(
+        self,
+        episode_id: str,
+        rev: RevisionRecord,
+        episode: EpisodeSnapshot,
+    ) -> RevisionRecord:
+        """Bind a Pi SessionManager leafId onto an already-committed DAG revision when active."""
+        entry_id = self._sync_pi_entry_for_commit(
+            episode_id,
+            rev.rev_label,
+            rev.branch_id,
+            rev.summary,
+            episode,
+        )
+        if entry_id and rev.pi_entry_id != entry_id:
+            return self.dag.bind_pi_entry_id(episode_id, rev.rev_number, entry_id)
+        return rev
+
     def update_beat_synced(
         self,
         episode_id: str,
@@ -347,7 +365,17 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
             base = clean.rstrip("。！？")
             return f"{base}，一分钱差额都藏不住"
 
-        # Default: candid boss plain speech ("说人话" / "大白话" / "口语")
+        # Default: candid boss plain speech ("说人话" / "大白话" / "口语" / compliance scrub)
+        from app.compliance.plain_rewriter import CORPORATE_ENGINEERING_JARGON_REPLACEMENTS
+        from app.compliance.redline_scanner import RedlineScanner
+
+        scrubbed = RedlineScanner().scan_text(clean).safe_patched_text
+        for buzz, plain in CORPORATE_ENGINEERING_JARGON_REPLACEMENTS:
+            if buzz in scrubbed:
+                scrubbed = scrubbed.replace(buzz, plain)
+        if scrubbed != clean:
+            return scrubbed
+
         if clean == "三张纸从来没对上过":
             return "三张纸凑一块，压根没对上过数"
         swaps = (
@@ -931,6 +959,24 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
                 revisions=all_revs,
             ),
         )
+
+    def sync_external_commit(
+        self,
+        episode_id: str,
+        rev: RevisionRecord,
+        episode: EpisodeSnapshot,
+    ) -> RevisionRecord:
+        """Bind a Pi SessionManager leafId onto an already-committed DAG revision when active."""
+        entry_id = self._sync_pi_entry_for_commit(
+            episode_id,
+            rev.rev_label,
+            rev.branch_id,
+            rev.summary,
+            episode,
+        )
+        if entry_id and rev.pi_entry_id != entry_id:
+            return self.dag.bind_pi_entry_id(episode_id, rev.rev_number, entry_id)
+        return rev
 
     def update_beat_synced(
         self,

@@ -5,6 +5,7 @@ export const EDITORIAL_STILLS = {
   swatch: '/editorial/slate-02-swatch.webp',
   dispatch: '/editorial/slate-03-dispatch.webp',
   emptyDesk: '/editorial/empty-screening-desk.webp',
+  voiceBooth: '/editorial/voice-booth-still.webp',
 } as const;
 
 const STILLS_BY_EPISODE: Record<string, string> = {

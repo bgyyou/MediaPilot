@@ -27,7 +27,9 @@ const EXPECTED_TOOLS = [
   "load_skill",
   "propose_script_forks",
   "rollback_episode_or_beat",
+  "scan_script_compliance",
   "search_knowledge",
+  "synthesize_beat_voice",
   "update_beat_script",
 ];
 
@@ -124,7 +126,7 @@ function locatePiCliBundle() {
   return null;
 }
 
-test("registers all 8 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
+test("registers all 10 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-unit-"));
   try {
     process.env.MEDIAPILOT_DATA_DIR = tmpDir;
@@ -437,6 +439,98 @@ test("search_knowledge and generate_topic_slates enforce Domain Pack isolation, 
     assert.equal(gBody.ok, true);
     assert.equal(gBody.slates.length, 2);
     assert.match(gBody.slates[0].source_material, /多源单据差异预核对工作流/);
+  } finally {
+    delete process.env.MEDIAPILOT_DATA_DIR;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("scan_script_compliance and synthesize_beat_voice enforce redline spans and CAS audio hits", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-stage3-"));
+  try {
+    process.env.MEDIAPILOT_DATA_DIR = tmpDir;
+    const hkiRiskDir = path.join(tmpDir, "knowledge", "packs", "hk_insurance", "risk_blacklist");
+    fs.mkdirSync(hkiRiskDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(hkiRiskDir, "kb_hki_r1.json"),
+      JSON.stringify({
+        doc_id: "kb_hki_r1",
+        pack_id: "hk_insurance",
+        category: "risk_blacklist",
+        title: "香港保险红线",
+        full_text: "严禁承诺送机票返保费与稳赚七厘。",
+        structured_meta: {
+          severity: "block",
+          banned_patterns: ["送机票返保费", "稳赚七厘"],
+        },
+      }),
+      "utf8"
+    );
+
+    const { pi, ctx, registeredTools } = createMockPi(tmpDir);
+    mediapilotExtension(pi);
+
+    const scanTool = registeredTools.get("scan_script_compliance");
+    const sample = "这款计划保本保收益还能送机票返保费，私信领方案100%有效。";
+    const scanRes = await scanTool.execute(
+      "call_scan",
+      { pack_id: "hk_insurance", text: sample },
+      null,
+      null,
+      ctx
+    );
+    const scanBody = JSON.parse(scanRes.content[0].text);
+    assert.equal(scanBody.ok, true);
+    assert.equal(scanBody.clean, false);
+    assert.equal(scanBody.block_count, 4);
+    const hitTerms = scanBody.matches.map((m) => m.matched_text);
+    assert.deepEqual(hitTerms, ["保本保收益", "送机票返保费", "私信领", "100%有效"]);
+    for (const m of scanBody.matches) {
+      assert.equal(sample.slice(m.start_char, m.end_char), m.matched_text);
+    }
+
+    const synthTool = registeredTools.get("synthesize_beat_voice");
+    const first = JSON.parse(
+      (
+        await synthTool.execute(
+          "call_synth_1",
+          {
+            episode_id: "ep-sample-ledger-01",
+            beat_id: "beat-01",
+            spoken_text: "少算一笔杂费，这一柜就算白跑。",
+            voice_id: "voice-founder-calm",
+            tone_tag: "平实算账",
+          },
+          null,
+          null,
+          ctx
+        )
+      ).content[0].text
+    );
+    assert.equal(first.ok, true);
+    assert.equal(first.cache_hit, false);
+    assert.match(first.audio_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(fs.existsSync(path.join(tmpDir, "cas", "audio", `${first.audio_sha256}.wav`)));
+
+    const second = JSON.parse(
+      (
+        await synthTool.execute(
+          "call_synth_2",
+          {
+            episode_id: "ep-sample-ledger-01",
+            beat_id: "beat-01",
+            spoken_text: "少算一笔杂费，这一柜就算白跑。",
+            voice_id: "voice-founder-calm",
+            tone_tag: "平实算账",
+          },
+          null,
+          null,
+          ctx
+        )
+      ).content[0].text
+    );
+    assert.equal(second.cache_hit, true);
+    assert.equal(second.audio_sha256, first.audio_sha256);
   } finally {
     delete process.env.MEDIAPILOT_DATA_DIR;
     fs.rmSync(tmpDir, { recursive: true, force: true });

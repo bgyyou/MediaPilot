@@ -101,6 +101,18 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
             },
         },
         {
+            "name": "scan_script_compliance",
+            "description": "Scan spoken script text against CN Advertising Law, Douyin/WeChat redirect redlines, and the active Domain Pack risk_blacklist, returning exact character spans and safe human replacements.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "episode_id": {"type": "STRING"},
+                    "pack_id": {"type": "STRING"},
+                    "text": {"type": "STRING"},
+                },
+            },
+        },
+        {
             "name": "search_knowledge",
             "description": "Search the active Domain Pack knowledge vault (strictly isolated by pack_id and excluding risk_blacklist negative samples unless explicitly queried) and hydrate up to 3 untruncated Parent documents.",
             "parameters": {
@@ -112,6 +124,21 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
                     "top_k": {"type": "INTEGER"},
                 },
                 "required": ["query"],
+            },
+        },
+        {
+            "name": "synthesize_beat_voice",
+            "description": "Synthesize or hit CAS audio cache for a single beat voice capsule (-14.0 LUFS, 48kHz Mono, room-tone breath pauses) and update rippled beat duration and timecodes.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "beat_id": {"type": "STRING"},
+                    "episode_id": {"type": "STRING"},
+                    "provider_tier": {"type": "STRING"},
+                    "tone_tag": {"type": "STRING"},
+                    "voice_id": {"type": "STRING"},
+                },
+                "required": ["episode_id", "beat_id"],
             },
         },
         {
