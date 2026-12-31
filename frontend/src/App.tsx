@@ -29,6 +29,7 @@ import type {
   StageName,
   VaultResponse,
   VisualSourceKind,
+  VoiceProfile,
 } from './types';
 import {
   findBeatAtSec,
@@ -59,6 +60,7 @@ export default function App() {
   const [memoryDocs, setMemoryDocs] = useState<MemoryDocument[]>([]);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
   const [vault, setVault] = useState<VaultResponse | null>(null);
+  const [voices, setVoices] = useState<VoiceProfile[]>([]);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [criticArtifact, setCriticArtifact] = useState<SpecialistArtifact | null>(null);
 
@@ -150,13 +152,14 @@ export default function App() {
     async function bootstrap() {
       try {
         setLoading(true);
-        const [props, packList, chList, mem, sk, v, rt] = await Promise.all([
+        const [props, packList, chList, mem, sk, v, voiceList, rt] = await Promise.all([
           api.getProposals(),
           api.getPacks(),
           api.getTrendChannels(),
           api.getMemory(),
           api.getSkills(),
           api.getVault(),
+          api.getVoices().catch(() => [] as VoiceProfile[]),
           api.runtimeStatus(),
         ]);
         if (!mounted) return;
@@ -166,6 +169,7 @@ export default function App() {
         setMemoryDocs(mem);
         setSkills(sk);
         setVault(v);
+        setVoices(voiceList);
         setRuntimeStatus(rt);
         const initialId = props[0]?.episode_id ?? 'ep-sample-ledger-01';
         await loadEpisodeBundle(initialId);
@@ -204,6 +208,13 @@ export default function App() {
       'knowledge_ingested',
       'knowledge_batch_triaged',
       'topics_generated',
+      'beat_added',
+      'beat_deleted',
+      'beats_reordered',
+      'script_rewritten',
+      'voice_enrolled',
+      'beat_voice_synthesized',
+      'episode_voice_synthesized',
     ];
     const onStudioReady = (ev: MessageEvent) => {
       try {
@@ -261,6 +272,16 @@ export default function App() {
       ]);
       setPacks(packList);
       setTrendChannels(chList);
+    } catch {
+      // Non-blocking refresh
+    }
+  }, []);
+
+  const refreshVoices = useCallback(async () => {
+    try {
+      const [voiceList, v] = await Promise.all([api.getVoices(), api.getVault()]);
+      setVoices(voiceList);
+      setVault(v);
     } catch {
       // Non-blocking refresh
     }
@@ -438,6 +459,80 @@ export default function App() {
       await refreshDiagnostics();
     } catch (err) {
       setError(err instanceof Error ? err.message : '版本还原失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddBeat = async (payload: {
+    after_beat_id?: string | null;
+    spoken_text: string;
+    pause_cues?: PauseCue[];
+    source_evidence?: string;
+  }) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const updated = await api.addBeat(activeEpisodeId, payload);
+      setEpisodeDetail(updated);
+      if (updated.current_revision.changed_beat_id) {
+        setFocusedBeatId(updated.current_revision.changed_beat_id);
+      }
+      setTier1Undo({
+        summary: '已新增一镜并自动重算时间码',
+        undoRevNumber: prevRevNum,
+        beatId: null,
+        canUndo: true,
+        alreadyUndone: false,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '新增分镜失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteBeat = async (beatId: string) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const updated = await api.deleteBeat(activeEpisodeId, beatId);
+      setEpisodeDetail(updated);
+      if (focusedBeatId === beatId && updated.episode.beats[0]) {
+        setFocusedBeatId(updated.episode.beats[0].beat_id);
+      }
+      setTier1Undo({
+        summary: '已删除分镜并自动重算时间码',
+        undoRevNumber: prevRevNum,
+        beatId: null,
+        canUndo: true,
+        alreadyUndone: false,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除分镜失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReorderBeats = async (beatIds: string[]) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const updated = await api.reorderBeats(activeEpisodeId, beatIds);
+      setEpisodeDetail(updated);
+      setTier1Undo({
+        summary: '已调整分镜顺序并自动重算时间码',
+        undoRevNumber: prevRevNum,
+        beatId: null,
+        canUndo: true,
+        alreadyUndone: false,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '调整分镜顺序失败。');
     } finally {
       setSaving(false);
     }
@@ -868,6 +963,7 @@ export default function App() {
 
             {stage === 'script' && episodeDetail && (
               <ScriptStage
+                activePackId={activePackId}
                 proposals={proposals}
                 detail={episodeDetail}
                 focusedBeatId={focusedBeatId}
@@ -885,13 +981,18 @@ export default function App() {
                   setSelectedRange(range);
                 }}
                 onUpdateBeat={handleUpdateBeat}
+                onAddBeat={handleAddBeat}
+                onDeleteBeat={handleDeleteBeat}
+                onReorderBeats={handleReorderBeats}
                 onRollback={handleRollback}
+                onNotice={flashNotice}
               />
             )}
 
             {stage === 'voice' && episodeDetail && (
               <VoiceStage
                 episode={episodeDetail.episode}
+                voices={voices}
                 personas={vault?.voice_personas ?? []}
                 focusedBeatId={focusedBeatId}
                 saving={saving}
@@ -902,6 +1003,11 @@ export default function App() {
                     note: `已把语气调整为「${voiceMood}」`,
                   })
                 }
+                onEpisodeUpdated={(nextDetail) => {
+                  setEpisodeDetail(nextDetail);
+                  void refreshDiagnostics();
+                }}
+                onVoicesChanged={refreshVoices}
                 onNotice={flashNotice}
               />
             )}
