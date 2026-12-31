@@ -35,6 +35,8 @@ LUFS_TOLERANCE = 0.5
 TARGET_TRUE_PEAK_DBFS = -1.0
 TARGET_LRA_LU = 7.0
 ROOM_TONE_TARGET_DBFS = -55.0
+DEFAULT_INLINE_PAUSE_SEC = 0.18
+DEFAULT_TAIL_PAUSE_SEC = 0.24
 
 _INLINE_PAUSE_MARKER_RE = re.compile(
     r"(?:[\[\(（【]\s*)?(PAUSE|SILENCE)\s+(\d+(?:\.\d+)?)\s*S(?:\s*[\]\)）】])?",
@@ -67,7 +69,26 @@ class LoudnessReport(BaseModel):
     channels: int = TARGET_CHANNELS
     room_tone_dbfs: float = ROOM_TONE_TARGET_DBFS
     pause_total_sec: float = 0.0
+    effective_speaking_cps: float | None = None
+    atempo_applied: float = 1.0
     within_target_gate: bool = True
+
+
+def count_speakable_units(spoken_text: str) -> float:
+    """Count effective spoken Chinese syllables + English/digit tokens for pace calibration."""
+    cleaned = strip_inline_pause_markers(spoken_text)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    en_tokens = re.findall(r"[A-Za-z]+|\d+", cleaned)
+    token_units = sum(1.6 if len(tok) >= 3 else 1.15 for tok in en_tokens)
+    return round(float(cjk_count) + token_units, 2)
+
+
+def count_spoken_char_equivalents(spoken_text: str) -> int:
+    """Count non-punctuation speakable character equivalents (1 per CJK char, 1-2 per alphanumeric token)."""
+    cleaned = strip_inline_pause_markers(spoken_text)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    en_tokens = re.findall(r"[A-Za-z]+|\d+", cleaned)
+    return cjk_count + sum(2 if len(tok) >= 3 else 1 for tok in en_tokens)
 
 
 def strip_inline_pause_markers(spoken_text: str) -> str:
@@ -824,8 +845,10 @@ def master_voice_wav(
     seed: int = 20261231,
     word_timestamps: Sequence[WordTimestamp] | None = None,
     pre_splice_word_aligner: Callable[[Path], Sequence[WordTimestamp]] | None = None,
+    target_speech_cps_band: tuple[float, float] | None = None,
 ) -> LoudnessReport:
-    """Normalize raw synthesized speech to `-14.0 ± 0.5 LUFS` (`TP <= -1.0 dBFS`, 48kHz Mono)
+    """Normalize raw synthesized speech to `-14.0 ± 0.5 LUFS` (`TP <= -1.0 dBFS`, 48kHz Mono),
+    optionally calibrate pitch-preserved speech tempo (`atempo`) into `target_speech_cps_band`,
     and insert natural `-55.0 dBFS` room-tone pauses for `PAUSE`/`SILENCE` annotations."""
     if not raw_audio_bytes:
         raise ValueError("raw_audio_bytes must not be empty")
@@ -833,6 +856,9 @@ def master_voice_wav(
     clean_text, planned_pauses = parse_script_segments(spoken_text, pause_cues)
     has_inline_pause = any(p.position == "inline" for p in planned_pauses)
     pause_total = round(sum(p.seconds for p in planned_pauses), 3)
+    spoken_units = count_speakable_units(clean_text)
+    spoken_chars_eq = count_spoken_char_equivalents(clean_text)
+    atempo_factor = 1.0
     ffmpeg_bin = shutil.which("ffmpeg")
 
     with tempfile.TemporaryDirectory(prefix="mp-loudness-") as tmp_dir:
@@ -843,6 +869,7 @@ def master_voice_wav(
 
         decoded_48k = tmp / "decoded_48k.wav"
         trimmed_48k = tmp / "trimmed_48k.wav"
+        paced_48k = tmp / "paced_48k.wav"
         norm_speech = tmp / "norm_speech.wav"
         leading_trim_sec = 0.0
 
@@ -873,7 +900,50 @@ def master_voice_wav(
             )
             _write_wav_pcm16_mono(trimmed_48k, trimmed_samples, sample_rate=TARGET_SAMPLE_RATE)
 
-            _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, trimmed_48k, norm_speech)
+            speech_input_for_loudnorm = trimmed_48k
+            if (
+                target_speech_cps_band is not None
+                and spoken_units >= 4.0
+                and len(trimmed_samples) > TARGET_SAMPLE_RATE * 0.4
+            ):
+                min_cps, max_cps = target_speech_cps_band
+                raw_speech_dur = len(trimmed_samples) / float(TARGET_SAMPLE_RATE)
+                raw_cps = spoken_units / max(0.25, raw_speech_dur)
+                desired_factor = 1.0
+                if raw_cps < min_cps:
+                    mid_target = 0.5 * (min_cps + max_cps)
+                    desired_factor = min(1.34, max(1.02, mid_target / max(1.0, raw_cps)))
+                elif raw_cps > max_cps:
+                    mid_target = 0.5 * (min_cps + max_cps)
+                    desired_factor = max(0.86, min(0.98, mid_target / raw_cps))
+
+                if abs(desired_factor - 1.0) >= 0.025:
+                    atempo_factor = round(desired_factor, 3)
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-nostats",
+                            "-hide_banner",
+                            "-y",
+                            "-i",
+                            str(trimmed_48k),
+                            "-af",
+                            f"atempo={atempo_factor:.4f}",
+                            "-ar",
+                            str(TARGET_SAMPLE_RATE),
+                            "-ac",
+                            str(TARGET_CHANNELS),
+                            "-c:a",
+                            "pcm_s16le",
+                            str(paced_48k),
+                        ],
+                        capture_output=True,
+                        check=True,
+                        timeout=45,
+                    )
+                    speech_input_for_loudnorm = paced_48k
+
+            _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, speech_input_for_loudnorm, norm_speech)
             speech_samples, _ = _read_wav_pcm16_mono(norm_speech)
         else:
             # Pure-Python fallback ONLY if ffmpeg is absent
@@ -903,18 +973,20 @@ def master_voice_wav(
 
         effective_words: list[WordTimestamp] | None = None
         if word_timestamps:
+            scale_t = 1.0 / max(0.5, atempo_factor)
             effective_words = [
                 WordTimestamp(
                     word=w.word,
-                    start_s=round(max(0.0, float(w.start_s) - leading_trim_sec), 3),
-                    end_s=round(max(0.0, float(w.end_s) - leading_trim_sec), 3),
+                    start_s=round(max(0.0, (float(w.start_s) - leading_trim_sec) * scale_t), 3),
+                    end_s=round(max(0.0, (float(w.end_s) - leading_trim_sec) * scale_t), 3),
                     confidence=w.confidence,
                 )
                 for w in word_timestamps
             ]
         elif has_inline_pause and pre_splice_word_aligner is not None:
             try:
-                aligned_words = list(pre_splice_word_aligner(trimmed_48k))
+                align_src = paced_48k if paced_48k.is_file() else trimmed_48k
+                aligned_words = list(pre_splice_word_aligner(align_src))
                 if aligned_words:
                     effective_words = aligned_words
             except Exception:
@@ -968,10 +1040,17 @@ def master_voice_wav(
         if p_samples:
             measured_rt_db = compute_pcm16_rms_dbfs(p_samples)
 
+    eff_cps = (
+        round(spoken_chars_eq / max(0.2, report.duration_sec), 2)
+        if spoken_chars_eq > 0
+        else None
+    )
     return report.model_copy(
         update={
             "room_tone_dbfs": measured_rt_db,
             "pause_total_sec": pause_total,
+            "effective_speaking_cps": eff_cps,
+            "atempo_applied": atempo_factor,
             "within_target_gate": (
                 abs(report.integrated_lufs - TARGET_LUFS) <= LUFS_TOLERANCE
                 and report.true_peak_dbfs <= TARGET_TRUE_PEAK_DBFS

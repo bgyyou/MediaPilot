@@ -429,3 +429,58 @@ def test_word_timestamp_inline_pause_anchoring_vs_valley_fallback(tmp_path: Path
     assert out_wav.is_file()
     assert -14.5 <= rep.integrated_lufs <= -13.5
     assert rep.true_peak_dbfs <= -1.0
+
+
+def test_punchy_12x_speaking_rate_and_bgm_sidechain_ducking_sfx_mixer(tmp_path: Path) -> None:
+    """Stage 4 R2 Upgrade 2 & 3: Verify 1.2x punchy speaking rate (4.6-5.6 chars/sec) and BGM sidechain ducking + SFX."""
+    from app.audio.bgm_mixer import SfxCue, mix_voice_bgm_and_sfx_to_wav, synthesize_commercial_bgm_wav
+
+    settings = Settings(
+        data_dir=tmp_path / "runtime_data",
+        offline_mode=True,
+        allow_live_network_llm=False,
+    )
+    dag = EpisodeDAGStore(settings.cas_dir, settings.episodes_dir)
+    engine = VoiceCapsuleEngine(settings=settings, dag_store=dag)
+
+    spoken = "上个月发走的一条高柜，货都到港了，仓库对账才发现少了整整两板货。"
+    sha, wav_p, _, _, _, loud, _ = engine.synthesize_capsule_to_cas(
+        spoken_text=spoken,
+        pause_cues=[PauseCue(kind="PAUSE", seconds=0.20, position="after")],
+        voice_id="voice-founder-calm",
+        tone_tag="平实算账",
+        pace_preset="punchy_1.2x",
+        provider_tier="stub_pcm",
+    )
+    assert len(sha) == 64 and wav_p.is_file()
+    assert loud.effective_speaking_cps is not None
+    assert 4.5 <= loud.effective_speaking_cps <= 5.8, f"Expected punchy 4.6-5.6 cps, got {loud.effective_speaking_cps}"
+
+    # Verify standalone multi-track BGM groove synthesis for both presets
+    for preset in ("upbeat_funk_pluck", "corporate_intel_pulse"):
+        bgm_wav = tmp_path / f"bgm_{preset}.wav"
+        synthesize_commercial_bgm_wav(bgm_wav, preset=preset, duration_sec=4.0)  # type: ignore[arg-type]
+        bgm_rep = measure_ebur128(bgm_wav)
+        assert bgm_wav.is_file()
+        assert -19.0 <= bgm_rep.integrated_lufs <= -13.0
+
+    # Verify voice + sidechain-ducked BGM + timed SFX mixdown hits -14.0 ± 0.5 LUFS & TP <= -1.0 dBFS
+    mixed_wav = tmp_path / "mixed_voice_bgm_sfx.wav"
+    mix_rep = mix_voice_bgm_and_sfx_to_wav(
+        mixed_wav,
+        voice_wav_path=wav_p,
+        target_duration_sec=loud.duration_sec + 0.35,
+        bgm_preset="upbeat_funk_pluck",
+        sfx_cues=[
+            SfxCue("whoosh", 0.10),
+            SfxCue("pop", 0.85),
+            SfxCue("stamp", 2.40, gain_db=-12.0),
+        ],
+    )
+    assert mixed_wav.is_file()
+    assert mix_rep.bgm_non_silent is True
+    assert -40.0 <= mix_rep.bgm_bed_rms_dbfs <= -26.0
+    assert mix_rep.sfx_cues_applied == 3
+    assert -14.5 <= mix_rep.integrated_lufs <= -13.5
+    assert mix_rep.true_peak_dbfs <= -1.0
+    assert mix_rep.duration_sec >= loud.duration_sec

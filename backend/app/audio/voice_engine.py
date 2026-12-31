@@ -61,6 +61,7 @@ from app.schemas import (
     BeatUpdateRequest,
     EpisodeDetailResponse,
     PauseCue,
+    VoicePacePreset,
     WordTimestamp,
     utc_now_iso,
 )
@@ -68,6 +69,47 @@ from app.schemas import (
 VoiceTier = Literal["prod_cloud", "free_zerogpu", "draft_edge", "stub_pcm"]
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass(frozen=True)
+class PacePresetSpec:
+    preset_id: VoicePacePreset
+    label_zh: str
+    rate_multiplier: float
+    edge_delta_pct: int
+    speech_cps_band: tuple[float, float] | None
+
+
+PACE_PRESET_MAP: dict[VoicePacePreset, PacePresetSpec] = {
+    "punchy_1.2x": PacePresetSpec(
+        preset_id="punchy_1.2x",
+        label_zh="紧凑干脆 1.2x",
+        rate_multiplier=1.17,
+        edge_delta_pct=20,
+        speech_cps_band=(5.05, 5.75),
+    ),
+    "standard_1.0x": PacePresetSpec(
+        preset_id="standard_1.0x",
+        label_zh="自然常速 1.0x",
+        rate_multiplier=1.02,
+        edge_delta_pct=2,
+        speech_cps_band=None,
+    ),
+    "fast_1.28x": PacePresetSpec(
+        preset_id="fast_1.28x",
+        label_zh="高能快嘴 1.28x",
+        rate_multiplier=1.30,
+        edge_delta_pct=30,
+        speech_cps_band=(5.50, 6.20),
+    ),
+}
+
+
+def resolve_pace_preset(pace_preset: str | None) -> PacePresetSpec:
+    cleaned = (pace_preset or "punchy_1.2x").strip()
+    if cleaned in PACE_PRESET_MAP:
+        return PACE_PRESET_MAP[cleaned]  # type: ignore[index]
+    return PACE_PRESET_MAP["punchy_1.2x"]
 
 
 @dataclass(frozen=True)
@@ -82,40 +124,54 @@ class ToneStyleSpec:
 TONE_STYLE_MAP: dict[str, ToneStyleSpec] = {
     "平实算账": ToneStyleSpec(
         mood_label="平实算账",
-        cosyvoice_instruction="用沉稳平实、像实业老板坐在仓库桌边跟老熟人算细账的聊天语气说话，自然口语，零播音腔。",
+        cosyvoice_instruction="用干脆利落、语速明快有力的一线实业老板口吻讲商业干货，吐字清晰果断，节奏紧凑不拖沓，零播音腔。",
+        rate=1.02,
+        pitch=1.00,
+        edge_rate_pct="+2%",
+    ),
+    "冷静复盘": ToneStyleSpec(
+        mood_label="冷静复盘",
+        cosyvoice_instruction="用条理清晰、节奏紧凑果断的商业复盘口吻说话，重点数字干净有力，不拖腔拉调。",
+        rate=1.01,
+        pitch=1.00,
+        edge_rate_pct="+1%",
+    ),
+    "略带无奈": ToneStyleSpec(
+        mood_label="略带无奈",
+        cosyvoice_instruction="用过来人一针见血点破行业痛点的真实快节奏口语说话，自然有张力，绝不慢吞吞。",
+        rate=1.00,
+        pitch=0.99,
+        edge_rate_pct="+0%",
+    ),
+    "干脆收尾": ToneStyleSpec(
+        mood_label="干脆收尾",
+        cosyvoice_instruction="用干脆利落、一锤定音的笃定高能口吻收口，短促有力、掷地有声。",
+        rate=1.05,
+        pitch=1.01,
+        edge_rate_pct="+5%",
+    ),
+    "收工慢聊": ToneStyleSpec(
+        mood_label="收工慢聊",
+        cosyvoice_instruction="用收工后自然明快聊实战干货的松弛口语说话，流畅不墨迹。",
         rate=0.98,
         pitch=0.99,
         edge_rate_pct="-2%",
     ),
-    "冷静复盘": ToneStyleSpec(
-        mood_label="冷静复盘",
-        cosyvoice_instruction="用冷静克制、条理清晰的深夜复盘口吻说话，吐字沉稳有分量。",
-        rate=0.96,
-        pitch=0.98,
-        edge_rate_pct="-4%",
-    ),
-    "略带无奈": ToneStyleSpec(
-        mood_label="略带无奈",
-        cosyvoice_instruction="用过来人略带无奈感慨的真实口语聊天语气说话，克制自然不夸张。",
-        rate=0.94,
-        pitch=0.97,
-        edge_rate_pct="-5%",
-    ),
-    "干脆收尾": ToneStyleSpec(
-        mood_label="干脆收尾",
-        cosyvoice_instruction="用干脆利落、一锤定音的笃定口吻说话，节奏紧凑干净。",
-        rate=1.03,
-        pitch=1.00,
-        edge_rate_pct="+3%",
-    ),
-    "收工慢聊": ToneStyleSpec(
-        mood_label="收工慢聊",
-        cosyvoice_instruction="用收工后慢悠悠聊家常算真账的松弛口语说话。",
-        rate=0.93,
-        pitch=0.97,
-        edge_rate_pct="-6%",
-    ),
 }
+
+
+def apply_pace_to_tone(tone: ToneStyleSpec, pace: PacePresetSpec) -> ToneStyleSpec:
+    eff_rate = round(min(1.55, max(0.80, tone.rate * pace.rate_multiplier)), 2)
+    base_pct = int(tone.edge_rate_pct.replace("%", "").replace("+", "") or "0")
+    eff_pct = max(-20, min(55, base_pct + pace.edge_delta_pct))
+    pct_str = f"+{eff_pct}%" if eff_pct >= 0 else f"{eff_pct}%"
+    return ToneStyleSpec(
+        mood_label=tone.mood_label,
+        cosyvoice_instruction=tone.cosyvoice_instruction,
+        rate=eff_rate,
+        pitch=tone.pitch,
+        edge_rate_pct=pct_str,
+    )
 
 
 def resolve_tone_style(tone_tag: str | None) -> ToneStyleSpec:
@@ -159,6 +215,7 @@ class VoiceEnrollRequest(BaseModel):
 class BeatSynthesizeRequest(BaseModel):
     voice_id: str = Field(default="voice-founder-calm", min_length=2, max_length=96)
     tone_tag: str | None = Field(default=None, max_length=40)
+    pace_preset: VoicePacePreset = "punchy_1.2x"
     provider_tier: Literal["auto", "prod_cloud", "free_zerogpu", "draft_edge", "stub_pcm"] = "auto"
     cloud_adapter: Literal["auto", "bailian_cosyvoice_v35", "gemini_flash_tts", "fish_audio_s3"] = "auto"
     prefer_flash: bool = False
@@ -167,6 +224,7 @@ class BeatSynthesizeRequest(BaseModel):
 
 class EpisodeSynthesizeAllRequest(BaseModel):
     voice_id: str = Field(default="voice-founder-calm", min_length=2, max_length=96)
+    pace_preset: VoicePacePreset | None = None
     provider_tier: Literal["auto", "prod_cloud", "free_zerogpu", "draft_edge", "stub_pcm"] = "auto"
     cloud_adapter: Literal["auto", "bailian_cosyvoice_v35", "gemini_flash_tts", "fish_audio_s3"] = "auto"
     prefer_flash: bool = False
@@ -179,6 +237,7 @@ class BeatSynthesisOutcome(BaseModel):
     scene_index: int
     voice_id: str
     tone_tag: str
+    pace_preset: VoicePacePreset = "punchy_1.2x"
     provider_tier: VoiceTier
     provider_used: str
     audio_sha256: str
@@ -188,6 +247,7 @@ class BeatSynthesisOutcome(BaseModel):
     alignment: AlignmentResult | None = None
     timecode: str
     duration_sec: float
+    effective_speaking_cps: float | None = None
     synthesis_ms: float
 
 
@@ -216,15 +276,18 @@ def compute_voice_cas_key(
     tone_tag: str,
     pause_spec: Sequence[Mapping[str, Any]],
     provider_tier: str,
+    pace_preset: str = "standard_1.0x",
 ) -> str:
-    """Compute deterministic SHA-256 CAS key over `(spoken_text, voice_id, tone_tag, pause_spec, provider_tier)`."""
-    payload = {
+    """Compute deterministic SHA-256 CAS key over `(spoken_text, voice_id, tone_tag, pause_spec, provider_tier, pace_preset)`."""
+    payload: dict[str, Any] = {
         "pause_spec": list(pause_spec),
         "provider_tier": provider_tier.strip(),
         "spoken_text": spoken_text.strip(),
         "tone_tag": tone_tag.strip(),
         "voice_id": voice_id.strip(),
     }
+    if pace_preset.strip() and pace_preset.strip() != "standard_1.0x":
+        payload["pace_preset"] = pace_preset.strip()
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -1168,6 +1231,7 @@ class VoiceCapsuleEngine:
         pause_cues: Sequence[PauseCue] | None,
         voice_id: str,
         tone_tag: str | None = None,
+        pace_preset: VoicePacePreset = "punchy_1.2x",
         provider_tier: Literal["auto", "prod_cloud", "free_zerogpu", "draft_edge", "stub_pcm"] = "auto",
         cloud_adapter: Literal["auto", "bailian_cosyvoice_v35", "gemini_flash_tts", "fish_audio_s3"] = "auto",
         prefer_flash: bool = False,
@@ -1175,7 +1239,9 @@ class VoiceCapsuleEngine:
     ) -> tuple[str, Path, bool, str, VoiceTier, LoudnessReport, AlignmentResult]:
         """Synthesize (or hit SHA-256 CAS cache) a single per-shot capsule into `runtime_data/cas/audio/<sha256>.wav`."""
         voice = self.get_voice(voice_id)
-        tone = resolve_tone_style(tone_tag)
+        pace_spec = resolve_pace_preset(pace_preset)
+        base_tone = resolve_tone_style(tone_tag)
+        tone = apply_pace_to_tone(base_tone, pace_spec)
         resolved_tier = self.resolve_effective_tier(provider_tier)
         p_spec = canonical_pause_spec(spoken_text, pause_cues)
         cas_key = compute_voice_cas_key(
@@ -1184,6 +1250,7 @@ class VoiceCapsuleEngine:
             tone_tag=tone.mood_label,
             pause_spec=p_spec,
             provider_tier=resolved_tier if cloud_adapter == "auto" else f"{resolved_tier}:{cloud_adapter}",
+            pace_preset=pace_spec.preset_id,
         )
 
         wav_path = self.audio_cas_dir / f"{cas_key}.wav"
@@ -1244,6 +1311,7 @@ class VoiceCapsuleEngine:
             input_ext=raw_ext,
             seed=seed_int,
             pre_splice_word_aligner=pre_aligner_fn,
+            target_speech_cps_band=pace_spec.speech_cps_band,
         )
 
         align_mode: Literal["live", "stub"] = (
@@ -1261,6 +1329,7 @@ class VoiceCapsuleEngine:
             "cas_sha256": cas_key,
             "voice_id": voice.voice_id,
             "tone_tag": tone.mood_label,
+            "pace_preset": pace_spec.preset_id,
             "provider_tier": resolved_tier,
             "provider_used": provider_used,
             "pause_spec": p_spec,
@@ -1291,12 +1360,14 @@ class VoiceCapsuleEngine:
             raise KeyError(f"Beat '{beat_id}' not found in episode '{episode_id}'")
 
         effective_tone = (req.tone_tag or target_beat.voice_mood or "平实算账").strip()
+        eff_pace = req.pace_preset or episode.pace_preset or "punchy_1.2x"
         cas_key, _, cache_hit, provider_used, resolved_tier, loudness, alignment = (
             self.synthesize_capsule_to_cas(
                 spoken_text=target_beat.spoken_text,
                 pause_cues=target_beat.pause_cues,
                 voice_id=req.voice_id,
                 tone_tag=effective_tone,
+                pace_preset=eff_pace,
                 provider_tier=req.provider_tier,
                 cloud_adapter=req.cloud_adapter,
                 prefer_flash=req.prefer_flash,
@@ -1307,6 +1378,8 @@ class VoiceCapsuleEngine:
         audio_url = f"/api/v1/audio/cas/{cas_key}"
         patch = BeatUpdateRequest(
             voice_mood=effective_tone,
+            pace_preset=eff_pace,
+            effective_speaking_cps=loudness.effective_speaking_cps,
             duration_sec=round(loudness.duration_sec, 2),
             voice_id=req.voice_id,
             audio_sha256=cas_key,
@@ -1337,6 +1410,7 @@ class VoiceCapsuleEngine:
             scene_index=refreshed_beat.scene_index,
             voice_id=req.voice_id,
             tone_tag=effective_tone,
+            pace_preset=eff_pace,
             provider_tier=resolved_tier,
             provider_used=provider_used,
             audio_sha256=cas_key,
@@ -1346,6 +1420,7 @@ class VoiceCapsuleEngine:
             alignment=alignment,
             timecode=refreshed_beat.timecode,
             duration_sec=refreshed_beat.duration_sec,
+            effective_speaking_cps=loudness.effective_speaking_cps,
             synthesis_ms=elapsed_ms,
         )
         return BeatSynthesisResponse(
@@ -1367,6 +1442,7 @@ class VoiceCapsuleEngine:
         """Synthesize all beats in an episode, reusing 100% of unchanged CAS blobs and committing one rippled snapshot."""
         episode, _ = self.dag_store.get_episode(episode_id)
         resolved_tier = self.resolve_effective_tier(req.provider_tier)
+        eff_pace = req.pace_preset or episode.pace_preset or "punchy_1.2x"
 
         updated_beats: list[Beat] = []
         raw_outcomes: list[tuple[BeatSynthesisOutcome, Beat]] = []
@@ -1381,6 +1457,7 @@ class VoiceCapsuleEngine:
                     pause_cues=beat.pause_cues,
                     voice_id=req.voice_id,
                     tone_tag=tone,
+                    pace_preset=eff_pace,
                     provider_tier=req.provider_tier,
                     cloud_adapter=req.cloud_adapter,
                     prefer_flash=req.prefer_flash,
@@ -1396,6 +1473,8 @@ class VoiceCapsuleEngine:
                     "duration_sec": round(loudness.duration_sec, 2),
                     "voice_id": req.voice_id,
                     "voice_mood": tone,
+                    "pace_preset": eff_pace,
+                    "effective_speaking_cps": loudness.effective_speaking_cps,
                     "audio_sha256": cas_key,
                     "audio_url": audio_url,
                     "audio_provider": provider_used,
@@ -1415,6 +1494,7 @@ class VoiceCapsuleEngine:
                         scene_index=beat.scene_index,
                         voice_id=req.voice_id,
                         tone_tag=tone,
+                        pace_preset=eff_pace,
                         provider_tier=eff_tier,
                         provider_used=provider_used,
                         audio_sha256=cas_key,
@@ -1424,6 +1504,7 @@ class VoiceCapsuleEngine:
                         alignment=alignment,
                         timecode=beat.timecode,
                         duration_sec=next_beat.duration_sec,
+                        effective_speaking_cps=loudness.effective_speaking_cps,
                         synthesis_ms=ms,
                     ),
                     next_beat,
@@ -1433,7 +1514,7 @@ class VoiceCapsuleEngine:
         total = len(episode.beats)
         synth_count = total - cache_hits
         summary = f"全片配音同步完成（新合成 {synth_count} 镜 · 命中缓存 {cache_hits} 镜）"
-        draft_snapshot = episode.model_copy(update={"beats": updated_beats})
+        draft_snapshot = episode.model_copy(update={"beats": updated_beats, "pace_preset": eff_pace})
         committed_ep, new_rev, all_revs = self.dag_store.commit_snapshot(
             draft_snapshot,
             summary=summary,
