@@ -476,14 +476,14 @@ class GeminiImageStillEngine:
         *,
         size: str = "720*1280",
     ) -> tuple[bytes, str, str]:
-        api_key = self._resolve_dashscope_key()
-        if not api_key:
+        cred = self._resolve_dashscope_key()
+        if not cred:
             raise RuntimeError("DASHSCOPE_API_KEY is not configured")
 
         base = self.settings.dashscope_http_base.rstrip("/")
         synth_url = f"{base}/services/aigc/text2image/image-synthesis"
         headers = {
-            "Authorization": f"Bearer {api_key}",
+            "Authorization": f"Bearer {cred}",
             "Content-Type": "application/json",
             "X-DashScope-Async": "enable",
         }
@@ -519,7 +519,7 @@ class GeminiImageStillEngine:
                 for _attempt in range(36):
                     time.sleep(1.8)
                     try:
-                        pr = client.get(poll_url, headers={"Authorization": f"Bearer {api_key}"})
+                        pr = client.get(poll_url, headers={"Authorization": f"Bearer {cred}"})
                     except Exception:
                         continue
                     if pr.status_code != 200:

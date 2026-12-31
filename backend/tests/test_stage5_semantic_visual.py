@@ -134,10 +134,10 @@ def test_live_mode_prioritizes_dashscope_wanx_and_records_honest_telemetry(tmp_p
 
     monkeypatch.setattr(httpx, "Client", _FakeClient)
     monkeypatch.setattr("app.visual.ai_media.time.sleep", lambda _s: None)
-    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-fake-only-not-real")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "mock-dashscope-cred")
 
     settings = replace(
-        Settings(offline_mode=False, allow_live_network_llm=True, bailian_api_key="sk-test-fake-only-not-real"),
+        Settings(offline_mode=False, allow_live_network_llm=True, bailian_api_key="mock-dashscope-cred"),
         data_dir=tmp_path / "data",
         cache_dir_override=tmp_path / "cache",
     )
