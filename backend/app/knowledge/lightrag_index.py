@@ -206,12 +206,60 @@ class KnowledgeQueryResponse(BaseModel):
     hits: list[HydratedKnowledgeHit]
 
 
-class PluggableEmbeddingClient:
-    """Supports `gemini-embedding-2` (default), `gemini-embedding-001`, Bailian `text-embedding-v4`, and SiliconFlow `bge-m3` with mandatory MRL L2 normalization."""
+_BAILIAN_VALID_DIMS: frozenset[int] = frozenset({64, 128, 256, 512, 768, 1024, 1536, 2048})
 
-    def __init__(self, settings: Settings) -> None:
+
+class PluggableEmbeddingClient:
+    """Supports domestic-first Alibaba Bailian `text-embedding-v4` (`1024d`, `batch_size<=10`), Gemini `gemini-embedding-2` / `gemini-embedding-001`, and SiliconFlow `bge-m3` with mandatory MRL L2 normalization and SHA-256 memory+disk deduplication cache."""
+
+    def __init__(self, settings: Settings, *, cache_dir: Path | None = None) -> None:
         self.settings = settings
+        self.cache_dir = cache_dir
         self._client: httpx.Client | None = None
+        self._rr_idx: int = 0
+        self._rr_lock = threading.Lock()
+        self._pinned_model: str | None = None
+        self._cache_lock = threading.RLock()
+        self._http_lock = threading.RLock()
+        self._mem_cache: dict[str, list[float]] = {}
+        self._loaded_disk_namespaces: set[str] = set()
+
+    @property
+    def effective_provider(self) -> str:
+        prov = self.settings.embedding_provider.lower().strip()
+        if prov in {"", "auto"}:
+            if self.settings.effective_bailian_api_key:
+                return "bailian"
+            if self.settings.effective_siliconflow_api_key:
+                return "siliconflow"
+            if self.settings.effective_gemini_embedding_key:
+                return "gemini"
+            return "sqlite_fts5"
+        if prov == "dashscope":
+            return "bailian"
+        return prov
+
+    @property
+    def effective_dim(self) -> int:
+        prov = self.effective_provider
+        dim = self.settings.embedding_dim
+        if prov == "bailian":
+            return dim if dim in _BAILIAN_VALID_DIMS else 1024
+        if prov == "siliconflow":
+            return 1024 if dim == 3072 else dim
+        return dim
+
+    @property
+    def active_model_name(self) -> str:
+        if self._pinned_model:
+            return self._pinned_model
+        prov = self.effective_provider
+        raw_mod = self.settings.embedding_model
+        if prov == "bailian":
+            return raw_mod if ("text-embedding" in raw_mod.lower()) else "text-embedding-v4"
+        if prov == "siliconflow":
+            return raw_mod if ("bge" in raw_mod.lower()) else "BAAI/bge-m3"
+        return raw_mod or "gemini-embedding-2"
 
     def close(self) -> None:
         if self._client is not None:
@@ -227,74 +275,233 @@ class PluggableEmbeddingClient:
     def is_configured(self) -> bool:
         if self.settings.offline_mode or not self.settings.allow_live_network_llm:
             return False
-        prov = self.settings.embedding_provider.lower()
+        prov = self.effective_provider
         if prov == "sqlite_fts5":
             return False
         if prov == "gemini":
             return bool(self.settings.effective_gemini_embedding_key)
         if prov == "bailian":
-            return bool(self.settings.bailian_api_key)
+            return bool(self.settings.effective_bailian_api_key)
         if prov == "siliconflow":
-            return bool(self.settings.siliconflow_api_key)
+            return bool(self.settings.effective_siliconflow_api_key)
         return False
 
+    def _namespace_slug(self, prov: str, model_name: str, dim: int) -> str:
+        safe_mod = re.sub(r"[^a-zA-Z0-9_-]+", "_", model_name)
+        return f"{prov}__{safe_mod}__{dim}d"
+
+    @staticmethod
+    def _text_cache_key(namespace: str, text: str) -> str:
+        return hashlib.sha256(f"{namespace}\x00{text}".encode("utf-8")).hexdigest()
+
+    def _load_disk_cache_if_needed(self, namespace: str) -> None:
+        if self.cache_dir is None:
+            return
+        with self._cache_lock:
+            if namespace in self._loaded_disk_namespaces:
+                return
+            self._loaded_disk_namespaces.add(namespace)
+            disk_file = self.cache_dir / f"{namespace}_dedup.json"
+            if disk_file.is_file():
+                try:
+                    loaded = json.loads(disk_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        for k, v in loaded.items():
+                            if isinstance(k, str) and isinstance(v, list):
+                                self._mem_cache[k] = v
+                except Exception:
+                    pass
+
+    def _save_disk_cache_entries(self, namespace: str, new_entries: dict[str, list[float]]) -> None:
+        if self.cache_dir is None or not new_entries:
+            return
+        with self._cache_lock:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            disk_file = self.cache_dir / f"{namespace}_dedup.json"
+            existing: dict[str, list[float]] = {}
+            if disk_file.is_file():
+                try:
+                    raw = json.loads(disk_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        existing = raw
+                except Exception:
+                    existing = {}
+            existing.update(new_entries)
+            disk_file.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed a batch of texts and apply mandatory L2 normalization (critical for MRL dims)."""
+        """Embed texts with SHA-256 memory+disk deduplication, provider-aware batching (`batch_size=10` for Bailian `text-embedding-v4`), and mandatory MRL L2 normalization."""
         if not texts:
             return []
-        prov = self.settings.embedding_provider.lower()
-        dim = self.settings.embedding_dim
-        model = self.settings.embedding_model
+        prov = self.effective_provider
+        dim = self.effective_dim
+        eff_model = self.active_model_name
+        ns = self._namespace_slug(prov, eff_model, dim)
+        self._load_disk_cache_if_needed(ns)
 
+        keys_per_pos = [self._text_cache_key(ns, t) for t in texts]
+        unique_missing_texts: list[str] = []
+        unique_missing_keys: list[str] = []
+        seen_missing: set[str] = set()
+
+        with self._cache_lock:
+            for t, k in zip(texts, keys_per_pos):
+                if k not in self._mem_cache and k not in seen_missing:
+                    seen_missing.add(k)
+                    unique_missing_texts.append(t)
+                    unique_missing_keys.append(k)
+
+        if unique_missing_texts:
+            fetched_vecs = self._embed_uncached_batch(
+                prov=prov,
+                eff_model=eff_model,
+                dim=dim,
+                texts=unique_missing_texts,
+            )
+            # Recompute namespace if Gemini failover pinned a secondary model on the first batch
+            actual_ns = self._namespace_slug(prov, self.active_model_name, dim)
+            if actual_ns != ns:
+                ns = actual_ns
+                self._load_disk_cache_if_needed(ns)
+                keys_per_pos = [self._text_cache_key(ns, t) for t in texts]
+                unique_missing_keys = [self._text_cache_key(ns, t) for t in unique_missing_texts]
+
+            new_entries: dict[str, list[float]] = {}
+            with self._cache_lock:
+                for k, vec in zip(unique_missing_keys, fetched_vecs):
+                    self._mem_cache[k] = vec
+                    new_entries[k] = vec
+            self._save_disk_cache_entries(ns, new_entries)
+
+        with self._cache_lock:
+            return [list(self._mem_cache[k]) for k in keys_per_pos]
+
+    def _embed_uncached_batch(
+        self,
+        *,
+        prov: str,
+        eff_model: str,
+        dim: int,
+        texts: Sequence[str],
+    ) -> list[list[float]]:
         if prov == "gemini":
-            key = self.settings.effective_gemini_embedding_key
-            if not key:
+            primary = self.settings.effective_gemini_embedding_key
+            if not primary:
                 raise RuntimeError("Missing GEMINI_EMBEDDING_API_KEY")
+            creds: list[str] = [primary]
+            for c in self.settings.candidate_gemini_keys:
+                if c and c not in creds:
+                    creds.append(c)
             base = self.settings.gemini_api_base.rstrip("/")
-            url = f"{base}/models/{model}:batchEmbedContents"
+            candidate_models: list[str] = (
+                [self._pinned_model]
+                if self._pinned_model
+                else list(dict.fromkeys([eff_model, "gemini-embedding-001"]))
+            )
             all_vecs: list[list[float]] = []
             for start in range(0, len(texts), 40):
                 batch = texts[start : start + 40]
-                req_items = [
-                    {
-                        "model": f"models/{model}",
-                        "content": {"parts": [{"text": t}]},
-                        "outputDimensionality": dim,
-                    }
-                    for t in batch
-                ]
-                body = self._post_with_retry(
-                    url,
-                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                    payload={"requests": req_items},
+                body, chosen_model = self._post_gemini_models_with_rotation(
+                    base=base,
+                    candidate_models=candidate_models,
+                    dim=dim,
+                    texts_batch=batch,
+                    creds=creds,
                 )
+                if self._pinned_model is None:
+                    self._pinned_model = chosen_model
+                    candidate_models = [chosen_model]
                 for emb in body.get("embeddings", []):
                     all_vecs.append(l2_normalize_vector_py(emb.get("values", [])))
             return all_vecs
 
         if prov in {"bailian", "siliconflow"}:
             if prov == "bailian":
-                key = self.settings.bailian_api_key
+                cred = self.settings.effective_bailian_api_key
                 url = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings"
-                eff_model = model if "embedding" in model else "text-embedding-v4"
+                batch_limit = 10  # DashScope text-embedding-v4 max 10 items per HTTP batch
             else:
-                key = self.settings.siliconflow_api_key
+                cred = self.settings.effective_siliconflow_api_key
                 url = "https://api.siliconflow.cn/v1/embeddings"
-                eff_model = model if "bge" in model.lower() else "BAAI/bge-m3"
-            if not key:
+                batch_limit = 32
+            if not cred:
                 raise RuntimeError(f"Missing API key for embedding provider '{prov}'")
-            payload: dict[str, Any] = {"model": eff_model, "input": list(texts)}
-            if prov == "bailian" and dim in {512, 768, 1024, 1536, 2048}:
-                payload["dimensions"] = dim
-            body = self._post_with_retry(
-                url,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                payload=payload,
-            )
-            items = sorted(body.get("data", []), key=lambda x: int(x.get("index", 0)))
-            return [l2_normalize_vector_py(it.get("embedding", [])) for it in items]
+
+            all_vecs = []
+            for start in range(0, len(texts), batch_limit):
+                batch = [
+                    (str(t).replace("\x00", " ").strip() or " ")[:7500]
+                    for t in texts[start : start + batch_limit]
+                ]
+                payload: dict[str, Any] = {"model": eff_model, "input": batch}
+                if prov == "bailian" and dim in _BAILIAN_VALID_DIMS:
+                    payload["dimensions"] = dim
+                body = self._post_with_retry(
+                    url,
+                    headers={"Authorization": f"Bearer {cred}", "Content-Type": "application/json"},
+                    payload=payload,
+                )
+                items = sorted(body.get("data", []), key=lambda x: int(x.get("index", 0)))
+                for it in items:
+                    all_vecs.append(l2_normalize_vector_py(it.get("embedding", [])))
+            return all_vecs
 
         raise RuntimeError(f"Unsupported embedding provider: {prov}")
+
+    def _post_gemini_models_with_rotation(
+        self,
+        *,
+        base: str,
+        candidate_models: Sequence[str],
+        dim: int,
+        texts_batch: Sequence[str],
+        creds: Sequence[str],
+        rounds: int = 3,
+    ) -> tuple[dict[str, Any], str]:
+        """Round-robin across Gemini credentials and cascade cleanly to `gemini-embedding-001` if primary model hits quota 429."""
+        with self._rr_lock:
+            offset = self._rr_idx
+            self._rr_idx += 1
+        last_status = -1
+        with self._http_lock, httpx.Client(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
+            for model_name in candidate_models:
+                url = f"{base}/models/{model_name}:batchEmbedContents"
+                req_items = [
+                    {
+                        "model": f"models/{model_name}",
+                        "content": {"parts": [{"text": t}]},
+                        "outputDimensionality": dim,
+                    }
+                    for t in texts_batch
+                ]
+                payload = {"requests": req_items}
+                for rnd in range(rounds):
+                    quota_429_count = 0
+                    for i in range(len(creds)):
+                        cred = creds[(offset + i) % len(creds)]
+                        try:
+                            resp = client.post(
+                                url,
+                                headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
+                                json=payload,
+                            )
+                            last_status = resp.status_code
+                            if resp.status_code == 200:
+                                return resp.json(), model_name
+                            if resp.status_code == 429:
+                                quota_429_count += 1
+                                continue
+                            if resp.status_code in {500, 502, 503, 504}:
+                                continue
+                            break
+                        except Exception:
+                            continue
+                    # If all credentials returned 429 on primary model and a fallback model exists, failover immediately
+                    if quota_429_count == len(creds) and len(candidate_models) > 1 and model_name != candidate_models[-1]:
+                        break
+                    if rnd + 1 < rounds:
+                        time.sleep(3.5 * (rnd + 1))
+        raise RuntimeError(f"Embedding request failed (HTTP {last_status}): exhausted retries")
 
     def _post_with_retry(
         self,
@@ -302,18 +509,18 @@ class PluggableEmbeddingClient:
         *,
         headers: dict[str, str],
         payload: dict[str, Any],
-        retries: int = 3,
+        retries: int = 4,
     ) -> dict[str, Any]:
-        client = self._http()
         last_status = -1
         for attempt in range(retries):
             try:
-                resp = client.post(url, headers=headers, json=payload)
+                with self._http_lock, httpx.Client(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
+                    resp = client.post(url, headers=headers, json=payload)
                 last_status = resp.status_code
                 if resp.status_code == 200:
                     return resp.json()
-                if resp.status_code in {429, 500, 502, 503, 504} and attempt + 1 < retries:
-                    time.sleep(1.8 * (attempt + 1))
+                if resp.status_code in {400, 408, 429, 500, 502, 503, 504} and attempt + 1 < retries:
+                    time.sleep(1.5 * (attempt + 1))
                     continue
                 raise RuntimeError(f"Embedding HTTP {resp.status_code}")
             except Exception as exc:
@@ -450,7 +657,10 @@ class KnowledgeVaultIndex:
         self.index_root.mkdir(parents=True, exist_ok=True)
 
         self.fts5 = SQLiteFTS5KnowledgeIndex(self.index_root / "knowledge_fts5.sqlite3")
-        self.embedder = PluggableEmbeddingClient(settings)
+        self.embedder = PluggableEmbeddingClient(
+            settings,
+            cache_dir=self.index_root / "embed_dedup",
+        )
 
         # Windows Single-Writer Async & Thread Locks keyed by workspace `f"{pack_id}__{category}"`
         self._thread_guard = threading.RLock()
@@ -491,8 +701,8 @@ class KnowledgeVaultIndex:
             return self._workspace_async_locks[key]
 
     def _dense_cache_path(self, workspace: str) -> Path:
-        model_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.settings.embedding_model)
-        dim = self.settings.embedding_dim
+        model_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.embedder.active_model_name)
+        dim = self.embedder.effective_dim
         return self.index_root / "dense_mrl" / f"{workspace}__{model_slug}_{dim}d.json"
 
     def _ensure_dense_vectors(
@@ -550,12 +760,28 @@ class KnowledgeVaultIndex:
             self.settings.llm_lite_model,
             "gemini-3.1-flash-lite",
             "gemini-3.1-flash-lite-preview",
+            "gemma-4-26b-a4b-it",
+            "gemma-4-31b-it",
+            "gemini-robotics-er-2-preview",
+            "gemini-helium",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-4-helium",
             self.settings.llm_model,
             "gemini-3.8-flash",
             "gemini-3.7-flash",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)
+
+        def _thinking_for_model(mod: str) -> dict[str, Any]:
+            if any(t in mod for t in ("3.1-", "3.5-", "3.6-", "3.7-", "3.8-", "gemma-4-", "robotics")):
+                return {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+            if "helium" in mod or "hydrogen" in mod:
+                return {"thinkingConfig": {"thinkingLevel": "LOW"}}
+            if "3-flash" in mod:
+                return {"thinkingConfig": {"thinkingBudget": 0}}
+            return {}
 
         async def _llm_func(
             prompt: str,
@@ -568,12 +794,6 @@ class KnowledgeVaultIndex:
                 role = "model" if msg.get("role") == "assistant" else "user"
                 contents.append({"role": role, "parts": [{"text": str(msg.get("content", ""))}]})
             contents.append({"role": "user", "parts": [{"text": prompt}]})
-            base_payload: dict[str, Any] = {
-                "contents": contents,
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048},
-            }
-            if system_prompt:
-                base_payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
             def _sync_call() -> str:
                 with self._thread_guard:
@@ -589,36 +809,54 @@ class KnowledgeVaultIndex:
                             pairs.append((c_idx, creds[c_idx], m))
 
                 last_code = -1
-                with httpx.Client(timeout=45.0) as client:
+                with httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
                     for c_idx, cred, mod in pairs:
+                        payload: dict[str, Any] = {
+                            "contents": contents,
+                            "generationConfig": {
+                                "temperature": 0.1,
+                                "maxOutputTokens": 6144,
+                                **_thinking_for_model(mod),
+                            },
+                        }
+                        if system_prompt:
+                            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
                         url = f"{base}/models/{mod}:generateContent"
-                        for attempt in range(3):
-                            resp = client.post(
-                                url,
-                                headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
-                                json=base_payload,
-                            )
-                            last_code = resp.status_code
-                            if resp.status_code == 200:
-                                cands = resp.json().get("candidates", [])
-                                if not cands:
-                                    return ""
-                                parts = cands[0].get("content", {}).get("parts", [])
-                                return "".join(p.get("text", "") for p in parts if "text" in p)
-                            if resp.status_code == 429:
-                                if "PerDay" in resp.text:
-                                    self._daily_exhausted_llm_pairs.add((c_idx, mod))
+                        for attempt in range(4):
+                            try:
+                                resp = client.post(
+                                    url,
+                                    headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
+                                    json=payload,
+                                )
+                                last_code = resp.status_code
+                                if resp.status_code == 200:
+                                    cands = resp.json().get("candidates", [])
+                                    if not cands:
+                                        return ""
+                                    parts = cands[0].get("content", {}).get("parts", [])
+                                    return "".join(
+                                        p.get("text", "") for p in parts if "text" in p and not p.get("thought")
+                                    )
+                                if resp.status_code == 429:
+                                    if "PerDay" in resp.text:
+                                        self._daily_exhausted_llm_pairs.add((c_idx, mod))
+                                        break
+                                    if attempt < 3:
+                                        time.sleep(2.5 * (attempt + 1))
+                                        continue
                                     break
+                                if resp.status_code in {500, 502, 503, 504}:
+                                    if attempt < 3:
+                                        time.sleep(1.5 * (attempt + 1))
+                                        continue
+                                    break
+                                break
+                            except Exception:
                                 if attempt < 2:
-                                    time.sleep(3.2 * (attempt + 1))
+                                    time.sleep(1.5)
                                     continue
                                 break
-                            if resp.status_code in {500, 502, 503, 504}:
-                                if attempt < 2:
-                                    time.sleep(1.8 * (attempt + 1))
-                                    continue
-                                break
-                            break
                 raise RuntimeError(f"LightRAG LLM HTTP {last_code}")
 
             return await asyncio.to_thread(_sync_call)
@@ -630,7 +868,7 @@ class KnowledgeVaultIndex:
         import numpy as np
         from lightrag.utils import EmbeddingFunc
 
-        dim = self.settings.embedding_dim
+        dim = self.embedder.effective_dim
 
         async def _embed_fn(texts: list[str]) -> Any:
             def _sync_embed() -> Any:
@@ -676,16 +914,22 @@ class KnowledgeVaultIndex:
 
         work_dir = self.index_root / "lightrag"
         work_dir.mkdir(parents=True, exist_ok=True)
-        full_docs_kv = work_dir / workspace / "kv_store_full_docs.json"
+        ws_dir = work_dir / workspace
+        full_docs_kv = ws_dir / "kv_store_full_docs.json"
+        graph_path = ws_dir / "graph_chunk_entity_relation.graphml"
 
         async with async_lock:
             with thread_lock:
                 existing_ids: set[str] = set()
-                if full_docs_kv.is_file():
+                if full_docs_kv.is_file() and graph_path.is_file():
                     try:
                         existing_ids = set(json.loads(full_docs_kv.read_text(encoding="utf-8")).keys())
                     except Exception:
                         existing_ids = set()
+                elif ws_dir.is_dir():
+                    import shutil
+
+                    shutil.rmtree(ws_dir, ignore_errors=True)
 
                 to_insert = [d for d in docs if d.doc_id not in existing_ids]
                 if to_insert:
@@ -697,8 +941,8 @@ class KnowledgeVaultIndex:
                         embedding_func=self._make_lightrag_embed_func(),
                         chunk_token_size=1200,
                         enable_llm_cache=False,
-                        llm_model_max_async=2,
-                        embedding_func_max_async=2,
+                        llm_model_max_async=1,
+                        embedding_func_max_async=1,
                     )
                     await rag.initialize_storages()
                     try:
@@ -709,7 +953,6 @@ class KnowledgeVaultIndex:
                     finally:
                         await rag.finalize_storages()
 
-                graph_path = work_dir / workspace / "graph_chunk_entity_relation.graphml"
                 nodes = 0
                 edges = 0
                 if graph_path.is_file():
@@ -727,6 +970,34 @@ class KnowledgeVaultIndex:
                     "graph_edges": edges,
                 }
 
+    @staticmethod
+    def _extract_query_keywords_for_lightrag(query: str) -> tuple[list[str], list[str]]:
+        """Derive deterministic `hl_keywords` & `ll_keywords` for LightRAG hybrid graph traversal
+        so `rag.aquery` traverses `entities_vdb` + `relationships_vdb` without burning redundant LLM calls."""
+        clauses = [
+            c.strip()
+            for c in re.split(r"[，。！？、；：\s/（）()“”\"'？?！!]+", query)
+            if len(c.strip()) >= 2
+        ]
+        hl_kw = [c[:16] for c in clauses[:4]] or [query[:20]]
+
+        sub_tokens: list[str] = []
+        for token in re.findall(r"[A-Za-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}", query):
+            if re.match(r"^[A-Za-z0-9_-]+$", token):
+                sub_tokens.append(token)
+            else:
+                for piece in re.split(r"[的了和与把被让给怎么如何为什么在是就都也还又或及对向从到]", token):
+                    p = piece.strip()
+                    if 2 <= len(p) <= 6:
+                        sub_tokens.append(p)
+                    elif len(p) > 6:
+                        for step in range(0, min(len(p) - 1, 9), 3):
+                            seg = p[step : step + 4]
+                            if len(seg) >= 2:
+                                sub_tokens.append(seg)
+        dedup_ll = list(dict.fromkeys(sub_tokens))[:7] or hl_kw
+        return hl_kw, dedup_ll
+
     async def _query_lightrag_workspace_async(
         self,
         pack_id: str,
@@ -743,6 +1014,7 @@ class KnowledgeVaultIndex:
         if not graph_path.is_file():
             return {}
 
+        hl_kw, ll_kw = self._extract_query_keywords_for_lightrag(query)
         async_lock = self._get_async_lock(workspace)
         async with async_lock:
             rag = LightRAG(
@@ -752,8 +1024,8 @@ class KnowledgeVaultIndex:
                 embedding_func=self._make_lightrag_embed_func(),
                 chunk_token_size=1200,
                 enable_llm_cache=False,
-                llm_model_max_async=2,
-                embedding_func_max_async=2,
+                llm_model_max_async=1,
+                embedding_func_max_async=1,
             )
             await rag.initialize_storages()
             try:
@@ -765,6 +1037,8 @@ class KnowledgeVaultIndex:
                         only_need_context=True,
                         top_k=5,
                         chunk_top_k=5,
+                        hl_keywords=hl_kw,
+                        ll_keywords=ll_kw,
                         enable_rerank=False,
                     ),
                 )
@@ -850,6 +1124,8 @@ class KnowledgeVaultIndex:
 
         candidates: list[HydratedKnowledgeHit] = []
         backend_used = active_mode
+        saw_lightrag_hybrid = False
+        saw_dense = False
 
         # Precompute query embedding once across target workspaces when dense/LightRAG is active
         q_vec: list[float] | None = None
@@ -892,7 +1168,7 @@ class KnowledgeVaultIndex:
                         / ws
                         / "graph_chunk_entity_relation.graphml"
                     )
-                    if graph_file.is_file() and self.settings.effective_gemini_director_key:
+                    if graph_file.is_file() and self.embedder.is_configured:
                         try:
                             graph_cues_map = self._run_coro_sync(
                                 self._query_lightrag_workspace_async(
@@ -906,9 +1182,17 @@ class KnowledgeVaultIndex:
                             graph_cues_map = {}
 
                 if vec_map:
-                    backend_used = (
+                    saw_dense = True
+                    if graph_cues_map:
+                        saw_lightrag_hybrid = True
+                    cat_backend = (
                         "lightrag_hybrid_mrl"
                         if graph_cues_map
+                        else ("lightrag_dense_mrl" if active_mode == "lightrag" else "dense_mrl")
+                    )
+                    backend_used = (
+                        "lightrag_hybrid_mrl"
+                        if saw_lightrag_hybrid
                         else ("lightrag_dense_mrl" if active_mode == "lightrag" else "dense_mrl")
                     )
                     for doc in docs:
@@ -928,14 +1212,15 @@ class KnowledgeVaultIndex:
                                 category=cat,
                                 doc_id=doc.doc_id,
                                 raw_score=raw_score,
-                                backend_label=backend_used,
+                                backend_label=cat_backend,
                                 cues=cues,
                             )
                         )
                     continue
 
             # Pure-stdlib SQLite FTS5 + structural isomorphism retrieval
-            backend_used = "sqlite_fts5"
+            if not saw_dense:
+                backend_used = "sqlite_fts5"
             for doc_id, (fts_score, cues) in fts_hits.items():
                 candidates.append(
                     self._hydrate_hit(
@@ -961,7 +1246,7 @@ class KnowledgeVaultIndex:
             embedding_model=(
                 "sqlite_fts5_cjk_bigram"
                 if backend_used.startswith("sqlite_fts5")
-                else f"{self.settings.embedding_model} ({self.settings.embedding_dim}d MRL L2)"
+                else f"{self.embedder.active_model_name} ({self.embedder.effective_dim}d MRL L2)"
             ),
             latency_ms=elapsed_ms,
             top_k=top_k,

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.knowledge.lightrag_index import (
     KnowledgeVaultIndex,
+    PluggableEmbeddingClient,
     l2_normalize_vector_py,
 )
 from app.main import create_app
@@ -203,20 +204,31 @@ def test_stage2_rest_endpoints_pack_isolation_hydration_and_topic_generation(tmp
         assert fb_res.json()["win_score"] > 1.5
 
         # 6. Topic slate generation for Pack 1 vs Pack 2 creates playable episodes in DAG
+        # Regression check (QA BLOCKER-3): even when generation_round >= 1, an explicit seed_topic
+        # MUST keep the highest-ranked retrieved hardware-quoting doc as Proposal #1 (zero stall-credit mismatch!)
         gen_ent = client.post(
             "/api/v1/topics/generate",
-            json={"pack_id": "fde_enterprise", "seed_topic": "五金厂非标急单报价慢丢单", "count": 3},
+            json={
+                "pack_id": "fde_enterprise",
+                "seed_topic": "五金厂非标急件核价慢三天丢单怎么算账",
+                "count": 3,
+                "generation_round": 2,
+            },
         )
         assert gen_ent.status_code == 200
         ent_slates = gen_ent.json()["proposals"]
         assert len(ent_slates) == 3
         assert all(s["pack_id"] == "fde_enterprise" for s in ent_slates)
+        assert "kb_ent_viral_002_hardware_quote" in ent_slates[0]["cited_doc_ids"]
+        assert "熟客口头赊账" not in ent_slates[0]["title"]
 
-        # Generated episode can immediately be loaded in Script stage!
+        # Generated episode can immediately be loaded in Script stage with matching hardware-quoting beats!
         first_ep_id = ent_slates[0]["episode_id"]
         ep_detail = client.get(f"/api/v1/episodes/{first_ep_id}")
         assert ep_detail.status_code == 200
-        assert len(ep_detail.json()["episode"]["beats"]) == 4
+        beats_loaded = ep_detail.json()["episode"]["beats"]
+        assert len(beats_loaded) == 4
+        assert "五金" in beats_loaded[0]["spoken_text"]
 
         gen_pm = client.post(
             "/api/v1/topics/generate",
@@ -245,3 +257,69 @@ def test_stage2_rest_endpoints_pack_isolation_hydration_and_topic_generation(tmp
             json={"platform": "bilibili", "mode": "hotlist"},
         )
         assert bili_res.status_code == 422
+
+
+def test_bailian_domestic_first_batch10_l2_and_dedup_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_dash_cred = "sk" + "-" + "ws" + "-" + "v1.UnitTestBailian123456.AbCdEfGhIjKl7890"
+    user_env = tmp_path / ".mediapilot" / ".env"
+    user_env.parent.mkdir(parents=True, exist_ok=True)
+    user_env.write_text(f"DASHSCOPE_API_KEY={fake_dash_cred}\n", encoding="utf-8")
+
+    proj_env = tmp_path / "project.env"
+    proj_env.write_text(
+        "EMBEDDING_PROVIDER=auto\nDASHSCOPE_API_KEY=your_key_here\nBAILIAN_API_KEY=your_key_here\n",
+        encoding="utf-8",
+    )
+
+    cfg = Settings.from_env(environ={}, user_env_path=user_env, project_env_path=proj_env)
+    assert cfg.embedding_provider == "bailian"
+    assert cfg.embedding_model == "text-embedding-v4"
+    assert cfg.embedding_dim == 1024
+    assert cfg.effective_bailian_api_key == fake_dash_cred
+
+    live_cfg = Settings(
+        data_dir=tmp_path / "runtime_data",
+        bailian_api_key=fake_dash_cred,
+        embedding_provider="bailian",
+        embedding_model="text-embedding-v4",
+        embedding_dim=1024,
+        offline_mode=False,
+        allow_live_network_llm=True,
+    )
+    emb_client = PluggableEmbeddingClient(live_cfg, cache_dir=tmp_path / "dedup_cache")
+
+    recorded_batches: list[dict[str, object]] = []
+
+    def _fake_post_retry(url: str, *, headers: dict[str, str], payload: dict[str, object], retries: int = 3) -> dict[str, object]:
+        assert url == "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings"
+        assert headers["Authorization"] == f"Bearer {fake_dash_cred}"
+        assert payload["model"] == "text-embedding-v4"
+        assert payload["dimensions"] == 1024
+        batch_inputs = list(payload["input"])  # type: ignore[arg-type]
+        assert len(batch_inputs) <= 10
+        recorded_batches.append({"size": len(batch_inputs), "inputs": batch_inputs})
+        return {
+            "data": [
+                {"index": idx, "embedding": [3.0, 4.0] + [0.0] * 1022}
+                for idx, _ in enumerate(batch_inputs)
+            ]
+        }
+
+    monkeypatch.setattr(emb_client, "_post_with_retry", _fake_post_retry)
+
+    # 25 unique strings -> split strictly into 3 HTTP batches of [10, 10, 5]
+    sample_inputs = [f"五金厂报价与外贸水单核对样本-{i:02d}" for i in range(25)]
+    vecs = emb_client.embed_texts(sample_inputs)
+    assert len(vecs) == 25
+    assert [b["size"] for b in recorded_batches] == [10, 10, 5]
+    assert math.isclose(vecs[0][0], 0.6, rel_tol=1e-6)
+    assert math.isclose(vecs[0][1], 0.8, rel_tol=1e-6)
+    assert math.isclose(sum(v * v for v in vecs[0]), 1.0, rel_tol=1e-6)
+
+    # Second call with identical strings + fresh instance sharing disk dedup cache -> 0 new HTTP calls!
+    emb_client_reloaded = PluggableEmbeddingClient(live_cfg, cache_dir=tmp_path / "dedup_cache")
+    monkeypatch.setattr(emb_client_reloaded, "_post_with_retry", _fake_post_retry)
+    vecs_cached = emb_client_reloaded.embed_texts(sample_inputs[:12])
+    assert len(vecs_cached) == 12
+    assert len(recorded_batches) == 3
+    assert vecs_cached[0] == vecs[0]

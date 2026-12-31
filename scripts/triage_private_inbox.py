@@ -122,8 +122,6 @@ def run_private_triage_and_probe(
             knowledge_dir_override=work_root,
             offline_mode=False,
             allow_live_network_llm=True,
-            embedding_provider="gemini",
-            embedding_model="gemini-embedding-2",
             ammo_backend="lightrag",
         )
         probe_index = KnowledgeVaultIndex(

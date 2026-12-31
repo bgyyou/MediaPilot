@@ -287,7 +287,9 @@ class TopicSlateGenerator:
         if not ordered_docs and ledgers:
             ordered_docs = list(ledgers)
 
-        if ordered_docs and generation_round > 0:
+        # Only rotate across pack scripts when clicking "换一批选题" without a user-specified seed_topic!
+        # When the creator enters an explicit seed_topic, keep top retrieved matches at #1.
+        if ordered_docs and generation_round > 0 and not seed_topic:
             shift = (generation_round * count) % len(ordered_docs)
             ordered_docs = ordered_docs[shift:] + ordered_docs[:shift]
 
@@ -455,7 +457,12 @@ class TopicSlateGenerator:
         )
 
         raw_json = self._call_gemini_json(system_prompt=system_prompt, user_prompt=user_prompt)
-        slates = raw_json.get("slates", [])
+        if isinstance(raw_json, list):
+            slates = raw_json
+        elif isinstance(raw_json, dict):
+            slates = raw_json.get("slates") or raw_json.get("proposals") or []
+        else:
+            slates = []
         if not isinstance(slates, list) or not slates:
             raise RuntimeError("Gemini returned empty slates array")
 
@@ -551,6 +558,13 @@ class TopicSlateGenerator:
             self.settings.llm_lite_model,
             "gemini-3.1-flash-lite",
             "gemini-3.1-flash-lite-preview",
+            "gemma-4-26b-a4b-it",
+            "gemma-4-31b-it",
+            "gemini-robotics-er-2-preview",
+            "gemini-helium",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-4-helium",
             "gemini-3.8-flash",
             "gemini-3.7-flash",
         ):
@@ -559,53 +573,72 @@ class TopicSlateGenerator:
 
         base = self.settings.gemini_api_base.rstrip("/")
         last_err = "no credentials"
-        with httpx.Client(timeout=httpx.Timeout(35.0, connect=8.0)) as client:
-            for cred_idx, cred in enumerate(creds):
-                for model in models:
+        with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            for model in models:
+                for cred_idx, cred in enumerate(creds):
                     if (cred_idx, model) in self._daily_exhausted:
                         continue
                     thinking_cfg: dict[str, Any] = (
                         {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
-                        if any(t in model for t in ("3.1-", "3.5-"))
-                        else ({"thinkingConfig": {"thinkingBudget": 0}} if "3-flash" in model else {})
+                        if any(t in model for t in ("3.1-", "3.5-", "3.6-", "3.7-", "3.8-", "gemma-4-", "robotics"))
+                        else (
+                            {"thinkingConfig": {"thinkingLevel": "LOW"}}
+                            if ("helium" in model or "hydrogen" in model)
+                            else ({"thinkingConfig": {"thinkingBudget": 0}} if "3-flash" in model else {})
+                        )
                     )
                     payload = {
                         "systemInstruction": {"parts": [{"text": system_prompt}]},
                         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
                         "generationConfig": {
                             "temperature": 0.35,
-                            "maxOutputTokens": 2048,
+                            "maxOutputTokens": 4096,
                             "responseMimeType": "application/json",
                             **thinking_cfg,
                         },
                     }
                     url = f"{base}/models/{model}:generateContent"
-                    for attempt in range(3):
-                        resp = client.post(
-                            url,
-                            headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
-                            json=payload,
-                        )
-                        if resp.status_code == 429:
-                            if "PerDay" in resp.text:
-                                self._daily_exhausted.add((cred_idx, model))
+                    for attempt in range(4):
+                        try:
+                            resp = client.post(
+                                url,
+                                headers={"x-goog-api-key": cred, "Content-Type": "application/json"},
+                                json=payload,
+                            )
+                            if resp.status_code == 429:
+                                if "PerDay" in resp.text:
+                                    self._daily_exhausted.add((cred_idx, model))
+                                    last_err = f"429 PerDay on {model}"
+                                    break
+                                time.sleep(2.5 * (attempt + 1))
+                                continue
+                            if resp.status_code in {500, 502, 503, 504}:
+                                last_err = f"HTTP {resp.status_code} on {model}"
+                                if attempt < 3:
+                                    time.sleep(1.5 * (attempt + 1))
+                                    continue
                                 break
-                            time.sleep(2.5 * (attempt + 1))
-                            continue
-                        if resp.status_code in {500, 502, 503, 504} and attempt < 2:
-                            time.sleep(1.8 * (attempt + 1))
-                            continue
-                        if resp.status_code != 200:
-                            last_err = f"HTTP {resp.status_code} on {model}"
+                            if resp.status_code != 200:
+                                last_err = f"HTTP {resp.status_code} on {model}"
+                                break
+                            parts = (
+                                resp.json()
+                                .get("candidates", [{}])[0]
+                                .get("content", {})
+                                .get("parts", [])
+                            )
+                            text = "".join(
+                                p.get("text", "") for p in parts if "text" in p and not p.get("thought")
+                            ).strip()
+                            if text.startswith("```"):
+                                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+                            return json.loads(text)
+                        except Exception as exc:
+                            last_err = f"{type(exc).__name__} on {model}"
+                            if attempt < 1:
+                                time.sleep(1.5)
+                                continue
                             break
-                        parts = (
-                            resp.json()
-                            .get("candidates", [{}])[0]
-                            .get("content", {})
-                            .get("parts", [])
-                        )
-                        text = "".join(p.get("text", "") for p in parts if "text" in p).strip()
-                        return json.loads(text)
         raise RuntimeError(f"Gemini JSON topic generation failed: {last_err}")
 
     @staticmethod

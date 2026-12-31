@@ -254,3 +254,49 @@ def test_triage_gate_filters_noise_and_prevents_dev_jargon_polluting_boss_pack(t
     assert sanitized["packs"]["fde_enterprise"]["triaged_doc_count"] == 1
     assert sanitized["packs"]["fde_enterprise"]["all_sha256_untruncated"] is True
     assert "syn_005" not in str(sanitized["packs"])
+
+
+def test_triage_zero_enterprise_score_rag_interview_skill_github_never_enters_boss_pack(tmp_path: Path) -> None:
+    """Regression test for QA BLOCKER-1: items with enterprise_hits == 0 and frontier_pm >= 1
+    (RAG interview, Skill tutorial, GitHub weekly, Pre-train/Post-train talk, VibeCoding)
+    MUST route to `fde_frontier_ai_pm` and NEVER fall into `fde_enterprise`."""
+    store = ParentStore(tmp_path / "packs_reg")
+    mgr = DomainPackManager(store)
+    triage = ViralBatchTriageEngine(store, mgr)
+
+    edge_batch = [
+        {
+            "id": "reg_rag_interview",
+            "title": "AI Agent面试：RAG调优六连问",
+            "caption": "今天梳理一下面试官最爱追问的企业级 RAG 调优六连问：当 PDF 表格跨页切块丢失表头语义时，如何评估召回精度与重排延迟之间的工程折中方案。",
+        },
+        {
+            "id": "reg_skill_tutorial",
+            "title": "一天怒写两万行代码！这究竟是个什么神仙skill？",
+            "caption": "大多数开发者还不清楚一个标准 skill 文件目录里应该放哪些触发描述和脚本约束，今天手把手演示如何把重复编码工作封装成可复用技能包。",
+        },
+        {
+            "id": "reg_github_weekly",
+            "title": "Github一周热点：超轻量的本地自动化助手",
+            "caption": "本期开源周报盘点近期星标飙升的轻量级本地开发工具链，支持纯命令行快速接入自定义工作流编排与消息推送，部署配置不到十分钟。",
+        },
+        {
+            "id": "reg_pretrain_talk",
+            "title": "大模型研究员深度访谈：AI范式巨变",
+            "caption": "从 Pre-train 预训练扩展定律走向 Post-train 强化推理范式，研发团队的人才结构与评测基准正在经历彻底重构，算法架构师该如何应对。",
+        },
+        {
+            "id": "reg_meituan_2nd_round",
+            "title": "大厂AI应用开发二面复盘",
+            "caption": "二面面试重点非常集中，面试官不再泛泛追问概念定义，而是直接给一道线上长上下文延迟抖动的真实故障题，考察状态裁剪与评测归因思路。",
+        },
+    ]
+
+    report = triage.triage_batch(edge_batch, persist=True)
+    assert report.persisted_counts.get("fde_enterprise", 0) == 0, (
+        f"Developer/interview/RAG/Skill items leaked into fde_enterprise: {report.decisions}"
+    )
+    assert report.persisted_counts.get("fde_frontier_ai_pm", 0) == 5
+    for dec in report.decisions:
+        assert dec.bucket == "fde_frontier_ai_pm"
+

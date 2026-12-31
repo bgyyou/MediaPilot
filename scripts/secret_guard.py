@@ -25,6 +25,7 @@ from typing import Iterable, Sequence
 
 # Constructed dynamically so this scanner file never embeds raw trigger literals.
 _P_OPENAI = "sk" + "-"
+_P_BAILIAN_WS = "sk" + "-" + "ws" + "-"
 _P_GOOGLE = "AI" + "za"
 _P_GOOGLE_AQ = "A" + "Q."
 _P_GH_PAT = "gh" + "p_"
@@ -56,6 +57,11 @@ class Rule:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule(
+        "secret.bailian_ws_key",
+        "Potential Alibaba Cloud Bailian / DashScope API key (sk-ws- prefix)",
+        re.compile(rf"\b{re.escape(_P_BAILIAN_WS)}[A-Za-z0-9._-]{{24,}}(?:\b|(?![A-Za-z0-9._-]))"),
+    ),
     Rule(
         "secret.openai_key",
         "Potential OpenAI/Anthropic API key",

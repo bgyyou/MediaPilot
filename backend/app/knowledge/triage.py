@@ -88,6 +88,8 @@ _ENTERTAINMENT_NOISE_CATEGORIES: set[str] = {
 _ENTERTAINMENT_NOISE_KEYWORDS: tuple[str, ...] = (
     "影视解说",
     "情感语录",
+    "ai漫剧",
+    "漫剧",
     "电竞比赛",
     "王者荣耀",
     "英雄联盟",
@@ -117,13 +119,23 @@ _DEV_TECH_VETO_TERMS: tuple[str, ...] = (
     "mcp",
     "codex",
     "claude code",
+    "claudecode",
     "cursor",
     "langchain",
     "langgraph",
     "llamaindex",
     "lightrag",
     "graphrag",
+    "rag",
+    "skill",
+    "github",
+    "github开源",
+    "git仓库",
     "fine-tune",
+    "pre-train",
+    "post-train",
+    "预训练",
+    "后训练",
     "lora",
     "vllm",
     "ollama",
@@ -133,18 +145,33 @@ _DEV_TECH_VETO_TERMS: tuple[str, ...] = (
     "embedding",
     "rerank",
     "prompt engineering",
+    "prompt",
     "提示词工程",
     "产品经理面试",
+    "面试官",
+    "二面",
+    "一面",
+    "ai面试",
     "ai产品经理",
     "ai pm",
+    "大厂ai",
     "multi-agent",
     "多智能体框架",
     "sdk",
-    "github开源",
-    "git仓库",
+    "写代码",
+    "两万行代码",
     "代码生成",
     "web coding",
     "vibe coding",
+    "vibecoding",
+    "loopengineering",
+    "hermes",
+    "clawdbot",
+    "openclaw",
+    "anthropic",
+    "浏览器自动化",
+    "云服务器",
+    "自动部署",
     "benchmark跑分",
     "评测集构建",
     "palantir",
@@ -154,18 +181,19 @@ _FRONTIER_PM_SOFT_TERMS: tuple[str, ...] = (
     "岗位定义",
     "职业转型",
     "面试真题",
+    "面试",
     "产品经理",
     "agent框架",
     "知识图谱",
     "模型对比",
     "工作流编排",
-    "skill",
-    "rag",
     "评测",
     "架构师",
     "技术栈",
     "研发团队",
     "硅谷",
+    "ai范式",
+    "算力设备",
 )
 
 # Enterprise landing & boss ROI accounting signals (`fde_enterprise`)
@@ -175,6 +203,7 @@ _ENTERPRISE_BOSS_TERMS: tuple[str, ...] = (
     "厂长",
     "董事长",
     "创始人",
+    "总经理",
     "制造业",
     "工厂",
     "车间",
@@ -214,8 +243,6 @@ _ENTERPRISE_BOSS_TERMS: tuple[str, ...] = (
     "传统企业",
     "中小企业",
     "年产值",
-    "百亿",
-    "千万",
     "erp",
     "mes",
     "crm",
@@ -223,6 +250,21 @@ _ENTERPRISE_BOSS_TERMS: tuple[str, ...] = (
     "医美",
     "电商公司",
     "教育集团",
+)
+
+_AI_OR_FDE_DOMAIN_ANCHORS: tuple[str, ...] = (
+    "ai",
+    "fde",
+    "智能",
+    "数字化",
+    "自动化",
+    "agent",
+    "工作流",
+    "大模型",
+    "知识库",
+    "系统",
+    "定制交付",
+    "驻场",
 )
 
 
@@ -412,8 +454,9 @@ class ViralBatchTriageEngine:
         ent_hits = _count_term_hits(combined_signal_text, _ENTERTAINMENT_NOISE_KEYWORDS)
         boss_hits_pre = _count_term_hits(combined_signal_text, _ENTERPRISE_BOSS_TERMS)
         dev_hits_pre = _count_term_hits(combined_signal_text, _DEV_TECH_VETO_TERMS)
-        if (raw_cat in _ENTERTAINMENT_NOISE_CATEGORIES or ent_hits >= 1) and (
-            boss_hits_pre == 0 and dev_hits_pre == 0
+        if ("ai漫剧" in combined_signal_text or "漫剧新赛道" in combined_signal_text) or (
+            (raw_cat in _ENTERTAINMENT_NOISE_CATEGORIES or ent_hits >= 1)
+            and (boss_hits_pre == 0 and dev_hits_pre == 0)
         ):
             reason = "off_topic_entertainment_or_lifestyle"
             return (
@@ -513,9 +556,13 @@ class ViralBatchTriageEngine:
             dev_veto_hits += 1
 
         frontier_total = dev_veto_hits * 2 + pm_soft_hits
+        has_domain_anchor = any(a in combined_signal_text for a in _AI_OR_FDE_DOMAIN_ANCHORS)
 
-        # Require at least minimal domain relevance to enter either pack
-        if enterprise_hits == 0 and frontier_total == 0 and raw_cat not in {"FDE 与企业服务", "FDE与企业服务", "AI 变现 / 创业", "AI 行业观察"}:
+        # Require genuine AI / FDE / enterprise automation domain relevance to enter either pack
+        if (
+            (enterprise_hits == 0 and frontier_total == 0)
+            or (not has_domain_anchor and raw_cat is None and enterprise_hits < 3 and frontier_total == 0)
+        ) and raw_cat not in {"FDE 与企业服务", "FDE与企业服务", "AI 变现 / 创业", "AI 行业观察"}:
             reason = "unrelated_domain_topic"
             return (
                 TriageDecision(
@@ -537,15 +584,19 @@ class ViralBatchTriageEngine:
                 ),
             )
 
-        # Hard protection rule: never let programmer tech popularization or AI-PM career/framework
-        # talks pollute `fde_enterprise` (the boss customer-acquisition primary vault)!
+        # Hard protection rule: NEVER allow `enterprise_hits == 0` items or `frontier_total > enterprise_hits`
+        # developer/RAG/Skill/GitHub/interview/AI-PM posts to pollute `fde_enterprise`!
         if (
             raw_cat in _FRONTIER_PM_CATEGORIES
             or dev_veto_hits >= 2
             or (dev_veto_hits >= 1 and enterprise_hits < 4)
-            or (frontier_total > enterprise_hits and frontier_total >= 2)
+            or frontier_total > enterprise_hits
+            or (enterprise_hits == 0 and frontier_total >= 1)
         ):
             target_pack: Literal["fde_enterprise", "fde_frontier_ai_pm"] = "fde_frontier_ai_pm"
+        elif enterprise_hits == 0:
+            # Uncategorized general AI industry observation with zero enterprise/boss signals belongs in Pack 2
+            target_pack = "fde_frontier_ai_pm"
         else:
             target_pack = "fde_enterprise"
 

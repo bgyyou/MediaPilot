@@ -173,11 +173,63 @@ class Settings:
             user_env_path=user_env_path,
             project_env_path=project_env_path,
         )
-        raw_dim = env.get("EMBEDDING_DIM", "3072").strip()
-        try:
-            embedding_dim = max(64, int(raw_dim))
-        except ValueError:
-            embedding_dim = 3072
+        raw_bailian = env.get("BAILIAN_API_KEY", "").strip()
+        raw_dashscope = env.get("DASHSCOPE_API_KEY", "").strip()
+        bailian_cred = (
+            raw_bailian
+            if _is_real_secret(raw_bailian)
+            else (
+                raw_dashscope
+                if _is_real_secret(raw_dashscope)
+                else (raw_bailian or raw_dashscope)
+            )
+        )
+        silicon_cred = env.get("SILICONFLOW_API_KEY", "").strip()
+
+        raw_emb_prov = env.get("EMBEDDING_PROVIDER", "").strip().lower()
+        if raw_emb_prov in {"", "auto"}:
+            if _is_real_secret(bailian_cred):
+                resolved_emb_prov = "bailian"
+            elif _is_real_secret(silicon_cred):
+                resolved_emb_prov = "siliconflow"
+            else:
+                resolved_emb_prov = "gemini"
+        elif raw_emb_prov in {"bailian", "dashscope"}:
+            resolved_emb_prov = "bailian"
+        else:
+            resolved_emb_prov = raw_emb_prov
+
+        raw_emb_model = env.get("EMBEDDING_MODEL", "").strip()
+        if resolved_emb_prov == "bailian":
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "gemini" not in raw_emb_model.lower())
+                else "text-embedding-v4"
+            )
+        elif resolved_emb_prov == "siliconflow":
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "gemini" not in raw_emb_model.lower())
+                else "BAAI/bge-m3"
+            )
+        else:
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "text-embedding-v" not in raw_emb_model.lower())
+                else "gemini-embedding-2"
+            )
+
+        default_dim = 1024 if resolved_emb_prov in {"bailian", "siliconflow"} else 3072
+        raw_dim = env.get("EMBEDDING_DIM", "").strip()
+        if raw_dim:
+            try:
+                embedding_dim = max(64, int(raw_dim))
+            except ValueError:
+                embedding_dim = default_dim
+        else:
+            embedding_dim = default_dim
+        if resolved_emb_prov == "bailian" and embedding_dim not in {64, 128, 256, 512, 768, 1024, 1536, 2048}:
+            embedding_dim = 1024
 
         origins = tuple(
             origin.strip()
@@ -221,11 +273,11 @@ class Settings:
             gemini_director_api_key=env.get("GEMINI_DIRECTOR_API_KEY", "").strip(),
             gemini_embedding_api_key=env.get("GEMINI_EMBEDDING_API_KEY", "").strip(),
             llm_api_key=env.get("LLM_API_KEY", "").strip(),
-            bailian_api_key=env.get("BAILIAN_API_KEY", env.get("DASHSCOPE_API_KEY", "")).strip(),
-            siliconflow_api_key=env.get("SILICONFLOW_API_KEY", "").strip(),
+            bailian_api_key=bailian_cred,
+            siliconflow_api_key=silicon_cred,
             hf_token=env.get("HF_TOKEN", "").strip(),
-            embedding_provider=env.get("EMBEDDING_PROVIDER", "gemini").strip() or "gemini",
-            embedding_model=env.get("EMBEDDING_MODEL", "gemini-embedding-2").strip() or "gemini-embedding-2",
+            embedding_provider=resolved_emb_prov,
+            embedding_model=resolved_emb_model,
             embedding_dim=embedding_dim,
             ammo_backend=env.get("AMMO_BACKEND", "auto").strip().lower() or "auto",
             dailyhot_base_url=env.get("DAILYHOT_BASE_URL", "http://127.0.0.1:6688").strip() or "http://127.0.0.1:6688",
@@ -275,11 +327,21 @@ class Settings:
         return ""
 
     @property
+    def effective_bailian_api_key(self) -> str:
+        return self.bailian_api_key.strip() if _is_real_secret(self.bailian_api_key) else ""
+
+    @property
+    def effective_siliconflow_api_key(self) -> str:
+        return self.siliconflow_api_key.strip() if _is_real_secret(self.siliconflow_api_key) else ""
+
+    @property
     def has_configured_key(self) -> bool:
         return (
             bool(self.effective_gemini_director_key)
             or _is_real_secret(self.gemini_embedding_api_key)
             or _is_real_secret(self.llm_api_key)
+            or bool(self.effective_bailian_api_key)
+            or bool(self.effective_siliconflow_api_key)
         )
 
     @property
