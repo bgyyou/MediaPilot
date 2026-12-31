@@ -31,7 +31,7 @@
 - **双模式强制门禁**：`--mode stub`（零网络确定性基准）必须接入 `pytest` 与 `.github/workflows/ci.yml` 每次提交必跑；`--mode live`（仅在内存中从仓库外 `~/.mediapilot/.env` 读取密钥调真实模型，严禁打印或落盘任何 Key/本机路径）作为阶段准入实测必验项。
 - **分阶段硬性量化红线**：
   1. **Stage 1（4 层强意图与焦点消歧门禁）**：禁止向模型透传答案提示（`resolved_anchor_hint`），同时汇报护栏前 `raw_llm`（定位 **`>= 90%`**、防越权 **`>= 95%`**）与护栏后 `guarded`（目标镜头定位准确率 **`>= 95%`**、爆炸半径防越权率 **`>= 98%`**、三档总体准确率 **`>= 90%`**），真实模型覆盖率 **`>= 85%`**，端到端 `wall_ms` p95 延迟（stub **`< 50 ms`**，live **`<= 3,500 ms`**），并独立通过 `evals/run_kv_cache_eval.py` 验证多轮 `PilotDirectorSession`（`>= 4,096 tok` 冻结前缀 + 尾部 `load_skill`）前缀哈希恒定与真实隐式缓存命中。
-  2. **Stage 2（整篇 Parent + `LightRAG` 双层检索门禁）**：跨行业痛点/钩子同构召回率 **`>= 85%`**、Parent 整篇原文零截断率 **`100%`**、基于 `delivery_ledger` 交付账本边界的事实忠实度 **`100%`**。
+  2. **Stage 2（多 `Domain Pack` + 整篇 Parent + `LightRAG` 双层检索与清洗分流门禁）**：按「多 `Domain Pack` 四步垂类验证梯队」（Pack 1 `fde_enterprise` 企业落地与老板获客 / Pack 2 `fde_frontier_ai_pm` FDE 前沿与 AI 产品经理 / 预留 Pack 3 `hk_insurance` 香港保险强合规 / 预留 Pack 4 `cross_border` 跨境出海）物理隔离；入库经 `triage.py` 清洗分流闸剔除无字幕水贴与跨领域噪音；硬门禁要求 Parent 整篇原文零截断完整性 **`100%`**、跨 Pack 与 `risk_blacklist` 负样本串味污染率 **`0%`**、跨行业 Top-3 结构召回率 **`>= 85%`**、基于 `delivery_ledger` 交付账本边界的事实忠实度 **`100%`**，以及随机交换位置的盲评 A/B RAG Lift（裸写 vs 接库）接库组胜率 **`>= 75%`**。
   3. **Stage 3（老板大白话脚本去 AI 味与风控合规门禁）**：老板口语盲评去 AI 套话达标、《广告法》与平台 `risk_blacklist` 违禁词 **`0` 命中**。
   4. **Stage 3–5（音频与成片视听质量门禁）**：合成语音 ASR 回验字符错误率 **`CER < 3%`**、全域响度 **`-14.0 ± 0.5 LUFS`**、成片与热修拼接处 **`0` 黑帧 / `0` 爆音 / `0` 异常冻帧**、9:16 字幕安全区合规率 **`100%`**。
 
@@ -54,7 +54,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Stage 0** | `feat/stage0-minimal-stage-and-contracts` | `PR #1` | 开源地基对齐 + `Pi` 桥接契约 + A24 极简主舞台改造 + Gemini 封面生图 | 无（立即可开工） | `PASSED` | `66bea30` | `secret_guard` 0 findings（含 `AQ.` 拦截与 `git log -p -n 6` 零泄露）；`pytest` 17/17 PASS；`tsc & vite build` 0 errors；4 张 Gemini WebP（28–87 KB）零乱码；Desktop 1440x900 + Mobile 390x844 独立 Playwright 盲审 0 黑话 / 0 Emoji / 0px 溢出 / `#D9381E` <= 0.14% |
 | **Stage 1** | `feat/stage1-pi-runtime-and-intent` | `PR #2` | `Pi` 扩展底座 + WorkBuddy 记忆 + KV-Cache 安全上下文 + `Session↔CAS` + 4 层意图引擎 | `H-01`, `H-02` | `PASSED` | `303d4ac` | `secret_guard` 0 findings (91 files)；`pytest` 24/24 PASS；`agent_runtime` 6/6 PASS (0 stderr)；`tsc & vite build` 0 errors；35 题 Golden Eval 零透题实测：`stub` 35/35 (`p95=0.07 ms`)、`live` 覆盖率 35/35 (100%) / `raw_llm` 35/35 (100%) / `guarded` 35/35 (100%, 0 护栏介入) / 端到端 `wall_ms` `p50=1078.81 ms, p95=2672.22 ms`；多轮 `PilotDirectorSession` 实测 Turn 3 隐式缓存 `86.7%` (`22,452/25,893 tok`, `936.0 ms`, 前缀 SHA-256 100% 恒定)；420px 抽屉 4 Tab 无裁切且主舞台 0 黑话/0 Emoji/0px 溢出 |
-| **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 五平台（抖/红/视/X/Reddit）双通道采集与选题生成 | `H-03`, `H-03b`（五平台补测） | `NOT_STARTED` | `-` | `-` |
+| **Stage 2** | `feat/stage2-parent-lightrag-vault` | `PR #3` | 整篇 Parent + `LightRAG` 5 类弹药库 + 五平台（抖/红/视/X/Reddit）双通道采集与选题生成 | `H-03`, `H-03b`（五平台补测） | `PASSED` | `a7d1aa0` | `secret_guard` 0 findings (105 files，含 `sk-ws-` 百炼密钥规则与全 diff 零私密数据)；`pytest` 36/36 PASS；`agent_runtime` 7/7 PASS (8 工具字母序、0 stderr)；`tsc & vite build` 0 errors；20 题 RAG 黄金集 + 10 题中性盲评 A/B 实测（`text-embedding-v4` 1024d MRL L2 重建）：Parent 整篇 100% (58/58)、跨 Pack/红线污染 0% (0/20)、跨行业 Top-3 召回 100% (20/20, stub 95%)、账本忠实度 100% (5/5)、盲评 A/B 5A/5B 随机胜率 100% (10/10, 裸写 29.85 → 接库 35.95 / 40, +6.10)、最大 10-gram 重叠 0.00% 且 0 串戏/0 停顿指纹；仓外 668 条重清洗 `fde_enterprise` 40/40 零技术科普污染；Desktop+Mobile 9 张截图 0 黑话/0 Emoji/0px 溢出 |
 | **Stage 3** | `feat/stage3-script-and-expressive-voice` | `PR #4` | 老板大白话脚本工坊（划词直改/气口）+ 开源高情感语音克隆胶囊 | `H-04` | `NOT_STARTED` | `-` | `-` |
 | **Stage 4** | `feat/stage4-visual-factory-and-hyperframes` | `PR #5` | 5 路视觉素材工厂 + 拟人 Computer-Use 真录屏 + HyperFrames 动效引擎 | `H-05`, `H-06`, `H-07` | `NOT_STARTED` | `-` | `-` |
 | **Stage 5** | `feat/stage5-ripple-hotfix-and-critic-gate` | `PR #6` | 成片级联导出 + 单镜定向波纹热修 + 双同步回退 + 独立审片门禁 | `H-08` | `NOT_STARTED` | `-` | `-` |
@@ -92,6 +92,19 @@
 - **Visual & Interactive Checks**: Visually reviewed all 8 Desktop (`1440x900`) & Mobile (`390x844`) Playwright screenshots against `DESIGN.md` v2.0: `0` main-stage engineering jargon hits when drawer is collapsed, `0` Emoji, `0` neon gradients, warm obsidian `#0A0A09`, `0px` horizontal overflow. Confirmed Stage 0 follow-up fix: `420px` Developer Drawer 4-tab bar renders `Telemetry & Critic` cleanly without clipping (`14px` right gap), `Session & CAS` displays live `Pi` branch tree (`fork-hook-b`, `pi_leaf_id`, `1:1 SYNCED`), `Context & Skills` displays both wire-truthful pipeline cards (`Fast Intent Router` + `Director Multi-Turn Session`), and `Memory Raw` confirms dated undo distillation (`- [2026-12-30] 以后别用反问句开头`) persisted to `TASTE_MEMORY.md` & `FLIGHT_LOG.md`.
 - **Boundary & Hygiene Checks**: Confirmed zero Pi kernel fork (`agent_runtime/` pure ESM extension), strict H-01 `node <bundle>/cli.js --mode rpc` spawning (zero `pi.cmd`), `0` `window.electronAPI` / `ipcRenderer` references in `frontend/src/`, no Stage 2+ creep (no LightRAG / TTS / video render / Electron deps), and Helium Round 2 probes (`docs/TOOL_VERIFICATION.md` + 4 probe scripts) cleanly merged.
 - **Residual Risks / Follow-ups**: None blocking Stage 1 (`PR #2`). Note for Stage 2+: Google AI Studio Free Tier enforces a `20 RPD` cap on `gemini-3-flash-preview` (handled cleanly by automatic in-memory cascade to `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`); if higher primary-model volume is needed in Stage 2 `LightRAG` evals, consider enabling billing or pacing tests accordingly.
+
+#### [Stage 2] QA Sign-Off
+- **QA Verdict**: PASS (Round 2 Independent Blind Re-Audit after all 3 Round 1 blocking defects + Bailian `text-embedding-v4` batching & `sk-ws-` secret-guard additions were verified on exact `HEAD = a7d1aa0`)
+- **Branch & HEAD**: `feat/stage2-parent-lightrag-vault` (`a7d1aa0`) · Sign-off branch `qa/stage2-signoff`
+- **Automated Gates**: `python scripts/secret_guard.py` (`0 findings` across `105` tracked files; synthetic dotted `sk-ws-` key dynamically verified intercepted by `secret.bailian_ws_key`; full diff `origin/main..a7d1aa0` scanned with `0` private Douyin IDs/URLs/authors/bodies, `0` API keys, `0` host username paths, and `0` local cache paths in `evals/run_rag_eval.py`) / `pytest backend/tests -v` (`36 passed, 0 failed` in `34.47s`, including Round 2 regression tests for zero-enterprise-score triage isolation, `seed_topic` rotation preservation, `sk-ws-` guard, and Bailian `text-embedding-v4` `1024d` `batch_size=10` L2 + SHA-256 disk/memory dedup cache) / `cd agent_runtime && npm test` (`7/7 passed` in `1.19s`, `0` stderr on live `node <bundle>/cli.js --mode rpc`, 8 alphabetically sorted tools incl. `generate_topic_slates` & `search_knowledge`, zero Pi kernel fork) / `cd frontend && npx tsc --noEmit && npm run build` (`0 errors`, `1592` modules built) / `.github/workflows/ci.yml` verified running `python evals/run_rag_eval.py --mode stub`.
+- **AI Eval Integrity, Anti-Plagiarism & Live Blind A/B Verification (Single-Run Exact-HEAD `a7d1aa0`)**:
+  - **Stub Mode** (`python evals/run_rag_eval.py --mode stub`): `PASS` — Parent 100% (`58/58`), Contamination 0% (`0/20`), Cross-Industry Top-3 Recall `95.0%` (`19/20`), Delivery Ledger Faithfulness `100.0%` (`5/5`), `wall_ms p50 = 32.68 ms / p95 = 159.89 ms`.
+  - **Live Mode** (`eval_rag_live_final.json` + `eval_ab_lift_live.json`, single fresh run post-`a7d1aa0` on freshly rebuilt `LightRAG` workspaces using Bailian `text-embedding-v4 (1024d MRL L2)`): **6/6 Gates PASS** — Parent 100% (`58/58`), Cross-Pack & `risk_blacklist` Contamination `0.0%` (`0/20`), Cross-Industry Top-3 Recall `100.0%` (`20/20`, `p50 = 3,143.7 ms / p95 = 3,551.59 ms`), `delivery_ledger` Faithfulness `100.0%` (`5/5` live grounded), Blind A/B RAG Lift Win Rate **`100.0%` (`10/10` Vault wins, `0` Bare, `0` Tie)** under balanced 5A/5B randomization (`seed=20261231`, identical generation model `gemma-4-26b-a4b-it`, neutral 4D judge rubric `opening_hook / owner_authenticity / scenario_fit / compliance_prudence`, Bare mean `29.85/40` → Vault mean `35.95/40`, lift `+6.10`), and Gate 6 Anti-Plagiarism & Hygiene **`10/10` PASS** (independently recomputed max 10-char CJK shingle overlap against ALL seed docs = **`0.00%`**, `< 15.0%` gate; `0` cross-industry/region drift nouns; `0` bracketed pause-cue fingerprints; `0` absolute over-promises; `ab_08` verified cross-industry pet hospital).
+- **Out-of-Repo Private 668-Item Triage & Architecture Checks**:
+  - Verified private 668-item batch cleanly isolated outside Git (`~/.mediapilot/domain_packs/`): `fde_enterprise` (`40` docs, **`0/40`** `enterprise_score == 0`, **`0/40`** `frontier_pm_score > enterprise_score`, **`0/40`** programmer/RAG/Skill/interview leaks confirmed across all 40 titles + 8 full-text samples), `fde_frontier_ai_pm` (`122` docs), `filtered_noise` (`506` docs), plus Top-20 live `LightRAG` probe (`129` nodes / `103` edges, `text-embedding-v4 1024d`, `3,366.77 ms`, Top-3 100% untruncated).
+  - Verified Helium `H-03` & `H-03b` compliance: Windows single-writer `asyncio.Lock` + `RLock`, `workspace=f"{pack_id}__{category}"`, `QueryParam(..., enable_rerank=False)`, manual L2 norm, lazy `lightrag`/`numpy` with pure-stdlib `SQLite FTS5` zero-AVX fallback; 4-tier Domain Pack ladder (`fde_enterprise`, `fde_frontier_ai_pm`, `hk_insurance`, `cross_border`) & Day-1 evolution fields; 5-platform dual-channel registry (`douyin`, `xiaohongshu`, `weixin_channels`, `x`, `reddit`, `0%` Bilibili, `0` auth-wall bypass); `0` `window.electronAPI` / `ipcRenderer` in `frontend/src/` and `0` Stage 3+ creep.
+- **Visual & Interactive Checks**: Visually reviewed all 9 Desktop (`1440x900`) & Mobile (`390x844`) Playwright screenshots against `DESIGN.md` v2.0 (including Round 2 re-shot `stage2_04` & `stage2_07`): warm obsidian `#0A0A09`, `0` engineering jargon on main stage, `0` Emoji, `0px` horizontal overflow, crisp Pack 1 ↔ Pack 2 switcher, grounded `换一批选题` & `参考：...` basis, `爆了 / 扑了` feedback, `创作设定` 5 human ammo tabs (`爆款参考 / 老板原话 / 交付账本 / 禁用红线 / 视觉配方`) with untruncated ingest & pack export/import, and verified `Pilot Bar` hardware-quoting `seed_topic` produces exact matching precision-hardware topic & 4 script beats.
+- **Residual Risks / Follow-ups**: None blocking Stage 2 (`PR #3`). Note for Stage 3 (`PR #4`): Helium `H-04` (expressive Chinese voice cloning) gate must be verified before dispatching Stage 3.
 
 ---
 
@@ -216,41 +229,47 @@
 
 ---
 
-### Stage 2（`PR #3`）：整篇 Parent + `LightRAG` 5 类弹药库与五平台双通道选题生成
+### Stage 2（`PR #3`）：多 `Domain Pack` + 整篇 Parent + `LightRAG` 5 类弹药库与五平台双通道选题生成
 
 - **分支名**：`feat/stage2-parent-lightrag-vault`
 - **PR 编号**：`PR #3`
-- **前置依赖**：Stage 1 `QA PASS` + Helium **`H-03`**（LightRAG + Gemini Embedding 3072 维 MRL 整篇 Parent 双层检索实测）+ **`H-03b`**（**Stage 2 前由 Helium 按抖音 / 小红书 / 微信视频号 / X / Reddit 五平台双通道完成补测**，彻底移除 B 站方向）。
-- **阶段目标**：建成「整篇原文 Parent 存储 + `LightRAG` 知识图谱双层检索」引擎（默认绑定 `gemini-embedding-001` / `gemini-embedding-2` 3072 维 MRL，支持可插拔切阿里云百炼 `text-embedding-v4` / 硅基流动 `bge-m3` / 零 Key `SQLite FTS5`），落地 5 类核心知识资产与五平台双通道合规信源接入（开源默认：`DailyHotApi` + `Reddit 官方免费 OAuth 100 QPM` + `xiaohongshu-mcp` 本地扫码 + 全平台单链接/本地 MP4 投喂拆解；进阶可选：`TikHub API` + X 官方 `xurl` 按量 API），让 `选题` 页面升级为基于真实弹药库、老板原话与自身交付账本的跨行业选题生成器。
-- **明确不做什么**：不做违规黑灰产爬虫群控或绕过平台风控登录墙（不做 B 站方向）；不做音频或视频合成。
+- **前置依赖**：Stage 1 `QA PASS` + Helium **`H-03`**（LightRAG + Gemini Embedding 3072/1536 维 MRL 整篇 Parent 双层检索实测）+ **`H-03b`**（**Stage 2 前由 Helium 按抖音 / 小红书 / 微信视频号 / X / Reddit 五平台双通道完成补测**，彻底移除 B 站方向）。
+- **阶段目标**：落地 **「多 `Domain Pack` 四步垂类验证梯队」**（Pack 1 `fde_enterprise` 企业落地与老板获客 / Pack 2 `fde_frontier_ai_pm` FDE 前沿与 AI 产品经理 / 预留 Pack 3 `hk_insurance` 香港保险强合规模板 / 预留 Pack 4 `cross_border` 跨境出海模板）与 **「入库清洗分流闸（`triage.py`）」**；建成「整篇原文 Parent 存储（内建 `win_score` 等进化飞轮字段）+ `LightRAG` 知识图谱双层检索」引擎（默认绑定 `gemini-embedding-2` 并兼容 `gemini-embedding-001`、阿里云百炼 `text-embedding-v4`、硅基流动 `bge-m3` 与零 Key / 零 AVX `SQLite FTS5` 优雅降级）；打通五平台双通道合规信源适配层，让 `选题` 页面升级为支持垂类切换、基于真实弹药库与交付账本的跨行业选题生成器。
+- **明确不做什么**：不做违规黑灰产爬虫群控或绕过平台风控登录墙（不做 B 站方向）；严禁把私密真实爆款原数据提交进公开仓库；不做音频合成或视频渲染（不偷跑 Stage 3+）。
 
 #### Carbon 开发任务清单
 
-1. **双层知识库引擎（`backend/app/knowledge/`）**：
-   - `parent_store.py`：管理 `runtime_data/knowledge/parents/{category}/{doc_id}.json`，保证 350–500 字爆款逐字稿**整篇原文零切分**，附 SHA-256 去重与指标标签。
-   - `lightrag_index.py`：封装 `LightRAG` 索引与混合检索（抽取 `人群 → 痛点 → 钩子句式 → 情绪转折 → 证明方式 → parent_doc_id`），检索结果强制水合完整 Parent 原文（Top-K ≤ 3）。
-   - 预置 5 类脱敏开源示例种子数据（严禁真实客户隐私）：`viral_scripts`、`boss_quotes`、`delivery_ledger`、`risk_blacklist`、`visual_rhythm_dna`。
-2. **Pi 工具与选题生成管线**：
-   - 在 `agent_runtime/extensions/mediapilot.ts` 注册 `search_knowledge(query, categories)` 与 `generate_topic_slates(seed_topic)` 工具。
-   - 新增 REST 接口：`POST /api/v1/knowledge/ingest`、`POST /api/v1/knowledge/query`、`GET /api/v1/knowledge/parents/{doc_id}`、`POST /api/v1/topics/generate`。
-3. **前端「素材与案例库」与动态选题升级**：
-   - 在 `创作设定` 中提供极简人话分类视图（爆款参考 / 老板原话 / 交付案例 / 禁用红线 / 视觉配方），支持粘贴原文一键入库。
-   - 在 `选题` 页接通「换一批选题」与「输入一句话生选题」，每条选题下方用人话注明引用的真实案例依据（如 `参考：外贸装柜交付记录 + 评论区高频痛点`），并按选题关键词匹配或调用生图更新封面。
-- **Gemini 生图槽位**：当用户生成全新真实选题且无匹配本地封面时，后端预留触发器（或 Stage 4 接入实时生图）为其生成暖黑电影静帧，Stage 2 内置 3 套脱敏行业封面复用 Stage 0 实图。
+1. **多 `Domain Pack`、整篇 Parent 存储与入库清洗分流闸（`backend/app/knowledge/`）**：
+   - `domain_pack.py`：标准化 `pack.json`（`pack_id`、`display_name`、`target_audience`、`benchmark_accounts`、`tone_rules`、`compliance_level`）与一键导入/导出接口；预置 `fde_enterprise` 与 `fde_frontier_ai_pm` 2 套 **100% 脱敏开源示例种子包**（各含完整 5 类弹药：`viral_scripts`、`boss_quotes`、`delivery_ledger`、`risk_blacklist`、`visual_rhythm_dna`），并预留 `hk_insurance` 与 `cross_border` 冷启动骨架包。
+   - `parent_store.py`：管理物理隔离路径 `runtime_data/knowledge/packs/{pack_id}/{category}/{doc_id}.json`（支持 `MEDIAPILOT_KNOWLEDGE_DIR` 指向仓库外私密目录），保证 350–500+ 字爆款逐字稿 **100% 整篇原文零切分** + SHA-256 去重，并内建进化权重字段（`win_score`、`adopted_count`、`rejected_count`、`outcome_status`、`conversion_notes`、`outlier_multiplier`）。
+   - `triage.py`：批量导入类 `all_meta.json` 爆款元数据集，自动清洗过滤无有效字幕水贴与跨领域噪音（`filtered_noise`，记录淘汰原因），精准分流至 `fde_enterprise`（老板大白话 / 业务落地 / ROI 算账）与 `fde_frontier_ai_pm`（FDE 前沿 / Agent 架构 / AI 产品经理），杜绝程序员技术科普污染老板获客主库。
+2. **`LightRAG` 双层检索引擎 + 五平台双通道适配层 + `Pi` 扩展工具**：
+   - `lightrag_index.py`：严格遵守 Helium `H-03` 实测铁律——Windows 单写者异步锁队列、`workspace=f"{pack_id}__{category}"` 物理/逻辑双隔离、`QueryParam(..., enable_rerank=False)`、`gemini-embedding-2` 默认向量源与 MRL 手动 L2 归一化、`lightrag`/`numpy` 懒加载与无 Key / 无 AVX 自动降级 `SQLite FTS5`；所有检索强制水合 **100% 未截断 Parent 原文**（Top-K ≤ 3）并结合 `win_score` 排序微调。
+   - `backend/app/trends/adapters.py`：统一 `TrendItem` Schema 与五平台双通道注册表（抖音 / 小红书 / 微信视频号 / X / Reddit + 单链/粘贴/批量 JSON 收件箱，彻底零 B 站、零违规绕过）。
+   - 补齐 REST 接口（`/api/v1/packs*`、`/api/v1/knowledge/*`、`/api/v1/topics/generate`），并在 `agent_runtime/extensions/mediapilot.mjs` 静态字母序新增 `generate_topic_slates` 与 `search_knowledge` 工具（零 Pi 内核 Fork，守住 KV-Cache 冻结前缀）。
+3. **前端「素材与案例库」与动态选题主舞台升级（严格守 `DESIGN.md` v2.0）**：
+   - `选题` 页顶部极简人话垂类切换条（`企业落地 · 老板获客` / `FDE 前沿 · AI 产品经理`），接通真实 `换一批选题`、底部 `Pilot Bar` 一句话生选题、人话案例依据展示与轻量反馈入口（爆了 / 扑了 / 采纳计数）。
+   - `创作设定` 升级为人话 5 分区（`爆款参考` / `老板原话` / `交付账本` / `禁用红线` / `视觉配方`），支持整篇粘贴入库（自动查重不切碎）、一键导出/导入 Domain Pack JSON 及五平台通道健康状态查看。
+- **Gemini 生图槽位**：Stage 2 复用 Stage 0 已验收的 4 张 A24 暖黑电影静帧（零乱码文字），为后续 Stage 4 实时生图保留触发钩子。
 
 #### 独立 Neon QA 逐项硬验收清单
 
-- **自动化命令**：`secret_guard.py` (0 findings) + `pytest backend/tests -v`（含 5 类 Schema 校验、整篇原文完整性断言、黑名单检索测试）+ `frontend` typecheck/build。
-- **双层检索实机核验**：
-  1. 导入 1 篇 420 字完整中文逐字稿与 1 条「自身交付账本」记录 → 用跨行业痛点关键词检索 → 验证返回结果为**完整 420 字原文**（零截断、零切片拼接），且命中对应图谱关系。
-  2. 在 `选题` 页点击「换一批选题」，生成 3 条新提案，肉眼核查：全是老板大白话、无 AI 套话、所有数字与承诺均未超出 `delivery_ledger` 真实能力边界。
-  3. 往 `risk_blacklist` 新增一条自定义违禁词，验证工具查询可立即检出。
+- **自动化命令**：`python scripts/secret_guard.py` (`0 findings`，且 `git status` / `git log -p origin/main..HEAD` 确认私密真实库 0 字节进仓) + `pytest backend/tests -v` + `cd agent_runtime && npm test` + `python evals/run_rag_eval.py --mode stub` + `python evals/run_rag_eval.py --mode live` + `cd frontend && npx tsc --noEmit && npm run build`。
+- **Stage 2 五项硬量化评测门禁（`evals/run_rag_eval.py` 对 `rag_golden_20.json` + 10 题盲评 A/B）**：
+  1. **Parent 整篇零截断完整性** = **`100%`**（返回字数与 SHA-256 同 Parent 原文 100% 一致）；
+  2. **跨 Pack & `risk_blacklist` 负样本串味污染率** = **`0%`**；
+  3. **跨行业 Top-3 结构召回率** **`>= 85%`**；
+  4. **交付账本事实忠实度（0 幻觉夸大承诺、0 越界数字）** = **`100%`**；
+  5. **随机交换 A/B 位置盲评 RAG Lift（裸写 vs 接 Pack 1 弹药库）** 接库组胜率 **`>= 75%`**（保留完整随机顺序映射、双版正文与裁判 4 维打分理由）。
+- **实机交互与视觉核验**：
+  1. 在 `选题` 页切换 Pack 1 ↔ Pack 2 并点击「换一批选题」或用 `Pilot Bar` 输入痛点生选题：选题风格与引用依据随 Pack 严格隔离切换，主舞台 0 工程黑话、0 Emoji、0px 溢出。
+  2. 在 `创作设定` 粘贴一篇 420+ 字完整逐字稿入库并导出 Domain Pack JSON，验证零切分落盘、重复粘贴自动 SHA-256 去重，新增 `risk_blacklist` 违禁词可立即检出。
 
 #### Tech Lead（主人）PR #3 Review Checklist
-- [ ] 350–500 字逐字稿是否确实整篇原样落盘，没有被切碎？
-- [ ] LightRAG 检索是否真的能跨行业找到同构痛点并返回整篇原文？
-- [ ] 5 类弹药库（爆款/老板原话/交付账本/风控黑名单/视觉 DNA）是否分类清晰、导入顺手？
-- [ ] 种子数据是否 100% 脱敏、零隐私？
+- [ ] 350–500+ 字逐字稿是否确实 100% 整篇原样落盘，没有被切碎？
+- [ ] Pack 1（老板获客）与 Pack 2（FDE 前沿 / AI PM）是否物理隔离，程序员技术科普没有污染老板库？
+- [ ] 随机盲评 A/B（裸写 vs 接库）是否真实跑出 `>= 75%` 胜率且正文明显更有老板算账人味？
+- [ ] 公开仓种子数据是否 100% 脱敏零隐私，本地真实库是否严格隔离在仓库外？
 
 ---
 

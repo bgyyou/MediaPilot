@@ -50,6 +50,20 @@ def test_secret_guard_catches_google_aq_key_variants() -> None:
     assert any(f.rule == "secret.google_vertex_express_key" for f in findings)
 
 
+def test_secret_guard_catches_bailian_sk_ws_dotted_keys() -> None:
+    prefix = "sk" + "-" + "ws" + "-"
+    dotted_body = "v1.AbCdEf123456.GhIjKl789012_MnOpQrSt"
+    sample = "\n".join(
+        [
+            f"CRED={prefix}{dotted_body}",
+            f'Authorization: Bearer "{prefix}{dotted_body}"',
+        ]
+    )
+    findings = secret_guard.scan_text(sample, file_label="bailian.txt")
+    bailian_hits = [f for f in findings if f.rule == "secret.bailian_ws_key"]
+    assert len(bailian_hits) == 2
+
+
 def test_secret_guard_catches_host_absolute_paths_and_pii() -> None:
     win_path = "C:" + "\\" + "User" + "s" + "\\" + "alice" + "\\" + "project"
     posix_path = "/" + "User" + "s" + "/" + "alice" + "/workspace/"

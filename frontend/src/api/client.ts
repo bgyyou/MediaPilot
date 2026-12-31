@@ -1,4 +1,6 @@
 import type {
+  DomainPackBundle,
+  DomainPackManifest,
   EpisodeDetailResponse,
   EpisodeProposal,
   EpisodeTreeResponse,
@@ -7,12 +9,16 @@ import type {
   HealthResponse,
   IntentResponse,
   IntentUndoResponse,
+  KnowledgeCategory,
   MemoryDocument,
   MemoryTier,
+  ParentDocument,
   PauseCue,
+  PlatformChannelStatus,
   RuntimeStatusResponse,
   SkillDefinition,
   SpecialistArtifact,
+  TopicGenerateResponse,
   VaultResponse,
   VisualSourceKind,
 } from '../types';
@@ -35,7 +41,70 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<HealthResponse>('/healthz'),
   runtimeStatus: () => request<RuntimeStatusResponse>('/api/v1/runtime/status'),
-  getProposals: () => request<EpisodeProposal[]>('/api/v1/proposals'),
+  getProposals: (packId?: string) =>
+    request<EpisodeProposal[]>(
+      packId ? `/api/v1/proposals?pack_id=${encodeURIComponent(packId)}` : '/api/v1/proposals',
+    ),
+  getPacks: () => request<DomainPackManifest[]>('/api/v1/packs'),
+  exportPack: (packId: string) =>
+    request<DomainPackBundle>(`/api/v1/packs/${encodeURIComponent(packId)}/export`),
+  importPack: (bundle: DomainPackBundle, mergeStrategy: 'upsert' | 'skip_existing' = 'upsert') =>
+    request<{
+      pack_id: string;
+      display_name: string;
+      imported_count: number;
+      deduplicated_count: number;
+      category_counts: Record<string, number>;
+    }>('/api/v1/packs/import', {
+      method: 'POST',
+      body: JSON.stringify({ bundle, merge_strategy: mergeStrategy }),
+    }),
+  recordPackFeedback: (
+    packId: string,
+    body: {
+      doc_id: string;
+      action: 'adopt' | 'reject' | 'mark_viral' | 'mark_converted' | 'mark_flop';
+      conversion_notes?: string;
+    },
+  ) =>
+    request<ParentDocument>(`/api/v1/packs/${encodeURIComponent(packId)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listParents: (packId: string, category?: KnowledgeCategory) =>
+    request<ParentDocument[]>(
+      `/api/v1/knowledge/parents?pack_id=${encodeURIComponent(packId)}${
+        category ? `&category=${encodeURIComponent(category)}` : ''
+      }`,
+    ),
+  ingestParent: (body: {
+    pack_id: string;
+    category: KnowledgeCategory;
+    title: string;
+    full_text: string;
+    tags?: string[];
+    structured_meta?: Record<string, unknown>;
+  }) =>
+    request<{
+      created: boolean;
+      deduplicated: boolean;
+      document: ParentDocument;
+      category_counts: Record<string, number>;
+    }>('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  generateTopics: (body: {
+    pack_id: string;
+    seed_topic?: string | null;
+    count?: number;
+    generation_round?: number;
+  }) =>
+    request<TopicGenerateResponse>('/api/v1/topics/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getTrendChannels: () => request<PlatformChannelStatus[]>('/api/v1/trends/channels'),
   getEpisode: (episodeId: string) =>
     request<EpisodeDetailResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}`),
   getEpisodeTree: (episodeId: string) =>

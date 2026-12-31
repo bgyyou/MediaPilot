@@ -70,9 +70,92 @@ export interface Beat {
   voice_mood?: string;
 }
 
+export type KnowledgeCategory =
+  | 'viral_scripts'
+  | 'boss_quotes'
+  | 'delivery_ledger'
+  | 'risk_blacklist'
+  | 'visual_rhythm_dna';
+
+export type OutcomeStatus = 'unknown' | 'viral' | 'converted' | 'flop';
+
+export type TargetPlatform =
+  | 'douyin'
+  | 'xiaohongshu'
+  | 'weixin_channels'
+  | 'x'
+  | 'reddit';
+
+export interface DomainPackManifest {
+  pack_id: string;
+  display_name: string;
+  short_label: string;
+  stage_tier: number;
+  status: 'active' | 'template_ready';
+  description: string;
+  target_audience: string;
+  benchmark_accounts: string[];
+  tone_rules: string[];
+  compliance_level: 'standard_b2b' | 'tech_editorial' | 'strict_financial' | 'cross_border_trade';
+  category_counts: Record<string, number>;
+  updated_at: string;
+}
+
+export interface ParentDocument {
+  doc_id: string;
+  pack_id: string;
+  category: KnowledgeCategory;
+  title: string;
+  full_text: string;
+  tags: string[];
+  metrics: Record<string, unknown>;
+  structured_meta: Record<string, unknown>;
+  verified: boolean;
+  sha256: string;
+  win_score: number;
+  adopted_count: number;
+  rejected_count: number;
+  outcome_status: OutcomeStatus;
+  conversion_notes: string;
+  outlier_multiplier: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DomainPackBundle {
+  schema_version: string;
+  manifest: DomainPackManifest;
+  documents: ParentDocument[];
+  exported_at: string;
+}
+
+export interface PlatformChannelStatus {
+  platform: TargetPlatform;
+  display_name: string;
+  oss_default_channel: string;
+  paid_optional_channel: string;
+  active_mode: 'live_ready' | 'local_inbox_ready' | 'degraded_offline';
+  paid_channel_configured: boolean;
+  compliance_note: string;
+  degradation_hint: string;
+}
+
+export interface TopicGenerateResponse {
+  pack_id: string;
+  pack_display_name: string;
+  seed_topic: string;
+  mode: string;
+  retrieval_backend: string;
+  proposals: EpisodeProposal[];
+  ledger_boundaries_applied: string[];
+  redline_violations_blocked: number;
+  latency_ms: number;
+}
+
 export interface EpisodeProposal {
   index_code: string;
   episode_id: string;
+  pack_id?: string;
   title: string;
   owner_hook: str_alias;
   estimated_duration: string;
@@ -81,6 +164,7 @@ export interface EpisodeProposal {
   cover_image?: string;
   is_sample_slate: boolean;
   beat_count: number;
+  cited_doc_ids?: string[];
 }
 
 type str_alias = string;

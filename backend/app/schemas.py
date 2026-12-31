@@ -109,6 +109,7 @@ class Beat(BaseModel):
 class EpisodeProposal(BaseModel):
     index_code: str
     episode_id: str
+    pack_id: str = "fde_enterprise"
     title: str
     owner_hook: str
     estimated_duration: str
@@ -117,6 +118,7 @@ class EpisodeProposal(BaseModel):
     cover_image: str = "/editorial/slate-01-warehouse.webp"
     is_sample_slate: bool = True
     beat_count: int
+    cited_doc_ids: list[str] = Field(default_factory=list)
 
 
 class EpisodeSnapshot(BaseModel):

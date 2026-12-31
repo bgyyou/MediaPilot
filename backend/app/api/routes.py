@@ -6,18 +6,50 @@ import asyncio
 import json
 from collections import deque
 from dataclasses import dataclass, field
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.agents.director import PilotDirector
 from app.agents.specialists import SPECIALIST_REGISTRY
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
+from app.knowledge.domain_pack import (
+    DomainPackBundle,
+    DomainPackCreateRequest,
+    DomainPackImportRequest,
+    DomainPackManager,
+    DomainPackManifest,
+)
+from app.knowledge.lightrag_index import (
+    KnowledgeQueryRequest,
+    KnowledgeQueryResponse,
+    KnowledgeVaultIndex,
+)
+from app.knowledge.parent_store import (
+    KnowledgeCategory,
+    ParentDocument,
+    ParentFeedbackRequest,
+    ParentIngestRequest,
+    ParentStore,
+)
+from app.knowledge.topic_generator import (
+    TopicGenerateRequest,
+    TopicGenerateResponse,
+    TopicSlateGenerator,
+)
+from app.knowledge.triage import BatchTriageReport, ViralBatchTriageEngine
 from app.memory.store import MemoryStore
 from app.runtime.pi_bridge import PiRuntimeBridge
 from app.runtime.pi_rpc_bridge import PiRpcRuntimeBridge
+from app.trends.adapters import (
+    PlatformChannelStatus,
+    TrendAdapterRegistry,
+    TrendFetchRequest,
+    TrendItem,
+)
 from app.schemas import (
     BeatUpdateRequest,
     DirectorTurnRequest,
@@ -53,6 +85,11 @@ from app.schemas import (
 from app.skills.registry import SkillRegistry
 
 
+class TriageBatchRequest(BaseModel):
+    items: list[dict[str, Any]] = Field(..., min_length=1)
+    persist: bool = True
+
+
 @dataclass
 class StudioState:
     settings: Settings
@@ -61,6 +98,12 @@ class StudioState:
     skills: SkillRegistry
     director: PilotDirector
     pi_bridge: PiRuntimeBridge
+    parent_store: ParentStore
+    pack_manager: DomainPackManager
+    triage_engine: ViralBatchTriageEngine
+    vault_index: KnowledgeVaultIndex
+    trend_registry: TrendAdapterRegistry
+    topic_generator: TopicSlateGenerator
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
     def emit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -307,8 +350,175 @@ def create_router(state: StudioState) -> APIRouter:
 
     # ---- Screening Room Proposals & Episodes / CAS <-> SessionManager DAG ----
     @router.get("/proposals", response_model=list[EpisodeProposal])
-    def list_proposals() -> list[EpisodeProposal]:
-        return state.dag.list_proposals()
+    def list_proposals(pack_id: str | None = Query(default=None)) -> list[EpisodeProposal]:
+        if pack_id is None:
+            return state.dag.list_proposals()
+        try:
+            _ = state.pack_manager.get_pack(pack_id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        existing = state.dag.list_proposals(pack_id=pack_id)
+        if existing:
+            return existing
+        gen = state.topic_generator.generate(TopicGenerateRequest(pack_id=pack_id, count=3))
+        return gen.proposals
+
+    # ---- Stage 2: Multi-Domain Pack Vault, Triage Gate, LightRAG Retrieval & 5-Platform Trends ----
+    @router.get("/packs", response_model=list[DomainPackManifest])
+    def list_domain_packs() -> list[DomainPackManifest]:
+        return state.pack_manager.list_packs()
+
+    @router.post("/packs", response_model=DomainPackManifest)
+    def create_or_update_domain_pack(req: DomainPackCreateRequest) -> DomainPackManifest:
+        try:
+            manifest = state.pack_manager.create_or_update_pack(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit("pack_upserted", {"pack_id": manifest.pack_id, "display_name": manifest.display_name})
+        return manifest
+
+    @router.get("/packs/{pack_id}/export", response_model=DomainPackBundle)
+    def export_domain_pack(pack_id: str) -> DomainPackBundle:
+        try:
+            return state.pack_manager.export_pack(pack_id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/packs/import")
+    def import_domain_pack(req: DomainPackImportRequest) -> dict[str, object]:
+        try:
+            result = state.pack_manager.import_pack(req.bundle, merge_strategy=req.merge_strategy)
+            state.vault_index.sync_pack(str(result["pack_id"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit("pack_imported", result)
+        return result
+
+    @router.post("/packs/{pack_id}/feedback", response_model=ParentDocument)
+    def record_pack_item_feedback(pack_id: str, req: ParentFeedbackRequest) -> ParentDocument:
+        try:
+            updated = state.parent_store.apply_feedback(pack_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "knowledge_feedback_recorded",
+            {
+                "pack_id": pack_id,
+                "doc_id": updated.doc_id,
+                "action": req.action,
+                "win_score": updated.win_score,
+                "outcome_status": updated.outcome_status,
+            },
+        )
+        return updated
+
+    @router.post("/knowledge/ingest")
+    def ingest_parent_document(req: ParentIngestRequest) -> dict[str, object]:
+        try:
+            _ = state.pack_manager.get_pack(req.pack_id)
+            doc, created = state.parent_store.put_document(req, allow_overwrite=False)
+            state.vault_index.fts5.index_document(doc)
+            manifest = state.pack_manager.refresh_manifest_counts(req.pack_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "knowledge_ingested",
+            {
+                "pack_id": doc.pack_id,
+                "category": doc.category,
+                "doc_id": doc.doc_id,
+                "created": created,
+                "char_count": len(doc.full_text),
+            },
+        )
+        return {
+            "created": created,
+            "deduplicated": not created,
+            "document": doc.model_dump(mode="json"),
+            "category_counts": manifest.category_counts,
+        }
+
+    @router.post("/knowledge/triage-batch", response_model=BatchTriageReport)
+    def triage_knowledge_batch(req: TriageBatchRequest) -> BatchTriageReport:
+        report = state.triage_engine.triage_batch(req.items, persist=req.persist)
+        if req.persist:
+            for pid in ("fde_enterprise", "fde_frontier_ai_pm"):
+                state.vault_index.sync_pack(pid)
+        state.emit(
+            "knowledge_batch_triaged",
+            {
+                "total_input": report.total_input,
+                "persisted_counts": report.persisted_counts,
+                "filtered_noise_count": report.filtered_noise_count,
+            },
+        )
+        return report
+
+    @router.post("/knowledge/query", response_model=KnowledgeQueryResponse)
+    def query_knowledge_vault(req: KnowledgeQueryRequest) -> KnowledgeQueryResponse:
+        try:
+            _ = state.pack_manager.get_pack(req.pack_id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return state.vault_index.query(req)
+
+    @router.get("/knowledge/parents", response_model=list[ParentDocument])
+    def list_parent_documents(
+        pack_id: str = Query(default="fde_enterprise"),
+        category: KnowledgeCategory | None = Query(default=None),
+    ) -> list[ParentDocument]:
+        try:
+            _ = state.pack_manager.get_pack(pack_id)
+            return state.parent_store.list_documents(pack_id, category=category)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/knowledge/parents/{doc_id}", response_model=ParentDocument)
+    def get_parent_document(
+        doc_id: str,
+        pack_id: str | None = Query(default=None),
+    ) -> ParentDocument:
+        try:
+            return state.parent_store.get_document(doc_id, pack_id=pack_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/topics/generate", response_model=TopicGenerateResponse)
+    def generate_topics(req: TopicGenerateRequest) -> TopicGenerateResponse:
+        try:
+            res = state.topic_generator.generate(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "topics_generated",
+            {
+                "pack_id": res.pack_id,
+                "mode": res.mode,
+                "count": len(res.proposals),
+            },
+        )
+        return res
+
+    @router.get("/trends/channels", response_model=list[PlatformChannelStatus])
+    def list_trend_channels() -> list[PlatformChannelStatus]:
+        return state.trend_registry.channel_status_matrix()
+
+    @router.post("/trends/fetch", response_model=list[TrendItem])
+    def fetch_platform_trends(req: TrendFetchRequest) -> list[TrendItem]:
+        try:
+            return state.trend_registry.fetch_trends(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/episodes", response_model=list[EpisodeSnapshot])
     def list_episodes() -> list[EpisodeSnapshot]:

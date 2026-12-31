@@ -33,8 +33,8 @@ RuntimeBridgeMode = Literal["auto", "pi_rpc", "stub"]
 
 
 def _resolve_relative(raw: str, base: Path = PROJECT_ROOT) -> Path:
-    candidate = Path(raw)
-    return candidate if candidate.is_absolute() else (base / candidate).resolve()
+    expanded = Path(raw).expanduser()
+    return expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
 
 
 def parse_dotenv_file(path: Path) -> dict[str, str]:
@@ -129,6 +129,7 @@ def _detect_web_dist(env: Mapping[str, str]) -> Path | None:
 class Settings:
     project_root: Path = PROJECT_ROOT
     data_dir: Path = field(default_factory=lambda: _resolve_relative("runtime_data"))
+    knowledge_dir_override: Path | None = None
     llm_provider: str = "gemini"
     llm_model: str = "gemini-3-flash-preview"
     llm_lite_model: str = "gemini-3.5-flash-lite"
@@ -138,10 +139,21 @@ class Settings:
     gemini_director_api_key: str = field(default="", repr=False)
     gemini_embedding_api_key: str = field(default="", repr=False)
     llm_api_key: str = field(default="", repr=False)
+    bailian_api_key: str = field(default="", repr=False)
+    siliconflow_api_key: str = field(default="", repr=False)
     hf_token: str = field(default="", repr=False)
     embedding_provider: str = "gemini"
-    embedding_model: str = "gemini-embedding-001"
+    embedding_model: str = "gemini-embedding-2"
     embedding_dim: int = 3072
+    ammo_backend: str = "auto"
+    dailyhot_base_url: str = "http://127.0.0.1:6688"
+    douyin_api_base_url: str = "http://127.0.0.1:8080"
+    xhs_mcp_url: str = "http://127.0.0.1:18060"
+    reddit_client_id: str = field(default="", repr=False)
+    reddit_client_secret: str = field(default="", repr=False)
+    reddit_user_agent: str = "MediaPilot-OSS/0.2"
+    tikhub_api_key: str = field(default="", repr=False)
+    xurl_bearer_token: str = field(default="", repr=False)
     tts_provider: str = "hf_zerogpu_pool"
     runtime_bridge_mode: RuntimeBridgeMode = "auto"
     offline_mode: bool = False
@@ -161,11 +173,63 @@ class Settings:
             user_env_path=user_env_path,
             project_env_path=project_env_path,
         )
-        raw_dim = env.get("EMBEDDING_DIM", "3072").strip()
-        try:
-            embedding_dim = max(64, int(raw_dim))
-        except ValueError:
-            embedding_dim = 3072
+        raw_bailian = env.get("BAILIAN_API_KEY", "").strip()
+        raw_dashscope = env.get("DASHSCOPE_API_KEY", "").strip()
+        bailian_cred = (
+            raw_bailian
+            if _is_real_secret(raw_bailian)
+            else (
+                raw_dashscope
+                if _is_real_secret(raw_dashscope)
+                else (raw_bailian or raw_dashscope)
+            )
+        )
+        silicon_cred = env.get("SILICONFLOW_API_KEY", "").strip()
+
+        raw_emb_prov = env.get("EMBEDDING_PROVIDER", "").strip().lower()
+        if raw_emb_prov in {"", "auto"}:
+            if _is_real_secret(bailian_cred):
+                resolved_emb_prov = "bailian"
+            elif _is_real_secret(silicon_cred):
+                resolved_emb_prov = "siliconflow"
+            else:
+                resolved_emb_prov = "gemini"
+        elif raw_emb_prov in {"bailian", "dashscope"}:
+            resolved_emb_prov = "bailian"
+        else:
+            resolved_emb_prov = raw_emb_prov
+
+        raw_emb_model = env.get("EMBEDDING_MODEL", "").strip()
+        if resolved_emb_prov == "bailian":
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "gemini" not in raw_emb_model.lower())
+                else "text-embedding-v4"
+            )
+        elif resolved_emb_prov == "siliconflow":
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "gemini" not in raw_emb_model.lower())
+                else "BAAI/bge-m3"
+            )
+        else:
+            resolved_emb_model = (
+                raw_emb_model
+                if (raw_emb_model and "text-embedding-v" not in raw_emb_model.lower())
+                else "gemini-embedding-2"
+            )
+
+        default_dim = 1024 if resolved_emb_prov in {"bailian", "siliconflow"} else 3072
+        raw_dim = env.get("EMBEDDING_DIM", "").strip()
+        if raw_dim:
+            try:
+                embedding_dim = max(64, int(raw_dim))
+            except ValueError:
+                embedding_dim = default_dim
+        else:
+            embedding_dim = default_dim
+        if resolved_emb_prov == "bailian" and embedding_dim not in {64, 128, 256, 512, 768, 1024, 1536, 2048}:
+            embedding_dim = 1024
 
         origins = tuple(
             origin.strip()
@@ -190,9 +254,13 @@ class Settings:
             in_pytest = "PYTEST_CURRENT_TEST" in os.environ or environ is not None
             allow_live = (not in_pytest) and (not offline_mode)
 
+        raw_kb_dir = env.get("MEDIAPILOT_KNOWLEDGE_DIR", "").strip()
+        kb_override = _resolve_relative(raw_kb_dir) if raw_kb_dir else None
+
         return cls(
             project_root=PROJECT_ROOT,
             data_dir=_resolve_relative(env.get("MEDIAPILOT_DATA_DIR", "runtime_data").strip() or "runtime_data"),
+            knowledge_dir_override=kb_override,
             llm_provider=env.get("LLM_PROVIDER", "gemini").strip() or "gemini",
             llm_model=env.get("LLM_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview",
             llm_lite_model=env.get("LLM_LITE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
@@ -205,10 +273,21 @@ class Settings:
             gemini_director_api_key=env.get("GEMINI_DIRECTOR_API_KEY", "").strip(),
             gemini_embedding_api_key=env.get("GEMINI_EMBEDDING_API_KEY", "").strip(),
             llm_api_key=env.get("LLM_API_KEY", "").strip(),
+            bailian_api_key=bailian_cred,
+            siliconflow_api_key=silicon_cred,
             hf_token=env.get("HF_TOKEN", "").strip(),
-            embedding_provider=env.get("EMBEDDING_PROVIDER", "gemini").strip() or "gemini",
-            embedding_model=env.get("EMBEDDING_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001",
+            embedding_provider=resolved_emb_prov,
+            embedding_model=resolved_emb_model,
             embedding_dim=embedding_dim,
+            ammo_backend=env.get("AMMO_BACKEND", "auto").strip().lower() or "auto",
+            dailyhot_base_url=env.get("DAILYHOT_BASE_URL", "http://127.0.0.1:6688").strip() or "http://127.0.0.1:6688",
+            douyin_api_base_url=env.get("DOUYIN_API_BASE_URL", "http://127.0.0.1:8080").strip() or "http://127.0.0.1:8080",
+            xhs_mcp_url=env.get("XHS_MCP_URL", "http://127.0.0.1:18060").strip() or "http://127.0.0.1:18060",
+            reddit_client_id=env.get("REDDIT_CLIENT_ID", "").strip(),
+            reddit_client_secret=env.get("REDDIT_CLIENT_SECRET", "").strip(),
+            reddit_user_agent=env.get("REDDIT_USER_AGENT", "MediaPilot-OSS/0.2").strip() or "MediaPilot-OSS/0.2",
+            tikhub_api_key=env.get("TIKHUB_API_KEY", "").strip(),
+            xurl_bearer_token=env.get("XURL_BEARER_TOKEN", "").strip(),
             tts_provider=env.get("TTS_PROVIDER", "hf_zerogpu_pool").strip() or "hf_zerogpu_pool",
             runtime_bridge_mode=bridge_mode,
             offline_mode=offline_mode,
@@ -238,11 +317,31 @@ class Settings:
         return creds[0] if creds else ""
 
     @property
+    def effective_gemini_embedding_key(self) -> str:
+        if _is_real_secret(self.gemini_embedding_api_key):
+            return self.gemini_embedding_api_key.strip()
+        if _is_real_secret(self.gemini_api_key):
+            return self.gemini_api_key.strip()
+        if _is_real_secret(self.gemini_director_api_key):
+            return self.gemini_director_api_key.strip()
+        return ""
+
+    @property
+    def effective_bailian_api_key(self) -> str:
+        return self.bailian_api_key.strip() if _is_real_secret(self.bailian_api_key) else ""
+
+    @property
+    def effective_siliconflow_api_key(self) -> str:
+        return self.siliconflow_api_key.strip() if _is_real_secret(self.siliconflow_api_key) else ""
+
+    @property
     def has_configured_key(self) -> bool:
         return (
             bool(self.effective_gemini_director_key)
             or _is_real_secret(self.gemini_embedding_api_key)
             or _is_real_secret(self.llm_api_key)
+            or bool(self.effective_bailian_api_key)
+            or bool(self.effective_siliconflow_api_key)
         )
 
     @property
@@ -280,3 +379,16 @@ class Settings:
     @property
     def sessions_dir(self) -> Path:
         return self.data_dir / "sessions"
+
+    @property
+    def knowledge_dir(self) -> Path:
+        return self.knowledge_dir_override if self.knowledge_dir_override is not None else (self.data_dir / "knowledge")
+
+    @property
+    def knowledge_packs_dir(self) -> Path:
+        kb = self.knowledge_dir
+        if self.knowledge_dir_override is not None and (
+            kb.name == "domain_packs" or any((kb / p / "pack.json").is_file() for p in ("fde_enterprise", "fde_frontier_ai_pm"))
+        ):
+            return kb
+        return kb / "packs"

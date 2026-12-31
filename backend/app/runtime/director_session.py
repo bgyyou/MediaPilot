@@ -41,6 +41,18 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
             },
         },
         {
+            "name": "generate_topic_slates",
+            "description": "Generate 3 grounded, Domain-Pack-isolated shoot-ready topic slates strictly respecting delivery_ledger boundaries and risk_blacklist redlines.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "count": {"type": "INTEGER"},
+                    "pack_id": {"type": "STRING"},
+                    "seed_topic": {"type": "STRING"},
+                },
+            },
+        },
+        {
             "name": "get_episode_pointer",
             "description": "Return lightweight CAS snapshot pointer, active branch/revision metadata, and beat index.",
             "parameters": {
@@ -86,6 +98,20 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
                     "target_rev": {"type": "INTEGER"},
                 },
                 "required": ["episode_id", "target_rev"],
+            },
+        },
+        {
+            "name": "search_knowledge",
+            "description": "Search the active Domain Pack knowledge vault (strictly isolated by pack_id and excluding risk_blacklist negative samples unless explicitly queried) and hydrate up to 3 untruncated Parent documents.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "categories": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "pack_id": {"type": "STRING"},
+                    "query": {"type": "STRING"},
+                    "top_k": {"type": "INTEGER"},
+                },
+                "required": ["query"],
             },
         },
         {

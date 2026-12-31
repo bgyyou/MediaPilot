@@ -33,6 +33,8 @@ jobs:
         run: pytest backend/tests -v
       - name: Run Stage 1 Intent Golden Eval (stub mode)
         run: python evals/run_intent_eval.py --mode stub
+      - name: Run Stage 2 RAG & Vault Isolation Golden Eval (stub mode)
+        run: python evals/run_rag_eval.py --mode stub
 
   agent-runtime-test:
     name: Pi Extension Runtime Tests
