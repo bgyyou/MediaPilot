@@ -86,6 +86,7 @@ from app.schemas import (
     BeatsReorderRequest,
     BeatUpdateRequest,
     DirectorTurnRequest,
+    EpisodeCreativeProfileRequest,
     EpisodeDetailResponse,
     EpisodeProposal,
     EpisodeSnapshot,
@@ -968,6 +969,44 @@ def create_router(state: StudioState) -> APIRouter:
     @router.get("/hyperframes/catalog")
     def get_hyperframes_templates() -> list[dict[str, str]]:
         return state.visual_factory.list_hyperframes_templates()
+
+    @router.get("/visual/themes")
+    def get_visual_themes_and_bgm() -> dict[str, object]:
+        return state.visual_factory.list_themes_and_bgm()
+
+    @router.post("/episodes/{episode_id}/creative-profile", response_model=EpisodeDetailResponse)
+    def update_episode_creative_profile(
+        episode_id: str,
+        req: EpisodeCreativeProfileRequest,
+    ) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.update_episode_creative_profile(
+                episode_id,
+                visual_theme=req.visual_theme,
+                bgm_preset=req.bgm_preset,
+                pace_preset=req.pace_preset,
+                note=req.note,
+            )
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                rev = state.pi_bridge.sync_external_commit(episode_id, rev, episode)
+                _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        state.emit(
+            "episode_creative_profile_updated",
+            {
+                "episode_id": episode_id,
+                "visual_theme": episode.visual_theme,
+                "bgm_preset": episode.bgm_preset,
+                "pace_preset": episode.pace_preset,
+                "rev": rev.rev_label,
+            },
+        )
+        return EpisodeDetailResponse(
+            episode=episode,
+            current_revision=rev,
+            revisions=revisions,
+        )
 
     @router.get("/visual/episodes/{episode_id}")
     def get_episode_visual_state(episode_id: str) -> dict[str, object]:

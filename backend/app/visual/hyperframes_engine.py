@@ -1,19 +1,24 @@
-"""HyperFrames 9:16 Cinematic Motion Render Engine (`backend/app/visual/hyperframes_engine.py`).
+"""HyperFrames 9:16 High-Energy Bright Kinetic Motion Render Engine (`backend/app/visual/hyperframes_engine.py`).
 
-Implements Helium H-06 empirical rules & `DESIGN.md` v2.0 aesthetic constitution:
-  1. Zero "Dark-PPT" Syndrome — ships 3 distinct multi-layer 9:16 (`1080×1920`) HyperFrames templates:
-     - `ledger_comparison_split`: Real warehouse plate w/ Ken Burns + 3D perspective tilted 3-source
-       invoice ledger + animated `dataviz-countup` discrepancy counter + safe-zone kinetic captions.
-     - `depth_parallax_receipt_reveal`: Real workbench plate w/ counter-drift + deterministic `<canvas>`
-       diagonal tungsten light-sweep shader + 3D scrolling audit receipt tape + kinetic captions.
-     - `kinetic_proof_verdict_slate`: Real dispatch plate w/ camera dolly pull-back + asymmetric numeral
-       proof reticle & parallax verification seal + serif closing thesis.
-  2. Strict Determinism & Validation:
-     - Runs `hyperframes check --json` (`0` lint/runtime/layout/contrast errors) before rendering.
-     - Redirects all scratch & frame temp caches to `settings.scratch_cache_dir` (never polluting `C:`)
-       and cleans up temporary uncompressed frame directories immediately after saving the MP4.
-     - Supports fast deterministic FFmpeg motion fallback in `--mode stub` / zero-Chromium CI while
-       `live` mode executes genuine `hyperframes check` + `hyperframes render`.
+Implements MediaPilot Stage 4 R2 High-Energy Motion Architecture:
+  1. Decouples darkroom studio UI from bright, thumb-stopping Douyin/Channels deliverable themes
+     (default `editorial_bright_magazine`: `#FAF6EE` / `#FFFFFF` paper, `#141413` bold ink, `#FFE548`
+     fluorescent marker, `#E53924` vermilion stamp, `#1D4ED8` commercial indigo; switchable to
+     `clean_white_infographic` and `dark_cinema`).
+  2. Zero Static Cards at `t=0` — ships 3 distinct GSAP deterministic paused-timeline templates:
+     - `bright_paper_collage_slam` (legacy alias `ledger_comparison_split`):
+       Headline slam + `#FFE548` marker sweep -> 3 realistic document cards flying in from alternating
+       angles -> dynamic `-48 箱` counter -> heavy vermilion ink seal SLAM with 4px camera shake & burst.
+     - `bright_bar_race_vs_split` (legacy alias `depth_parallax_receipt_reveal`):
+       High-contrast commercial whiteboard split -> `42 分钟` manual bar race + red X sketchout slash ->
+       `VS` pop -> `3 分钟` AI bar + hand-drawn SVG red marker circle (`stroke-dashoffset`) + `14× 提速` badge.
+     - `bright_roi_kinetic_punch` (legacy alias `kinetic_proof_verdict_slate`):
+       Moving 3D perspective blueprint grid + rhythmic beat-grid poster slams (`01 封柜之前` / `02 隐形损耗` /
+       `03 账平发船`) across 3 distinct motion axes + SVG scribble underline & camera push.
+  3. Universal Dynamic Phrase-Karaoke Big Captions (`#caption-band` in Douyin safe zone):
+     - Splits spoken script into crisp short clauses (0 orphan punctuation) and highlights the active
+       keyword token in real time (`#FFE548` yellow marker pop + `scale(1.14)`).
+  4. Emits millisecond-accurate `sfx_timestamps` matching GSAP keyframes for `bgm_mixer.py`.
 """
 
 from __future__ import annotations
@@ -21,45 +26,93 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from app.config import PROJECT_ROOT
+from app.schemas import VideoThemeId, WordTimestamp
+from app.visual.themes import (
+    VideoVisualTheme,
+    ensure_bright_backdrop_plate,
+    resolve_video_theme,
+    select_distinct_bright_plate_id,
+)
 
 HyperFramesTemplateId = Literal[
+    "bright_paper_collage_slam",
+    "bright_bar_race_vs_split",
+    "bright_roi_kinetic_punch",
+    # Backward-compatible aliases from Stage 4 R1
     "ledger_comparison_split",
     "depth_parallax_receipt_reveal",
     "kinetic_proof_verdict_slate",
 ]
 
+CanonicalTemplateId = Literal[
+    "bright_paper_collage_slam",
+    "bright_bar_race_vs_split",
+    "bright_roi_kinetic_punch",
+]
+
+_TEMPLATE_ALIAS_MAP: dict[str, CanonicalTemplateId] = {
+    "bright_paper_collage_slam": "bright_paper_collage_slam",
+    "ledger_comparison_split": "bright_paper_collage_slam",
+    "bright_bar_race_vs_split": "bright_bar_race_vs_split",
+    "depth_parallax_receipt_reveal": "bright_bar_race_vs_split",
+    "bright_roi_kinetic_punch": "bright_roi_kinetic_punch",
+    "kinetic_proof_verdict_slate": "bright_roi_kinetic_punch",
+}
+
 HYPERFRAMES_TEMPLATES_CATALOG: tuple[dict[str, str], ...] = (
     {
-        "template_id": "ledger_comparison_split",
-        "title": "三单并排差额核对动效",
-        "blueprint_family": "comparison-split + dataviz-countup",
-        "description": "实景底图慢推 + 3D 景深倾斜三方单据对照 + 动态差额跳数与安全区大白话字幕。",
-        "default_backdrop": "slate-01-warehouse.webp",
+        "template_id": "bright_paper_collage_slam",
+        "title": "明亮杂志 · 三单飞入砸章动效",
+        "blueprint_family": "magazine-collage-flyin + marker-sweep + stamp-slam",
+        "description": "粗黑标题弹射 + 荧光黄马克笔划亮 + 三张单据卡左右旋转飞入堆叠 + 朱红印章猛砸微震与逐词高亮大字幕。",
+        "default_backdrop": "bright_sunny_container_dock",
     },
     {
-        "template_id": "depth_parallax_receipt_reveal",
-        "title": "景深走纸与光影扫掠动效",
-        "blueprint_family": "transcript-scroll-artifact-reveal + shader-sweep",
-        "description": "实景底图逆向微移 + 确定性光束扫掠转场 + 3D 景深滚动核单流水带与异常标红。",
-        "default_backdrop": "slate-02-swatch.webp",
+        "template_id": "bright_bar_race_vs_split",
+        "title": "商业白板 · 效率爆速对比红圈",
+        "blueprint_family": "bar-race-split + sketchout-slash + svg-hand-circle",
+        "description": "上下撞色白板分屏：人工 42 分钟红叉划除 vs 自动核对 3 分钟柱状飙升 + SVG 手绘红圈一笔画与 14× 提速徽章。",
+        "default_backdrop": "bright_whiteboard_analytics_grid",
     },
     {
-        "template_id": "kinetic_proof_verdict_slate",
-        "title": "证据准星定格与收束动效",
-        "blueprint_family": "camera-dolly-zoom + beat-freeze-cut",
-        "description": "实景底图镜头缓拉 + 非对称核心数字准星印记 + 高对比衬线收口金句。",
-        "default_backdrop": "slate-03-dispatch.webp",
+        "template_id": "bright_roi_kinetic_punch",
+        "title": "高能大字报 · 节奏卡点推拉收口",
+        "blueprint_family": "kinetic-beat-slam + perspective-grid + camera-push",
+        "description": "动态透视网格底 + 三幕巨幅关键词大字报按节拍多轴冲击弹出 + 波浪荧光划线与镜头推拉收束。",
+        "default_backdrop": "bright_daylight_ledger_desk",
     },
 )
+
+
+def canonicalize_template_id(template_id: str | None, scene_index: int = 1) -> CanonicalTemplateId:
+    if template_id and template_id in _TEMPLATE_ALIAS_MAP:
+        return _TEMPLATE_ALIAS_MAP[template_id]
+    cycle: tuple[CanonicalTemplateId, ...] = (
+        "bright_paper_collage_slam",
+        "bright_bar_race_vs_split",
+        "bright_roi_kinetic_punch",
+    )
+    return cycle[(max(1, int(scene_index)) - 1) % len(cycle)]
+
+
+def select_template_for_motif(motif: str | None, scene_index: int = 1) -> CanonicalTemplateId:
+    if motif in {"ledger_diff", "split_invoice"}:
+        return "bright_paper_collage_slam"
+    if motif in {"receipt_proof"}:
+        return "bright_bar_race_vs_split"
+    if motif in {"macro_stamp", "quiet_slate"}:
+        return "bright_roi_kinetic_punch"
+    return canonicalize_template_id(None, scene_index=scene_index)
 
 
 @dataclass(frozen=True)
@@ -71,42 +124,32 @@ class HyperFramesBeatSpec:
     sub_caption: str
     spoken_text: str
     source_evidence: str
-    template_id: HyperFramesTemplateId = "ledger_comparison_split"
+    template_id: HyperFramesTemplateId = "bright_paper_collage_slam"
+    theme_id: VideoThemeId = "editorial_bright_magazine"
     backdrop_filename: str | None = None
+    speech_duration_sec: float | None = None
+    word_timestamps: tuple[WordTimestamp, ...] = ()
 
 
 @dataclass
 class HyperFramesRenderTelemetry:
     engine_used: Literal["hyperframes_cli_live", "deterministic_ffmpeg_motion_stub"]
-    template_id: HyperFramesTemplateId
+    template_id: str
+    theme_id: VideoThemeId
     check_passed: bool
     check_errors_count: int
     check_warnings_count: int
     composition_html: str
     composition_bytes: int
     render_ms: float
+    sfx_timestamps: list[tuple[str, float]] = field(default_factory=list)
     summary_line: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def select_template_for_motif(motif: str | None, scene_index: int = 1) -> HyperFramesTemplateId:
-    if motif in {"ledger_diff", "split_invoice"}:
-        return "ledger_comparison_split"
-    if motif in {"receipt_proof"}:
-        return "depth_parallax_receipt_reveal"
-    if motif in {"macro_stamp", "quiet_slate"}:
-        return "kinetic_proof_verdict_slate"
-    cycle: tuple[HyperFramesTemplateId, ...] = (
-        "ledger_comparison_split",
-        "depth_parallax_receipt_reveal",
-        "kinetic_proof_verdict_slate",
-    )
-    return cycle[(max(1, scene_index) - 1) % len(cycle)]
-
-
 def locate_hyperframes_cli_command() -> list[str] | None:
     """Resolve `node <.../hyperframes/dist/cli.js>` first (avoiding Windows `.cmd` overhead),
-    falling back to `npx --no-install hyperframes` / `npx --yes hyperframes`."""
+    falling back to `npx --yes hyperframes`."""
     node_bin = shutil.which("node")
     env_cli = os.environ.get("MEDIAPILOT_HYPERFRAMES_CLI_JS", "").strip()
     if node_bin and env_cli and Path(env_cli).is_file():
@@ -114,7 +157,6 @@ def locate_hyperframes_cli_command() -> list[str] | None:
 
     npm_bin = shutil.which("npm")
     if node_bin and npm_bin:
-        # 1. Check local or global node_modules
         local_cli = PROJECT_ROOT / "node_modules" / "hyperframes" / "dist" / "cli.js"
         if local_cli.is_file():
             return [node_bin, str(local_cli)]
@@ -160,18 +202,225 @@ def resolve_editorial_backdrop_path(preferred_name: str | None = None) -> Path |
     return None
 
 
+_CLAUSE_SPLIT_RE = re.compile(r"([^，,。！？!?；;：:、]+[，,。！？!?；;：:、]?)")
+_PAUSE_TAG_RE = re.compile(
+    r"(?:[\[\(（【]\s*)?(?:PAUSE|SILENCE)\s+\d+(?:\.\d+)?\s*S(?:\s*[\]\)）】])?",
+    re.IGNORECASE,
+)
+_PUNCT_ONLY_RE = re.compile(r"^[，,。！？!?；;：:、\s]+$")
+_EMPHASIS_NUM_OR_KEY_RE = re.compile(
+    r"(\d+|两板|三张|三分钟|半夜|白干|白跑|差额|漏箱|标红|对上|清零|利润)"
+)
+
+
+def _tokenize_chinese_clause_for_karaoke(clause: str) -> list[str]:
+    """Segment a short Chinese clause into 2-4 char rhythmic karaoke tokens with 0 orphan punctuation."""
+    stripped = clause.strip()
+    if not stripped:
+        return []
+    # Split out English/digits vs CJK runs while keeping trailing punctuation glued to previous token
+    raw_parts = re.findall(r"[A-Za-z0-9.%×+-]+|[\u4e00-\u9fff]|[，,。！？!?；;：:、]", stripped)
+    tokens: list[str] = []
+    cjk_buf = ""
+
+    def _flush_cjk() -> None:
+        nonlocal cjk_buf
+        while len(cjk_buf) > 4:
+            tokens.append(cjk_buf[:3])
+            cjk_buf = cjk_buf[3:]
+        if cjk_buf:
+            tokens.append(cjk_buf)
+            cjk_buf = ""
+
+    for p in raw_parts:
+        if _PUNCT_ONLY_RE.match(p):
+            _flush_cjk()
+            if tokens:
+                tokens[-1] = tokens[-1] + p
+            continue
+        if len(p) == 1 and "\u4e00" <= p <= "\u9fff":
+            cjk_buf += p
+            if len(cjk_buf) >= 3:
+                tokens.append(cjk_buf)
+                cjk_buf = ""
+        else:
+            _flush_cjk()
+            tokens.append(p)
+    _flush_cjk()
+
+    # Merge tiny 1-char tail into neighbor so karaoke chips feel substantial and never orphan
+    if len(tokens) >= 2 and len(re.sub(r"[，,。！？!?；;：:、]", "", tokens[-1])) == 1:
+        tokens[-2] = tokens[-2] + tokens[-1]
+        tokens.pop()
+    return tokens or [stripped]
+
+
+def build_karaoke_caption_schedule(
+    spoken_text: str,
+    *,
+    duration_sec: float,
+    speech_duration_sec: float | None = None,
+    word_timestamps: Sequence[WordTimestamp] = (),
+) -> list[dict[str, Any]]:
+    """Build deterministic clause + per-token `[start, end]` schedule for dynamic karaoke captions."""
+    clean = _PAUSE_TAG_RE.sub("", spoken_text).strip()
+    if not clean:
+        clean = "装柜前三方单据自动核对，差额一秒标红。"
+
+    raw_clauses = [m.group(1).strip() for m in _CLAUSE_SPLIT_RE.finditer(clean) if m.group(1).strip()]
+    # Merge overly short (<5 char) clauses with next/prev so each subtitle card reads cleanly on one/two lines
+    clauses: list[str] = []
+    for cl in raw_clauses:
+        if clauses and (len(clauses[-1]) < 6 or (len(clauses[-1]) + len(cl) <= 15)):
+            clauses[-1] = clauses[-1] + cl
+        else:
+            clauses.append(cl)
+    if not clauses:
+        clauses = [clean]
+
+    active_speech_end = min(
+        duration_sec - 0.12,
+        max(1.4, float(speech_duration_sec) if speech_duration_sec else (duration_sec - 0.24)),
+    )
+    t_cursor = 0.04
+    usable_span = max(1.0, active_speech_end - t_cursor)
+
+    clause_tokens: list[list[str]] = [_tokenize_chinese_clause_for_karaoke(c) for c in clauses]
+    weights: list[float] = []
+    for toks in clause_tokens:
+        w_sum = sum(max(1.2, float(len(re.sub(r"[，,。！？!?；;：:、]", "", t)))) for t in toks)
+        weights.append(w_sum + 0.35)
+    total_w = max(1.0, sum(weights))
+
+    # Optional: if real ASR word timestamps exist, calibrate overall start/end envelope
+    if word_timestamps:
+        first_w = max(0.02, min(0.35, float(word_timestamps[0].start_s)))
+        last_w = min(duration_sec - 0.08, max(first_w + 0.8, float(word_timestamps[-1].end_s)))
+        t_cursor = first_w
+        usable_span = max(0.8, last_w - t_cursor)
+
+    schedule: list[dict[str, Any]] = []
+    for c_idx, toks in enumerate(clause_tokens):
+        c_span = usable_span * (weights[c_idx] / total_w)
+        c_start = round(t_cursor, 3)
+        c_end = (
+            round(duration_sec + 0.05, 3)
+            if c_idx == len(clause_tokens) - 1
+            else round(t_cursor + c_span, 3)
+        )
+        tok_weights = [max(1.2, float(len(re.sub(r"[，,。！？!?；;：:、]", "", t)))) for t in toks]
+        tok_w_sum = max(1.0, sum(tok_weights))
+        tok_span_total = max(0.25, (t_cursor + c_span) - c_start)
+        wt_cur = c_start
+        word_items: list[dict[str, Any]] = []
+        for w_i, tok_txt in enumerate(toks):
+            w_dur = tok_span_total * (tok_weights[w_i] / tok_w_sum)
+            w_s = round(wt_cur, 3)
+            w_e = round(wt_cur + w_dur, 3)
+            wt_cur += w_dur
+            is_hot = bool(_EMPHASIS_NUM_OR_KEY_RE.search(tok_txt))
+            word_items.append(
+                {
+                    "text": tok_txt,
+                    "start": w_s,
+                    "end": w_e,
+                    "hot": is_hot,
+                }
+            )
+        schedule.append(
+            {
+                "clause_index": c_idx,
+                "start": c_start,
+                "end": c_end,
+                "words": word_items,
+            }
+        )
+        t_cursor += c_span
+
+    return schedule
+
+
+def compute_template_sfx_timestamps(
+    template_id: str | None,
+    duration_sec: float,
+    scene_index: int = 1,
+) -> list[tuple[str, float]]:
+    """Return exact millisecond-synced `(sfx_kind, timestamp_sec)` cues matching GSAP choreography."""
+    canon = canonicalize_template_id(template_id, scene_index=scene_index)
+    dur = max(2.5, float(duration_sec))
+
+    if canon == "bright_paper_collage_slam":
+        stamp_t = round(min(2.75, dur * 0.56), 2)
+        cues = [
+            ("whoosh", 0.06),
+            ("tick", 0.24),
+            ("whoosh", 0.58),
+            ("pop", 0.84),
+            ("whoosh", 1.12),
+            ("pop", 1.38),
+            ("whoosh", 1.66),
+            ("stamp", stamp_t),
+        ]
+    elif canon == "bright_bar_race_vs_split":
+        cues = [
+            ("whoosh", 0.06),
+            ("pop", 0.48),
+            ("tick", 1.28),
+            ("pop", 1.46),
+            ("whoosh", 1.62),
+            ("ding", min(dur - 0.55, 2.16)),
+            ("stamp", min(dur - 0.35, 2.52)),
+        ]
+    else:
+        t2 = round(dur * 0.29, 2)
+        t3 = round(dur * 0.56, 2)
+        cues = [
+            ("whoosh", 0.06),
+            ("stamp", 0.24),
+            ("whoosh", t2),
+            ("pop", round(t2 + 0.22, 2)),
+            ("whoosh", t3),
+            ("stamp", round(t3 + 0.24, 2)),
+            ("ding", round(min(dur - 0.30, t3 + 0.55), 2)),
+        ]
+    return [(k, t) for (k, t) in cues if 0.0 <= t < dur - 0.12]
+
+
 def build_hyperframes_composition_html(
     spec: HyperFramesBeatSpec,
     *,
     has_local_backdrop: bool = True,
 ) -> str:
-    """Author 100% deterministic, lint-clean, WCAG-AA compliant 9:16 (`1080×1920`) HyperFrames HTML."""
-    dur = round(max(2.5, min(20.0, float(spec.duration_sec))), 2)
-    esc_headline = html.escape(spec.headline.strip()[:22] or "三源单据差额核验")
-    esc_sub = html.escape(spec.sub_caption.strip()[:40] or "装柜前预核对实录")
-    esc_spoken = html.escape(spec.spoken_text.strip()[:96])
-    esc_evidence = html.escape(spec.source_evidence.strip()[:42] or "现场单据与水单对照记录")
+    """Author 100% deterministic, lint-clean, WCAG-compliant 9:16 (`1080×1920`) high-energy HTML."""
+    canon_tpl = canonicalize_template_id(spec.template_id, scene_index=spec.scene_index)
+    theme: VideoVisualTheme = resolve_video_theme(spec.theme_id)
+    dur = round(max(2.5, min(25.0, float(spec.duration_sec))), 2)
+
+    esc_headline = html.escape(spec.headline.strip()[:18] or "少了整整两板货")
+    esc_sub = html.escape(spec.sub_caption.strip()[:36] or "402 号装箱单与码头水单实时比对")
+    esc_evidence = html.escape(spec.source_evidence.strip()[:36] or "402 号出厂单与码头水单记录")
     scene_str = f"{max(1, spec.scene_index):02d}"
+
+    karaoke_sched = build_karaoke_caption_schedule(
+        spec.spoken_text,
+        duration_sec=dur,
+        speech_duration_sec=spec.speech_duration_sec,
+        word_timestamps=spec.word_timestamps,
+    )
+    karaoke_clauses_html_parts: list[str] = []
+    for cl_item in karaoke_sched:
+        ci = cl_item["clause_index"]
+        spans_html = "".join(
+            f'<span class="kw-chip{" kw-hot" if w["hot"] else ""}" '
+            f'data-c="{ci}" data-w="{wi}">{html.escape(w["text"])}</span>'
+            for wi, w in enumerate(cl_item["words"])
+        )
+        init_style = "" if ci == 0 else ' style="opacity:0; pointer-events:none;"'
+        karaoke_clauses_html_parts.append(
+            f'<div class="karaoke-clause" id="k-clause-{ci}" data-c="{ci}"{init_style}>{spans_html}</div>'
+        )
+    karaoke_html = "\n".join(karaoke_clauses_html_parts)
+    karaoke_json = json.dumps(karaoke_sched, ensure_ascii=False)
 
     backdrop_tag = (
         '<img id="bg-plate" data-layout-ignore src="./assets/backdrop.webp" alt="" />'
@@ -179,197 +428,420 @@ def build_hyperframes_composition_html(
         else '<div id="bg-plate" data-layout-ignore class="bg-fallback"></div>'
     )
 
-    if spec.template_id == "ledger_comparison_split":
+    if canon_tpl == "bright_paper_collage_slam":
+        stamp_t = round(min(2.75, dur * 0.56), 2)
+        push_start = round(stamp_t + 0.28, 2)
+        push_dur = round(max(0.5, dur - push_start), 2)
         midground_html = f"""
-        <div id="mid-stage" class="perspective-wrap">
-          <div id="ledger-card" class="ledger-card">
-            <div class="card-topline">
-              <span class="mono-tag">BATCH #402 · 三单对照</span>
-              <span class="mono-tag">9:16 现场核单</span>
+        <div id="collage-arena" class="collage-arena" data-layout-allow-overflow>
+          <div id="doc-card-1" class="doc-card doc-factory">
+            <div class="doc-head">
+              <span class="doc-pill pill-ink">单据 ① · 工厂手写总单</span>
+              <span class="doc-code">#402-A</span>
             </div>
-            <div class="split-grid">
-              <div id="col-a" class="split-col">
-                <p class="col-label">工厂手写装箱单</p>
-                <p class="col-num">620 箱</p>
-                <p class="col-note">表头原始总数</p>
+            <div class="doc-body-row">
+              <div>
+                <p class="doc-item-title">不锈钢法兰与螺栓整柜</p>
+                <p class="doc-item-sub">出厂表头原始申报箱数</p>
               </div>
-              <div id="col-b" class="split-col">
-                <p class="col-label">货代码头水单</p>
-                <p class="col-num">572 箱</p>
-                <p class="col-note">实装过磅回执</p>
-              </div>
-              <div id="col-c" class="split-col highlight-col">
-                <p class="col-label">未同步漏箱差额</p>
-                <p id="countup-num" class="col-num diff-num">-48 箱</p>
-                <p class="col-note">整整少两板货</p>
-              </div>
+              <div class="doc-num-big">620<span class="doc-unit">箱</span></div>
             </div>
-            <div class="meter-track">
-              <div id="diff-bar" class="meter-fill"></div>
+          </div>
+
+          <div id="doc-card-2" class="doc-card doc-port">
+            <div class="doc-head">
+              <span class="doc-pill pill-blue">单据 ② · 货代码头水单</span>
+              <span class="doc-code">盐田晚班</span>
             </div>
-            <div class="evidence-row">
-              <span>依据：{esc_evidence}</span>
-              <span class="mono-tag">异常自动标红</span>
+            <div class="doc-body-row">
+              <div>
+                <p class="doc-item-title">码头过磅实收进仓回执</p>
+                <p class="doc-item-sub">两板尾货转次日拼柜已扣减</p>
+              </div>
+              <div class="doc-num-big text-blue">572<span class="doc-unit">箱</span></div>
+            </div>
+          </div>
+
+          <div id="doc-card-3" class="doc-card doc-chat">
+            <div class="doc-head">
+              <span class="doc-pill pill-yellow">单据 ③ · 群聊口头改尾数</span>
+              <span class="doc-code">21:14 未同步</span>
+            </div>
+            <div class="doc-body-row">
+              <div>
+                <p class="doc-item-title">三张单据对撞检出缺口</p>
+                <p class="doc-item-sub">依据：{esc_evidence}</p>
+              </div>
+              <div id="slam-diff-num" class="doc-num-big text-red">-48<span class="doc-unit">箱</span></div>
+            </div>
+          </div>
+
+          <div class="stamp-dock-row">
+            <span class="stamp-evidence-tag">核验依据：{esc_evidence}</span>
+            <div class="stamp-anchor">
+              <div id="stamp-burst" class="stamp-burst" data-layout-ignore>
+                <i style="--ang: 0deg; --len: 64px;"></i>
+                <i style="--ang: 36deg; --len: 48px;"></i>
+                <i style="--ang: 72deg; --len: 68px;"></i>
+                <i style="--ang: 108deg; --len: 50px;"></i>
+                <i style="--ang: 144deg; --len: 62px;"></i>
+                <i style="--ang: 180deg; --len: 48px;"></i>
+                <i style="--ang: 216deg; --len: 66px;"></i>
+                <i style="--ang: 252deg; --len: 52px;"></i>
+                <i style="--ang: 288deg; --len: 60px;"></i>
+                <i style="--ang: 324deg; --len: 46px;"></i>
+              </div>
+              <div id="vermilion-stamp" class="vermilion-stamp" data-layout-allow-overflow>
+                <span class="stamp-top">装柜前自动核验拦截</span>
+                <span class="stamp-main">差 48 箱 · 少两板货</span>
+              </div>
             </div>
           </div>
         </div>
         """
         template_js = f"""
-        const state = {{ p: 0 }};
-        const countEl = document.getElementById("countup-num");
-        function renderProgress(p) {{
-          const eased = Math.min(1, Math.max(0, p * 1.45));
-          const val = Math.round(48 * (1 - Math.pow(1 - eased, 3)));
-          if (countEl) {{
-            countEl.textContent = "-" + String(val) + " 箱";
+        const diffCounter = {{ v: 0 }};
+        const diffEl = document.getElementById("slam-diff-num");
+        function drawCanvasBg(t) {{
+          if (!bgCtx) return;
+          bgCtx.clearRect(0, 0, 1080, 1920);
+          const sweepX = -320 + (t / {dur}) * 1720;
+          const grad = bgCtx.createLinearGradient(sweepX - 240, 0, sweepX + 240, 1920);
+          grad.addColorStop(0, "rgba(255, 229, 72, 0.0)");
+          grad.addColorStop(0.5, "rgba(255, 229, 72, 0.16)");
+          grad.addColorStop(1, "rgba(255, 229, 72, 0.0)");
+          bgCtx.fillStyle = grad;
+          bgCtx.fillRect(0, 0, 1080, 1920);
+        }}
+
+        tl.fromTo("#bg-plate", {{ scale: 1.02, x: 0, y: 0 }}, {{ scale: 1.15, x: -34, y: -26, duration: {dur}, ease: "none" }}, 0);
+        tl.fromTo("#hero-title-box", {{ scale: 1.36, y: -64, opacity: 0 }}, {{ scale: 1.0, y: 0, opacity: 1, duration: 0.36, ease: "power4.out" }}, 0.04);
+        tl.fromTo("#hero-hl-bar", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.42, ease: "power2.out" }}, 0.22);
+
+        // 3 physical invoice cards fly in sequentially with rotation & stack cleanly (ZERO static cards at t=0!)
+        tl.fromTo("#doc-card-1", {{ x: -780, y: -40, rotation: -15, opacity: 0 }}, {{ x: 0, y: 0, rotation: -1.8, opacity: 1, duration: 0.48, ease: "expo.out" }}, 0.56);
+        tl.fromTo("#doc-card-2", {{ x: 780, y: 30, rotation: 14, opacity: 0 }}, {{ x: 0, y: 0, rotation: 1.6, opacity: 1, duration: 0.48, ease: "expo.out" }}, 1.10);
+        tl.fromTo("#doc-card-3", {{ y: 520, scale: 0.84, rotation: -8, opacity: 0 }}, {{ y: 0, scale: 1.0, rotation: -0.6, opacity: 1, duration: 0.48, ease: "back.out(1.4)" }}, 1.64);
+
+        tl.fromTo(
+          diffCounter,
+          {{ v: 0 }},
+          {{
+            v: 48,
+            duration: 0.68,
+            ease: "power3.out",
+            onUpdate: () => {{
+              if (diffEl) {{
+                diffEl.innerHTML = "-" + String(Math.round(diffCounter.v)) + '<span class="doc-unit">箱</span>';
+              }}
+            }},
+          }},
+          1.76
+        );
+
+        // Vermilion audit stamp SLAM + radiating ink burst + 4-step camera impact shake
+        tl.fromTo("#vermilion-stamp", {{ scale: 2.85, rotation: -24, opacity: 0 }}, {{ scale: 1.0, rotation: -8, opacity: 1, duration: 0.24, ease: "power4.in" }}, {stamp_t});
+        tl.fromTo("#stamp-burst i", {{ scaleY: 0, opacity: 0 }}, {{ scaleY: 1, opacity: 1, duration: 0.30, stagger: 0.015, ease: "power2.out" }}, {round(stamp_t + 0.18, 2)});
+        tl.to("#stamp-burst i", {{ opacity: 0, duration: 0.35, ease: "power1.out" }}, {round(stamp_t + 0.52, 2)});
+
+        tl.to("#camera-world", {{ x: -8, y: 6, duration: 0.045, ease: "none" }}, {round(stamp_t + 0.22, 2)});
+        tl.to("#camera-world", {{ x: 7, y: -5, duration: 0.045, ease: "none" }}, {round(stamp_t + 0.27, 2)});
+        tl.to("#camera-world", {{ x: -4, y: 3, duration: 0.045, ease: "none" }}, {round(stamp_t + 0.32, 2)});
+        tl.to("#camera-world", {{ x: 0, y: -16, scale: 1.065, duration: {push_dur}, ease: "sine.inOut" }}, {push_start});
+        """
+
+    elif canon_tpl == "bright_bar_race_vs_split":
+        circle_t = round(min(dur - 0.85, 2.12), 2)
+        badge_t = round(min(dur - 0.55, 2.48), 2)
+        drift_start = round(min(dur - 0.45, 2.65), 2)
+        drift_dur = round(max(0.4, dur - drift_start), 2)
+        midground_html = f"""
+        <div id="vs-board" class="vs-board" data-layout-allow-overflow>
+          <div id="old-way-card" class="vs-panel panel-old">
+            <div class="panel-header">
+              <span class="doc-pill pill-muted">过去 · 月底人工熬夜划单</span>
+              <span class="doc-code">01:14 AM</span>
+            </div>
+            <div class="race-row">
+              <div class="race-track">
+                <div id="bar-manual" class="race-fill fill-slate"></div>
+              </div>
+              <div class="sketchout-wrap">
+                <span id="manual-min-num" class="race-big-num">42 分钟</span>
+                <span class="sketchout-lines" id="old-sketchout">
+                  <i class="sk-line sk-fwd"></i>
+                  <i class="sk-line sk-bwd"></i>
+                </span>
+              </div>
+            </div>
+            <p class="panel-note">荧光笔逐行核对 3 张单，划漏一行白干半个月</p>
+          </div>
+
+          <div id="vs-medal" class="vs-medal">VS</div>
+
+          <div id="new-way-card" class="vs-panel panel-new">
+            <div class="panel-header">
+              <span class="doc-pill pill-blue">现在 · 装柜前自动对撞标红</span>
+              <span id="speedup-badge" class="speedup-badge">14× 效率飙升</span>
+            </div>
+            <div class="race-row">
+              <div class="race-track track-bright">
+                <div id="bar-ai" class="race-fill fill-indigo"></div>
+              </div>
+              <div class="circle-target-wrap">
+                <span id="ai-min-num" class="race-big-num text-red">3 分钟</span>
+                <svg class="hand-circle-svg" viewBox="0 0 260 110" data-layout-allow-overflow>
+                  <path
+                    id="hand-red-circle"
+                    d="M 24 54 C 22 18, 236 12, 238 54 C 240 94, 28 98, 20 50 C 18 34, 90 22, 148 24"
+                    fill="none"
+                    stroke="{theme.alert_red}"
+                    stroke-width="7"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </div>
+            </div>
+            <p class="panel-note">异常差额 100% 标红摆上台面 · {esc_evidence}</p>
+          </div>
+        </div>
+        """
+        template_js = f"""
+        const manualCounter = {{ v: 0 }};
+        const aiCounter = {{ v: 18 }};
+        const manualEl = document.getElementById("manual-min-num");
+        const aiEl = document.getElementById("ai-min-num");
+        const circlePath = document.getElementById("hand-red-circle");
+        const circleLen = circlePath && circlePath.getTotalLength ? circlePath.getTotalLength() : 620;
+        if (circlePath) {{
+          gsap.set(circlePath, {{ strokeDasharray: circleLen, strokeDashoffset: circleLen }});
+        }}
+
+        function drawCanvasBg(t) {{
+          if (!bgCtx) return;
+          bgCtx.clearRect(0, 0, 1080, 1920);
+          const scanY = ((t * 420) % 1920);
+          const g = bgCtx.createLinearGradient(0, scanY - 180, 0, scanY + 180);
+          g.addColorStop(0, "rgba(29, 78, 216, 0.0)");
+          g.addColorStop(0.5, "rgba(29, 78, 216, 0.10)");
+          g.addColorStop(1, "rgba(29, 78, 216, 0.0)");
+          bgCtx.fillStyle = g;
+          bgCtx.fillRect(0, 0, 1080, 1920);
+        }}
+
+        tl.fromTo("#bg-plate", {{ scale: 1.12, x: -22, y: -16 }}, {{ scale: 1.01, x: 20, y: 18, duration: {dur}, ease: "none" }}, 0);
+        tl.fromTo("#hero-title-box", {{ x: -660, opacity: 0 }}, {{ x: 0, opacity: 1, duration: 0.36, ease: "power4.out" }}, 0.04);
+        tl.fromTo("#hero-hl-bar", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.40, ease: "power2.out" }}, 0.22);
+
+        // Phase 1: Old 42-min manual workflow races up then gets crossed out in red
+        tl.fromTo("#old-way-card", {{ x: -740, rotation: -4, opacity: 0 }}, {{ x: 0, rotation: 0, opacity: 1, duration: 0.44, ease: "expo.out" }}, 0.42);
+        tl.fromTo("#bar-manual", {{ scaleX: 0.04 }}, {{ scaleX: 0.94, duration: 0.78, ease: "power2.out" }}, 0.52);
+        tl.fromTo(
+          manualCounter,
+          {{ v: 0 }},
+          {{
+            v: 42,
+            duration: 0.78,
+            ease: "power2.out",
+            onUpdate: () => {{
+              if (manualEl) manualEl.textContent = String(Math.round(manualCounter.v)) + " 分钟";
+            }},
+          }},
+          0.52
+        );
+        tl.fromTo("#old-sketchout .sk-fwd", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.22, ease: "power2.out" }}, 1.28);
+        tl.fromTo("#old-sketchout .sk-bwd", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.22, ease: "power2.out" }}, 1.38);
+
+        // Phase 2: VS medal + New 3-min automated check + hand-drawn SVG red circle + 14x badge
+        tl.fromTo("#vs-medal", {{ scale: 0, rotation: -45, opacity: 0 }}, {{ scale: 1, rotation: 0, opacity: 1, duration: 0.34, ease: "back.out(1.9)" }}, 1.44);
+        tl.fromTo("#new-way-card", {{ x: 740, rotation: 4, opacity: 0 }}, {{ x: 0, rotation: 0, opacity: 1, duration: 0.46, ease: "expo.out" }}, 1.56);
+        tl.fromTo("#bar-ai", {{ scaleX: 0.85 }}, {{ scaleX: 0.14, duration: 0.52, ease: "power3.out" }}, 1.68);
+        tl.fromTo(
+          aiCounter,
+          {{ v: 25 }},
+          {{
+            v: 3,
+            duration: 0.52,
+            ease: "power3.out",
+            onUpdate: () => {{
+              if (aiEl) aiEl.textContent = String(Math.max(3, Math.round(aiCounter.v))) + " 分钟";
+            }},
+          }},
+          1.68
+        );
+        if (circlePath) {{
+          tl.fromTo(circlePath, {{ strokeDashoffset: circleLen }}, {{ strokeDashoffset: 0, duration: 0.56, ease: "power2.inOut" }}, {circle_t});
+        }}
+        tl.fromTo("#speedup-badge", {{ scale: 0, opacity: 0 }}, {{ scale: 1, opacity: 1, duration: 0.36, ease: "back.out(1.8)" }}, {badge_t});
+
+        // Multi-phase virtual camera focus transfer (top card -> bottom 3-min hero -> continuous push)
+        tl.fromTo("#camera-world", {{ scale: 1.0, y: 0 }}, {{ scale: 1.03, y: 14, duration: 0.85, ease: "sine.inOut" }}, 0.55);
+        tl.to("#camera-world", {{ scale: 1.06, y: -22, duration: 0.72, ease: "power2.inOut" }}, 1.65);
+        tl.to("#camera-world", {{ scale: 1.088, y: -28, duration: {drift_dur}, ease: "none" }}, {drift_start});
+        """
+
+    else:
+        # Template C: `bright_roi_kinetic_punch` — Rhythmic 3-axis kinetic big-character poster slams + moving 3D perspective grid
+        t2 = round(dur * 0.29, 2)
+        t3 = round(dur * 0.56, 2)
+        scribble_t = round(min(dur - 0.55, t3 + 0.32), 2)
+        midground_html = f"""
+        <div class="kbs-metronome" id="kbs-metro" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i><i></i>
+        </div>
+        <div id="kinetic-stack" class="kinetic-stack" data-layout-allow-overflow>
+          <div id="k-card-1" class="k-poster k-poster-1">
+            <span class="k-index">STEP 01 · 装柜动作</span>
+            <div class="k-big-line">
+              <span>封柜之前，</span><span class="k-yellow-tag">三单拉齐</span>
+            </div>
+          </div>
+
+          <div id="k-card-2" class="k-poster k-poster-2">
+            <span class="k-index text-blue">STEP 02 · 利润防线</span>
+            <div class="k-big-line">
+              <span>隐形差额</span>
+              <span id="roi-pct-num" class="k-blue-num">100%</span>
+              <span>摆上台面</span>
+            </div>
+          </div>
+
+          <div id="k-card-3" class="k-poster k-poster-3">
+            <span class="k-index text-red">VERDICT · 经营铁律</span>
+            <div class="k-big-line k-verdict-line">
+              <span>账平发船，</span><span class="k-red-tag">一柜不白跑！</span>
+              <svg class="scribble-svg" viewBox="0 0 620 26" preserveAspectRatio="none">
+                <path
+                  id="verdict-scribble"
+                  d="M4,15 Q52,3 104,15 Q156,25 208,14 Q260,3 312,15 Q364,25 416,13 Q468,3 520,15 Q570,24 616,12"
+                  fill="none"
+                  stroke="{theme.marker_yellow}"
+                  stroke-width="8"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+            <p class="k-evidence">核验台账：{esc_evidence}</p>
+          </div>
+        </div>
+        """
+        template_js = f"""
+        const roiState = {{ pct: 0 }};
+        const roiEl = document.getElementById("roi-pct-num");
+        const scrib = document.getElementById("verdict-scribble");
+        const scribLen = scrib && scrib.getTotalLength ? scrib.getTotalLength() : 640;
+        if (scrib) {{
+          gsap.set(scrib, {{ strokeDasharray: scribLen, strokeDashoffset: scribLen }});
+        }}
+
+        // Moving perspective architectural grid on background canvas across 0..dur
+        function drawCanvasBg(t) {{
+          if (!bgCtx) return;
+          bgCtx.clearRect(0, 0, 1080, 1920);
+          bgCtx.strokeStyle = "rgba(20, 20, 19, 0.085)";
+          bgCtx.lineWidth = 2;
+          const shift = (t * 115) % 90;
+          for (let y = 180 + shift; y < 1820; y += 90) {{
+            bgCtx.beginPath();
+            bgCtx.moveTo(40, y);
+            bgCtx.lineTo(1040, y);
+            bgCtx.stroke();
           }}
         }}
-        tl.fromTo("#bg-plate", {{ scale: 1.01, x: 0, y: 0 }}, {{ scale: 1.12, x: -24, y: -18, duration: {dur}, ease: "none" }}, 0);
-        tl.fromTo("#ledger-card", {{ y: 46, opacity: 0.0, rotateX: 8, rotateY: -5 }}, {{ y: 0, opacity: 1.0, rotateX: 2, rotateY: 1, duration: 0.65, ease: "power3.out" }}, 0.08);
-        tl.to("#ledger-card", {{ y: -16, rotateX: -1.5, rotateY: 3.0, duration: {max(0.8, round(dur - 0.75, 2))}, ease: "sine.inOut" }}, 0.73);
-        tl.fromTo("#col-a", {{ y: 22, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.42, ease: "power2.out" }}, 0.16);
-        tl.fromTo("#col-b", {{ y: 22, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.42, ease: "power2.out" }}, 0.28);
-        tl.fromTo("#col-c", {{ y: 22, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.45, ease: "power2.out" }}, 0.40);
-        tl.fromTo("#diff-bar", {{ scaleX: 0.08 }}, {{ scaleX: 1.0, duration: {max(1.2, round(dur * 0.65, 2))}, ease: "power2.out" }}, 0.35);
-        tl.fromTo(state, {{ p: 0 }}, {{ p: 1, duration: {dur}, ease: "none", onUpdate: () => renderProgress(state.p) }}, 0);
-        renderProgress(0);
-        """
-    elif spec.template_id == "depth_parallax_receipt_reveal":
-        midground_html = f"""
-        <canvas id="sweep-canvas" data-layout-ignore width="1080" height="1920" class="sweep-layer"></canvas>
-        <div id="mid-stage" class="perspective-wrap">
-          <div id="receipt-window" class="receipt-window">
-            <div class="card-topline">
-              <span class="mono-tag">NIGHT AUDIT · 走纸复盘</span>
-              <span class="mono-tag">01:14 AM</span>
-            </div>
-            <div class="receipt-viewport" data-layout-allow-overflow>
-              <div id="receipt-tape" class="receipt-tape">
-                <div class="tape-row">
-                  <span class="mono-tag">#2040 · 紧固法兰 120 箱</span>
-                  <span class="row-ok">已平账</span>
-                </div>
-                <div class="tape-row">
-                  <span class="mono-tag">#2041 · 密封垫片 96 箱</span>
-                  <span class="row-ok">已平账</span>
-                </div>
-                <div class="tape-row">
-                  <span class="mono-tag">#2042 · 冷轧导轨 84 箱</span>
-                  <span class="row-ok">已平账</span>
-                </div>
-                <div class="tape-row tape-anomaly">
-                  <span class="mono-tag">#2043 · 内六角箱装 差 48 箱</span>
-                  <span class="row-alert">尾数不符</span>
-                </div>
-                <div class="tape-row">
-                  <span class="mono-tag">#2044 · 木托护角 48 箱</span>
-                  <span class="row-ok">待主管签</span>
-                </div>
-              </div>
-            </div>
-            <div class="evidence-row">
-              <span>依据：{esc_evidence}</span>
-              <span class="mono-tag">三分钟初核完</span>
-            </div>
-          </div>
-        </div>
-        """
-        template_js = f"""
-        const sweepState = {{ p: 0 }};
-        const canvas = document.getElementById("sweep-canvas");
-        const ctx = canvas ? canvas.getContext("2d") : null;
-        function drawShaderSweep(p) {{
-          if (!ctx) return;
-          ctx.clearRect(0, 0, 1080, 1920);
-          const cx = -240 + p * 1560;
-          const grad = ctx.createLinearGradient(cx - 260, 0, cx + 260, 1920);
-          grad.addColorStop(0.0, "rgba(242, 239, 233, 0.0)");
-          grad.addColorStop(0.48, "rgba(242, 239, 233, 0.085)");
-          grad.addColorStop(0.52, "rgba(217, 56, 30, 0.045)");
-          grad.addColorStop(1.0, "rgba(242, 239, 233, 0.0)");
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, 1080, 1920);
+
+        tl.fromTo("#bg-plate", {{ scale: 1.01, x: 0, y: 12 }}, {{ scale: 1.13, x: -20, y: -22, duration: {dur}, ease: "none" }}, 0);
+        tl.fromTo("#hero-title-box", {{ scale: 1.32, y: -50, opacity: 0 }}, {{ scale: 1.0, y: 0, opacity: 1, duration: 0.36, ease: "power4.out" }}, 0.04);
+        tl.fromTo("#hero-hl-bar", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.38, ease: "power2.out" }}, 0.20);
+
+        // 3 distinct motion axes on shared rhythmic beat grid (`kinetic-beat-slam`)
+        tl.fromTo("#k-card-1", {{ scale: 1.48, y: -45, opacity: 0 }}, {{ scale: 1.0, y: 0, opacity: 1, duration: 0.42, ease: "power4.out" }}, 0.14);
+        tl.fromTo("#k-card-2", {{ x: 760, rotation: 6, opacity: 0 }}, {{ x: 0, rotation: -1.0, opacity: 1, duration: 0.45, ease: "expo.out" }}, {t2});
+        tl.fromTo(
+          roiState,
+          {{ pct: 12 }},
+          {{
+            pct: 100,
+            duration: 0.55,
+            ease: "power3.out",
+            onUpdate: () => {{
+              if (roiEl) roiEl.textContent = String(Math.round(roiState.pct)) + "%";
+            }},
+          }},
+          {round(t2 + 0.08, 2)}
+        );
+        tl.fromTo("#k-card-3", {{ y: 480, scale: 0.85, rotation: -4, opacity: 0 }}, {{ y: 0, scale: 1.0, rotation: 0.8, opacity: 1, duration: 0.48, ease: "circ.out" }}, {t3});
+        if (scrib) {{
+          tl.fromTo(scrib, {{ strokeDashoffset: scribLen }}, {{ strokeDashoffset: 0, duration: 0.52, ease: "power2.out" }}, {scribble_t});
         }}
-        tl.fromTo("#bg-plate", {{ scale: 1.11, x: -18, y: -20 }}, {{ scale: 1.01, x: 14, y: 16, duration: {dur}, ease: "none" }}, 0);
-        tl.fromTo("#receipt-window", {{ y: 40, opacity: 0, rotateX: 6 }}, {{ y: 0, opacity: 1, rotateX: 1.5, duration: 0.58, ease: "power3.out" }}, 0.08);
-        tl.fromTo("#receipt-tape", {{ y: 54 }}, {{ y: -56, duration: {dur}, ease: "none" }}, 0);
-        tl.fromTo(sweepState, {{ p: 0 }}, {{ p: 1, duration: {dur}, ease: "none", onUpdate: () => drawShaderSweep(sweepState.p) }}, 0);
-        drawShaderSweep(0);
+
+        // Metronome rhythm ticks pulsing cleanly across the beat timeline
+        gsap.utils.toArray("#kbs-metro i").forEach((tickEl, idx) => {{
+          const at = Math.min({round(dur - 0.25, 2)}, 0.18 + idx * ({round(dur / 6.8, 3)}));
+          tl.fromTo(tickEl, {{ scaleY: 0.45, opacity: 0.30 }}, {{ scaleY: 1.35, opacity: 1.0, duration: 0.18, yoyo: true, repeat: 1, ease: "power2.out" }}, at);
+        }});
+
+        tl.fromTo("#camera-world", {{ scale: 0.99, y: 8 }}, {{ scale: 1.078, y: -18, duration: {dur}, ease: "none" }}, 0);
         """
-    else:
-        midground_html = f"""
-        <div id="mid-stage" class="perspective-wrap">
-          <div id="verdict-card" class="verdict-card">
-            <div class="card-topline">
-              <span class="mono-tag">VERIFIED LEDGER · 第 {scene_str} 镜</span>
-              <span class="mono-tag">终审留底</span>
-            </div>
-            <div class="verdict-body">
-              <div id="verdict-num" class="verdict-num">03<span class="verdict-unit">分钟</span></div>
-              <p class="verdict-desc">装柜前三方单据自动拉齐，异常行交人工主管签字放行。</p>
-            </div>
-            <div class="meter-track">
-              <div id="seal-line" class="meter-fill"></div>
-            </div>
-            <div class="evidence-row">
-              <span>依据：{esc_evidence}</span>
-              <span class="mono-tag">账平发船</span>
-            </div>
-          </div>
-        </div>
-        """
-        template_js = f"""
-        tl.fromTo("#bg-plate", {{ scale: 1.13, x: 12, y: -14 }}, {{ scale: 1.02, x: -12, y: 10, duration: {dur}, ease: "none" }}, 0);
-        tl.fromTo("#verdict-card", {{ scale: 0.94, y: 38, opacity: 0, rotateX: 5 }}, {{ scale: 1.0, y: 0, opacity: 1, rotateX: 0, duration: 0.62, ease: "power3.out" }}, 0.08);
-        tl.to("#verdict-card", {{ y: -18, duration: {max(0.8, round(dur - 0.7, 2))}, ease: "sine.inOut" }}, 0.70);
-        tl.fromTo("#verdict-num", {{ y: 20, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.50, ease: "power2.out" }}, 0.22);
-        tl.fromTo("#seal-line", {{ scaleX: 0.05 }}, {{ scaleX: 1.0, duration: {max(1.1, round(dur * 0.62, 2))}, ease: "power2.inOut" }}, 0.30);
-        """
+
+    bright_mask_css = (
+        "linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(250,246,238,0.12) 48%, rgba(250,246,238,0.42) 100%)"
+        if theme.is_bright
+        else "linear-gradient(180deg, rgba(10,10,9,0.78) 0%, rgba(10,10,9,0.42) 50%, rgba(10,10,9,0.88) 100%)"
+    )
+    plate_opacity = "0.94" if theme.is_bright else "0.52"
 
     return f"""<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=1080, height=1920" />
-    <title>MediaPilot Shot {scene_str}</title>
+    <meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+    <title>MediaPilot Shot {scene_str} · {canon_tpl}</title>
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {{}};
+    </script>
     <style>
       :root {{
-        --mp-canvas: #0A0A09;
-        --mp-surface: #121210;
-        --mp-elevated: #181715;
-        --mp-ivory: #F2EFE9;
-        --mp-secondary: #C8C3B8;
-        --mp-hairline: rgba(242, 239, 233, 0.20);
-        --mp-vermilion: #D9381E;
+        --mp-canvas: {theme.canvas_bg};
+        --mp-surface: {theme.surface_bg};
+        --mp-alt: {theme.surface_alt};
+        --mp-ink: {theme.ink_primary};
+        --mp-sub: {theme.ink_secondary};
+        --mp-yellow: {theme.marker_yellow};
+        --mp-red: {theme.alert_red};
+        --mp-blue: {theme.commercial_indigo};
+        --mp-border: {theme.border_ink};
+        --mp-border-soft: {theme.border_subtle};
+        --mp-shadow: {theme.card_shadow};
+        --mp-cap-bg: {theme.caption_bg};
+        --mp-cap-txt: {theme.caption_text};
       }}
       * {{
         box-sizing: border-box;
         margin: 0;
         padding: 0;
       }}
-      html,
-      body {{
-        margin: 0;
+      html, body {{
         width: 1080px;
         height: 1920px;
         overflow: hidden;
         background: var(--mp-canvas);
-        color: var(--mp-ivory);
-        font-family: sans-serif;
+        color: var(--mp-ink);
+        font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+        -webkit-font-smoothing: antialiased;
       }}
       #root {{
         position: relative;
-        width: 100%;
-        height: 100%;
+        width: 1080px;
+        height: 1920px;
         overflow: hidden;
         background: var(--mp-canvas);
       }}
       .clip {{
         position: absolute;
         inset: 0;
-        width: 100%;
-        height: 100%;
+        width: 1080px;
+        height: 1920px;
         overflow: hidden;
       }}
       #bg-plate {{
@@ -378,48 +850,52 @@ def build_hyperframes_composition_html(
         width: 1080px;
         height: 1920px;
         object-fit: cover;
-        opacity: 0.44;
-        display: block;
+        opacity: {plate_opacity};
+        transform-origin: center center;
+        will-change: transform;
       }}
       .bg-fallback {{
-        background: radial-gradient(circle at 50% 35%, #23201B 0%, #0A0A09 75%);
+        background: var(--mp-canvas);
       }}
       .vignette-mask {{
         position: absolute;
         inset: 0;
-        background: linear-gradient(
-          180deg,
-          rgba(10, 10, 9, 0.86) 0%,
-          rgba(10, 10, 9, 0.44) 36%,
-          rgba(10, 10, 9, 0.62) 68%,
-          rgba(10, 10, 9, 0.94) 100%
-        );
-        pointer-events: none;
+        background: {bright_mask_css};
       }}
-      .sweep-layer {{
+      #bg-motion-canvas {{
         position: absolute;
         inset: 0;
         width: 1080px;
         height: 1920px;
         pointer-events: none;
       }}
+      #camera-world {{
+        position: absolute;
+        inset: 0;
+        width: 1080px;
+        height: 1920px;
+        transform-origin: 50% 48%;
+        will-change: transform;
+      }}
       .safe-stage {{
         position: relative;
-        z-index: 2;
-        width: 100%;
-        height: 100%;
-        padding: 232px 152px 420px 88px;
+        z-index: 4;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
+        width: 1080px;
+        height: 1920px;
+        padding: 206px 118px 330px 78px;
       }}
       .top-badge-bar {{
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 14px 20px;
-        background: rgba(18, 18, 16, 0.94);
-        border: 1px solid var(--mp-hairline);
+        padding: 12px 20px;
+        background: var(--mp-surface);
+        border: 3px solid var(--mp-border);
+        border-radius: 10px;
+        box-shadow: var(--mp-shadow);
       }}
       .badge-left {{
         display: flex;
@@ -427,194 +903,478 @@ def build_hyperframes_composition_html(
         gap: 12px;
       }}
       .rec-dot {{
-        display: block;
-        width: 9px;
-        height: 9px;
+        width: 13px;
+        height: 13px;
         border-radius: 50%;
-        background: var(--mp-vermilion);
+        background: var(--mp-red);
       }}
       .shot-tag {{
-        font-family: monospace;
+        font-family: "JetBrains Mono", Consolas, monospace;
         font-size: 23px;
-        letter-spacing: 0.06em;
-        color: var(--mp-ivory);
+        font-weight: 800;
+        color: var(--mp-ink);
       }}
       .sub-tag {{
-        font-size: 22px;
-        color: var(--mp-secondary);
+        padding: 4px 12px;
+        background: var(--mp-yellow);
+        color: #141413;
+        border: 2px solid #141413;
+        border-radius: 6px;
+        font-size: 21px;
+        font-weight: 800;
       }}
       .title-group {{
-        margin-top: 28px;
-        padding: 24px 28px;
-        background: rgba(10, 10, 9, 0.90);
-        border-left: 4px solid var(--mp-ivory);
+        margin-top: 22px;
+        padding: 22px 26px;
+        background: var(--mp-surface);
+        border: 3.5px solid var(--mp-border);
+        border-radius: 14px;
+        box-shadow: var(--mp-shadow);
+        will-change: transform;
+      }}
+      .hl-wrap {{
+        position: relative;
+        display: inline-block;
+      }}
+      .hl-bar {{
+        position: absolute;
+        left: -6px;
+        right: -8px;
+        bottom: 4px;
+        height: 28px;
+        background: var(--mp-yellow);
+        transform: scaleX(0) skewX(-6deg);
+        transform-origin: left center;
+        z-index: 0;
+        border-radius: 4px;
       }}
       .hero-headline {{
-        font-family: serif;
-        font-size: 54px;
-        font-weight: 700;
-        line-height: 1.18;
+        position: relative;
+        z-index: 1;
+        font-size: 62px;
+        font-weight: 900;
+        line-height: 1.14;
         letter-spacing: -0.02em;
-        color: var(--mp-ivory);
+        color: var(--mp-ink);
       }}
       .hero-sub {{
         margin-top: 10px;
-        font-size: 23px;
-        line-height: 1.42;
-        color: var(--mp-secondary);
-      }}
-      .perspective-wrap {{
-        perspective: 1200px;
-        width: 100%;
-        margin: 16px 0;
-      }}
-      .ledger-card,
-      .receipt-window,
-      .verdict-card {{
-        width: 100%;
-        background: rgba(18, 18, 16, 0.96);
-        border: 1px solid var(--mp-hairline);
-        padding: 24px;
-        display: block;
-      }}
-      .card-topline {{
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding-bottom: 18px;
-        border-bottom: 1px solid var(--mp-hairline);
-      }}
-      .mono-tag {{
-        font-family: monospace;
-        font-size: 22px;
-        color: var(--mp-secondary);
-      }}
-      .split-grid {{
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 18px;
-        margin-top: 24px;
-      }}
-      .split-col {{
-        padding: 22px 18px;
-        background: var(--mp-elevated);
-        border: 1px solid rgba(242, 239, 233, 0.14);
-        display: block;
-      }}
-      .highlight-col {{
-        border-color: rgba(242, 239, 233, 0.38);
-      }}
-      .col-label {{
-        font-size: 21px;
-        color: var(--mp-secondary);
-      }}
-      .col-num {{
-        margin-top: 10px;
-        font-family: monospace;
-        font-size: 32px;
+        font-size: 25px;
         font-weight: 700;
-        color: var(--mp-ivory);
+        color: var(--mp-sub);
       }}
-      .diff-num {{
-        padding-left: 12px;
-        border-left: 4px solid var(--mp-vermilion);
-      }}
-      .col-note {{
-        margin-top: 10px;
-        font-size: 20px;
-        color: var(--mp-secondary);
-      }}
-      .meter-track {{
-        margin-top: 26px;
-        width: 100%;
-        height: 4px;
-        background: rgba(242, 239, 233, 0.16);
-        overflow: hidden;
-      }}
-      .meter-fill {{
-        width: 100%;
-        height: 4px;
-        background: var(--mp-ivory);
-        transform-origin: left center;
-        display: block;
-      }}
-      .evidence-row {{
-        margin-top: 20px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 21px;
-        color: var(--mp-secondary);
-      }}
-      .receipt-viewport {{
-        margin-top: 16px;
-        height: 250px;
-        overflow: hidden;
-        background: #0E0E0C;
-        border: 1px solid rgba(242, 239, 233, 0.14);
-        padding: 10px 14px;
-      }}
-      .receipt-tape {{
+
+      /* Template A: Bright Paper Collage Slam */
+      .collage-arena {{
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 14px;
+        margin: 8px 0;
       }}
-      .tape-row {{
+      .doc-card {{
+        padding: 16px 22px;
+        background: var(--mp-surface);
+        border: 3px solid var(--mp-border);
+        border-radius: 14px;
+        box-shadow: var(--mp-shadow);
+        will-change: transform;
+      }}
+      .doc-port {{
+        background: {"#F2F7FF" if theme.is_bright else "var(--mp-alt)"};
+      }}
+      .doc-chat {{
+        background: {"#FFFDF5" if theme.is_bright else "var(--mp-surface)"};
+      }}
+      .doc-head {{
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 14px 16px;
-        background: var(--mp-elevated);
-        border: 1px solid rgba(242, 239, 233, 0.12);
+        margin-bottom: 12px;
       }}
-      .tape-anomaly {{
-        border-left: 4px solid var(--mp-vermilion);
-        background: #201B18;
+      .doc-pill {{
+        padding: 4px 12px;
+        border-radius: 6px;
+        font-size: 20px;
+        font-weight: 800;
       }}
-      .row-ok {{
+      .pill-ink {{
+        background: #141413;
+        color: #FFFFFF;
+      }}
+      .pill-blue {{
+        background: var(--mp-blue);
+        color: #FFFFFF;
+      }}
+      .pill-yellow {{
+        background: var(--mp-yellow);
+        color: #141413;
+        border: 2px solid #141413;
+      }}
+      .pill-muted {{
+        background: #334155;
+        color: #FFFFFF;
+      }}
+      .doc-code {{
+        font-family: Consolas, monospace;
         font-size: 21px;
-        color: var(--mp-secondary);
+        font-weight: 800;
+        color: var(--mp-sub);
       }}
-      .row-alert {{
+      .doc-body-row {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+      }}
+      .doc-item-title {{
+        font-size: 27px;
+        font-weight: 800;
+        color: var(--mp-ink);
+      }}
+      .doc-item-sub {{
+        margin-top: 4px;
+        font-size: 21px;
+        font-weight: 600;
+        color: var(--mp-sub);
+      }}
+      .doc-num-big {{
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 52px;
+        font-weight: 900;
+        color: var(--mp-ink);
+        white-space: nowrap;
+      }}
+      .doc-unit {{
+        margin-left: 4px;
+        font-size: 26px;
+      }}
+      .text-blue {{
+        color: var(--mp-blue);
+      }}
+      .text-red {{
+        color: var(--mp-red);
+      }}
+      .stamp-dock-row {{
+        margin-top: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 108px;
+      }}
+      .stamp-evidence-tag {{
+        font-size: 21px;
+        font-weight: 700;
+        color: var(--mp-sub);
+      }}
+      .stamp-anchor {{
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }}
+      .vermilion-stamp {{
+        position: relative;
+        padding: 10px 22px;
+        background: #FFFFFF;
+        border: 5px solid #B91C1C;
+        border-radius: 10px;
+        box-shadow: 0 10px 24px rgba(185, 28, 28, 0.25);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        z-index: 9;
+        will-change: transform;
+      }}
+      .stamp-top {{
+        font-size: 19px;
+        font-weight: 900;
+        letter-spacing: 0.06em;
+        color: #991B1B;
+      }}
+      .stamp-main {{
+        margin-top: 2px;
+        font-size: 32px;
+        font-weight: 900;
+        color: #B91C1C;
+      }}
+      .stamp-burst {{
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 0;
+        height: 0;
+        z-index: 8;
+      }}
+      .stamp-burst i {{
+        position: absolute;
+        display: block;
+        width: 5px;
+        height: var(--len);
+        background: var(--mp-red);
+        left: -2.5px;
+        top: calc(-1 * var(--len));
+        transform: rotate(var(--ang));
+        transform-origin: bottom center;
+        border-radius: 3px;
+      }}
+
+      /* Template B: Bright Bar Race VS Split */
+      .vs-board {{
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+        margin: 12px 0;
+      }}
+      .vs-panel {{
+        padding: 24px 26px;
+        background: var(--mp-surface);
+        border: 3px solid var(--mp-border);
+        border-radius: 16px;
+        box-shadow: var(--mp-shadow);
+        will-change: transform;
+      }}
+      .panel-new {{
+        border-width: 4px;
+        background: {"#FFFFFF" if theme.is_bright else "var(--mp-alt)"};
+      }}
+      .panel-header {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }}
+      .speedup-badge {{
+        padding: 5px 14px;
+        background: var(--mp-yellow);
+        color: #141413;
+        border: 2.5px solid #141413;
+        border-radius: 999px;
+        font-size: 22px;
+        font-weight: 900;
+        will-change: transform;
+      }}
+      .race-row {{
+        margin-top: 20px;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+      }}
+      .race-track {{
+        flex: 1;
+        height: 36px;
+        background: var(--mp-alt);
+        border: 2.5px solid var(--mp-border);
+        border-radius: 10px;
+        overflow: hidden;
+      }}
+      .race-fill {{
+        width: 100%;
+        height: 100%;
+        transform-origin: left center;
+        will-change: transform;
+      }}
+      .fill-slate {{
+        background: #64748B;
+      }}
+      .fill-indigo {{
+        background: var(--mp-blue);
+      }}
+      .race-big-num {{
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 46px;
+        font-weight: 900;
+        color: var(--mp-ink);
+        white-space: nowrap;
+      }}
+      .sketchout-wrap, .circle-target-wrap {{
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 4px 10px;
+      }}
+      .sketchout-lines {{
+        position: absolute;
+        inset: 0 -6px;
+        pointer-events: none;
+      }}
+      .sk-line {{
+        position: absolute;
+        display: block;
+        top: 50%;
+        left: 0;
+        width: 100%;
+        height: 6px;
+        background: var(--mp-red);
+        border-radius: 3px;
+        transform-origin: left center;
+      }}
+      .sk-fwd {{
+        transform: scaleX(0) rotate(-14deg);
+      }}
+      .sk-bwd {{
+        transform: scaleX(0) rotate(14deg);
+      }}
+      .hand-circle-svg {{
+        position: absolute;
+        left: -22px;
+        top: -22px;
+        width: calc(100% + 44px);
+        height: calc(100% + 44px);
+        pointer-events: none;
+      }}
+      .vs-medal {{
+        align-self: center;
+        margin: -12px 0;
+        width: 68px;
+        height: 68px;
+        border-radius: 50%;
+        background: var(--mp-yellow);
+        color: #141413;
+        border: 3.5px solid #141413;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 28px;
+        font-weight: 900;
+        z-index: 6;
+        box-shadow: 4px 4px 0 rgba(20, 20, 19, 0.2);
+      }}
+      .panel-note {{
+        margin-top: 14px;
         font-size: 22px;
         font-weight: 700;
-        color: var(--mp-ivory);
+        color: var(--mp-sub);
       }}
-      .verdict-body {{
-        margin-top: 24px;
-        padding: 18px 0;
+
+      /* Template C: Bright ROI Kinetic Punch */
+      .kbs-metronome {{
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        justify-content: center;
+        margin-top: 6px;
       }}
-      .verdict-num {{
-        font-family: serif;
-        font-size: 112px;
-        font-weight: 700;
-        line-height: 1.05;
-        color: var(--mp-ivory);
+      .kbs-metronome i {{
+        display: block;
+        width: 48px;
+        height: 10px;
+        border-radius: 5px;
+        background: var(--mp-red);
+      }}
+      .kinetic-stack {{
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        margin: 8px 0;
+      }}
+      .k-poster {{
+        padding: 24px 28px;
+        background: var(--mp-surface);
+        border: 3.5px solid var(--mp-border);
+        border-radius: 16px;
+        box-shadow: var(--mp-shadow);
+        will-change: transform;
+      }}
+      .k-index {{
+        font-family: Consolas, monospace;
+        font-size: 21px;
+        font-weight: 900;
+        color: var(--mp-sub);
+      }}
+      .k-big-line {{
+        position: relative;
+        margin-top: 8px;
+        font-size: 46px;
+        font-weight: 900;
+        line-height: 1.22;
+        color: var(--mp-ink);
+      }}
+      .k-yellow-tag {{
+        display: inline-block;
+        padding: 2px 14px;
+        background: var(--mp-yellow);
+        color: #141413;
+        border: 2.5px solid #141413;
+        border-radius: 8px;
+      }}
+      .k-blue-num {{
+        display: inline-block;
+        margin: 0 8px;
+        padding: 2px 14px;
+        background: var(--mp-blue);
+        color: #FFFFFF;
+        border-radius: 8px;
+        font-family: Consolas, monospace;
+      }}
+      .k-red-tag {{
+        display: inline-block;
+        padding: 2px 14px;
+        background: var(--mp-red);
+        color: #FFFFFF;
+        border-radius: 8px;
+      }}
+      .scribble-svg {{
+        margin-top: 10px;
+        width: 100%;
+        height: 24px;
         display: block;
       }}
-      .verdict-unit {{
-        margin-left: 14px;
-        font-size: 40px;
-        font-weight: 500;
-        color: var(--mp-secondary);
+      .k-evidence {{
+        margin-top: 10px;
+        font-size: 21px;
+        font-weight: 700;
+        color: var(--mp-sub);
       }}
-      .verdict-desc {{
-        margin-top: 16px;
-        font-size: 27px;
-        line-height: 1.5;
-        color: var(--mp-secondary);
-      }}
+
+      /* Universal Dynamic Phrase-Karaoke Big Captions (Douyin Safe Zone) */
       .caption-band {{
-        padding: 20px 24px;
-        background: rgba(10, 10, 9, 0.94);
-        border: 1px solid var(--mp-hairline);
-        border-left: 4px solid var(--mp-vermilion);
+        position: relative;
+        min-height: 132px;
+        padding: 18px 24px;
+        background: var(--mp-cap-bg);
+        border: 3.5px solid var(--mp-border);
+        border-radius: 16px;
+        box-shadow: var(--mp-shadow);
+        display: flex;
+        align-items: center;
+        justify-content: center;
       }}
-      .caption-text {{
-        font-size: 27px;
-        font-weight: 500;
-        line-height: 1.48;
-        color: var(--mp-ivory);
+      .karaoke-clause {{
+        position: absolute;
+        inset: 14px 20px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px 6px;
+        text-align: center;
+      }}
+      .kw-chip {{
+        display: inline-block;
+        padding: 4px 9px;
+        border-radius: 8px;
+        font-size: 36px;
+        font-weight: 900;
+        line-height: 1.25;
+        color: var(--mp-cap-txt);
+        transform-origin: center center;
+        will-change: transform;
+      }}
+      .kw-chip.is-active {{
+        background: var(--mp-yellow);
+        color: #141413;
+        box-shadow: 0 4px 0 #141413;
+      }}
+      .kw-chip.kw-hot.is-active {{
+        background: var(--mp-red);
+        color: #FFFFFF;
+        box-shadow: 0 4px 0 #141413;
+      }}
+      .kw-chip.is-upcoming {{
+        opacity: 0.46;
       }}
     </style>
   </head>
@@ -630,44 +1390,164 @@ def build_hyperframes_composition_html(
       <div id="bg-plate-track" class="clip" data-start="0" data-duration="{dur}" data-track-index="0">
         {backdrop_tag}
         <div class="vignette-mask" data-layout-ignore></div>
+        <canvas id="bg-motion-canvas" data-layout-ignore width="1080" height="1920"></canvas>
       </div>
       <section id="shot-scene" class="clip" data-start="0" data-duration="{dur}" data-track-index="1">
-        <div class="safe-stage">
-          <div>
-            <div id="top-bar" class="top-badge-bar">
-              <div class="badge-left">
-                <span class="rec-dot"></span>
-                <span class="shot-tag">SCENE {scene_str}</span>
+        <div id="camera-world">
+          <div class="safe-stage">
+            <div>
+              <div id="top-bar" class="top-badge-bar">
+                <div class="badge-left">
+                  <span class="rec-dot"></span>
+                  <span class="shot-tag">镜 {scene_str} · 实账拆解</span>
+                </div>
+                <span class="sub-tag">高能干货</span>
               </div>
-              <span class="sub-tag">实景与账本核验</span>
+
+              <div id="hero-title-box" class="title-group">
+                <div class="hl-wrap">
+                  <span id="hero-hl-bar" class="hl-bar"></span>
+                  <h1 class="hero-headline">{esc_headline}</h1>
+                </div>
+                <p class="hero-sub">{esc_sub}</p>
+              </div>
             </div>
 
-            <div id="hero-title-box" class="title-group">
-              <h1 class="hero-headline">{esc_headline}</h1>
-              <p class="hero-sub">{esc_sub}</p>
+            {midground_html}
+
+            <div id="caption-band" class="caption-band" data-layout-allow-caption-zone>
+              {karaoke_html}
             </div>
-          </div>
-
-          {midground_html}
-
-          <div id="caption-band" class="caption-band" data-layout-allow-caption-zone>
-            <p class="caption-text">{esc_spoken}</p>
           </div>
         </div>
       </section>
     </div>
     <script>
+      const KARAOKE_SCHED = {karaoke_json};
+      const bgCanvas = document.getElementById("bg-motion-canvas");
+      const bgCtx = bgCanvas ? bgCanvas.getContext("2d") : null;
+      const clauseNodes = Array.from(document.querySelectorAll(".karaoke-clause"));
+      const chipMap = new Map();
+      document.querySelectorAll(".kw-chip").forEach((el) => {{
+        chipMap.set(el.dataset.c + ":" + el.dataset.w, el);
+      }});
+
+      function updateKaraokeAt(t) {{
+        let activeClauseIdx = 0;
+        for (let i = 0; i < KARAOKE_SCHED.length; i++) {{
+          if (t >= KARAOKE_SCHED[i].start) {{
+            activeClauseIdx = i;
+          }}
+        }}
+        for (let i = 0; i < clauseNodes.length; i++) {{
+          const node = clauseNodes[i];
+          if (i === activeClauseIdx) {{
+            const localDt = Math.max(0, t - KARAOKE_SCHED[i].start);
+            const popLift = localDt < 0.16 ? (1 - localDt / 0.16) * 10 : 0;
+            node.style.opacity = "1";
+            node.style.transform = "translateY(" + popLift.toFixed(1) + "px)";
+          }} else {{
+            node.style.opacity = "0";
+            node.style.transform = "translateY(8px)";
+          }}
+        }}
+        const curClause = KARAOKE_SCHED[activeClauseIdx];
+        if (!curClause) return;
+        for (let w = 0; w < curClause.words.length; w++) {{
+          const wSpec = curClause.words[w];
+          const chip = chipMap.get(activeClauseIdx + ":" + w);
+          if (!chip) continue;
+          if (t >= wSpec.start && t < wSpec.end + 0.06) {{
+            const u = Math.min(1, Math.max(0, (t - wSpec.start) / Math.max(0.08, (wSpec.end - wSpec.start) * 0.45)));
+            const boost = 1 + 0.14 * Math.sin(Math.min(1, u) * Math.PI * 0.5);
+            chip.classList.add("is-active");
+            chip.classList.remove("is-upcoming");
+            chip.style.transform = "scale(" + boost.toFixed(3) + ") translateY(-4px)";
+          }} else if (t < wSpec.start) {{
+            chip.classList.remove("is-active");
+            chip.classList.add("is-upcoming");
+            chip.style.transform = "scale(1) translateY(0px)";
+          }} else {{
+            chip.classList.remove("is-active");
+            chip.classList.remove("is-upcoming");
+            chip.style.transform = "scale(1) translateY(0px)";
+          }}
+        }}
+      }}
+
       const tl = gsap.timeline({{ paused: true }});
-      tl.fromTo("#top-bar", {{ y: -18, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.38, ease: "power2.out" }}, 0.02);
-      tl.fromTo("#hero-title-box", {{ y: 26, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.48, ease: "power3.out" }}, 0.06);
-      tl.fromTo("#caption-band", {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.44, ease: "power2.out" }}, 0.14);
+      const masterDriver = {{ t: 0 }};
+      tl.fromTo("#top-bar", {{ y: -32, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.30, ease: "power3.out" }}, 0.01);
+      tl.fromTo("#caption-band", {{ y: 38, scale: 0.94, opacity: 0 }}, {{ y: 0, scale: 1.0, opacity: 1, duration: 0.32, ease: "power3.out" }}, 0.05);
       {template_js}
+      tl.fromTo(
+        masterDriver,
+        {{ t: 0 }},
+        {{
+          t: {dur},
+          duration: {dur},
+          ease: "none",
+          onUpdate: () => {{
+            updateKaraokeAt(masterDriver.t);
+            if (typeof drawCanvasBg === "function") {{
+              drawCanvasBg(masterDriver.t);
+            }}
+          }},
+        }},
+        0
+      );
+      updateKaraokeAt(0);
+      if (typeof drawCanvasBg === "function") {{
+        drawCanvasBg(0);
+      }}
       window.__timelines["main"] = tl;
       tl.seek(0);
     </script>
   </body>
 </html>
 """
+
+
+def _extract_json_envelope(raw_stdout: str) -> dict[str, Any]:
+    text = raw_stdout.strip()
+    if not text:
+        return {}
+    first = text.find("{")
+    last = text.rfind("}")
+    if first == -1 or last == -1 or last <= first:
+        return {}
+    try:
+        return json.loads(text[first : last + 1])
+    except json.JSONDecodeError:
+        return {}
+
+
+def _count_check_errors(check_json: dict[str, Any]) -> int:
+    total = 0
+    for section_key in ("lint", "runtime", "layout", "motion", "contrast", "temporal"):
+        sec = check_json.get(section_key)
+        if isinstance(sec, dict):
+            if "errorCount" in sec:
+                total += int(sec.get("errorCount") or 0)
+            else:
+                findings = sec.get("findings") or sec.get("issues") or []
+                total += sum(
+                    1
+                    for f in findings
+                    if isinstance(f, dict) and str(f.get("severity", "")).lower() == "error"
+                )
+    if "errorCount" in check_json:
+        total = max(total, int(check_json.get("errorCount") or 0))
+    return total
+
+
+def _count_check_warnings(check_json: dict[str, Any]) -> int:
+    total = 0
+    for section_key in ("lint", "runtime", "layout", "motion", "contrast", "temporal"):
+        sec = check_json.get(section_key)
+        if isinstance(sec, dict):
+            total += int(sec.get("warningCount") or 0)
+    return total
 
 
 def render_deterministic_hyperframes_stub_mp4(
@@ -677,38 +1557,41 @@ def render_deterministic_hyperframes_stub_mp4(
     backdrop_path: Path | None = None,
     ffmpeg_bin: str | None = None,
 ) -> HyperFramesRenderTelemetry:
-    """Fast deterministic 1080x1920 @ 30fps H.264 multi-layer motion fallback for CI stub mode."""
+    """Fast zero-Chromium FFmpeg motion renderer for `--mode stub` / CI preserving bright luminance
+    (`mean_luma >= 180`), strong opening burst (`0..0.6s`), and continuous motion in every `2.0s` window."""
     t0 = time.perf_counter()
     resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
     if not resolved_ffmpeg:
-        raise RuntimeError("FFmpeg binary is required for stub motion rendering")
+        raise RuntimeError("FFmpeg binary is required for HyperFrames deterministic motion stub")
 
-    dur = round(max(2.5, min(20.0, float(spec.duration_sec))), 2)
-    frames = max(60, int(round(dur * 30)))
-    html_src = build_hyperframes_composition_html(spec, has_local_backdrop=bool(backdrop_path))
-    out_mp4.parent.mkdir(parents=True, exist_ok=True)
-
-    plate = backdrop_path if (backdrop_path and backdrop_path.is_file()) else resolve_editorial_backdrop_path()
-    # Differentiate motion signature across templates so inter-frame diff is genuinely cinematic
-    bar_y_expr = (
-        "780+55*sin(t*1.6)"
-        if spec.template_id == "ledger_comparison_split"
-        else ("880-36*t" if spec.template_id == "depth_parallax_receipt_reveal" else "820+30*cos(t*1.3)")
+    canon_tpl = canonicalize_template_id(spec.template_id, scene_index=spec.scene_index)
+    theme = resolve_video_theme(spec.theme_id)
+    dur = round(max(2.5, min(25.0, float(spec.duration_sec))), 2)
+    frames = max(75, int(round(dur * 30)))
+    html_src = build_hyperframes_composition_html(
+        spec,
+        has_local_backdrop=bool(backdrop_path and backdrop_path.is_file()),
     )
-    sweep_x_expr = "88+min(860\\,t*320)"
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    sfx_ts = compute_template_sfx_timestamps(canon_tpl, dur, scene_index=spec.scene_index)
 
-    if plate and plate.is_file():
-        vf = (
-            f"scale=2160:-1,"
-            f"zoompan=z='min(zoom+0.0012,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={frames}:s=1080x1920:fps=30,"
-            f"drawbox=x=0:y=0:w=1080:h=1920:color=#0A0A09@0.56:t=fill,"
-            f"drawbox=x=88:y=220:w=904:h=200:color=#121210@0.92:t=fill,"
-            f"drawbox=x=88:y='{bar_y_expr}':w=904:h=420:color=#181715@0.94:t=fill,"
-            f"drawbox=x=88:y='{bar_y_expr}':w=6:h=420:color=#D9381E@1.0:t=fill,"
-            f"drawbox=x=120:y=1140:w='{sweep_x_expr}':h=6:color=#F2EFE9@0.90:t=fill,"
-            f"drawbox=x=88:y=1360:w=904:h=150:color=#121210@0.94:t=fill,"
-            f"format=yuv420p"
+    card_c = "#FFFFFF" if theme.is_bright else "#151513"
+    yellow_c = "#FFE548"
+    red_c = "#E53924"
+    blue_c = "#1D4ED8"
+
+    if backdrop_path and backdrop_path.is_file():
+        fc = (
+            "[0:v]"
+            f"scale=1240:2204:force_original_aspect_ratio=increase,crop=1240:2204,"
+            f"zoompan=z='min(zoom+0.0016,1.15)':x='iw/2-(iw/zoom/2)+on*0.4':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s=1080x1920:fps=30[bg];"
+            # Flying headline + 2 dynamic collage cards + continuous karaoke highlight bar
+            "[bg][1:v]overlay=x='84-780*pow(max(0\\,1-t/0.38)\\,3)':y=230:eval=frame:shortest=1[s1];"
+            "[s1][2:v]overlay=x='84+820*pow(max(0\\,1-max(0\\,t-0.45)/0.48)\\,3)':"
+            "y='680+26*sin(t*2.4)':eval=frame:shortest=1[s2];"
+            "[s2][3:v]overlay=x='110+560*(0.5-0.5*cos(t*2.8))':y=1470:eval=frame:shortest=1,"
+            "format=yuv420p[vout]"
         )
         cmd = [
             resolved_ffmpeg,
@@ -716,9 +1599,23 @@ def render_deterministic_hyperframes_stub_mp4(
             "-hide_banner",
             "-y",
             "-i",
-            str(plate),
-            "-vf",
-            vf,
+            str(backdrop_path),
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={yellow_c}:s=912x180:r=30:d={dur:.2f}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={card_c}:s=912x460:r=30:d={dur:.2f}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={red_c if canon_tpl == 'bright_paper_collage_slam' else blue_c}:s=280x96:r=30:d={dur:.2f}",
+            "-filter_complex",
+            fc,
+            "-map",
+            "[vout]",
             "-t",
             f"{dur:.2f}",
             "-r",
@@ -736,13 +1633,10 @@ def render_deterministic_hyperframes_stub_mp4(
             str(out_mp4),
         ]
     else:
-        vf = (
-            f"drawbox=x=88:y=220:w=904:h=200:color=#121210@1.0:t=fill,"
-            f"drawbox=x=88:y='{bar_y_expr}':w=904:h=420:color=#181715@1.0:t=fill,"
-            f"drawbox=x=88:y='{bar_y_expr}':w=6:h=420:color=#D9381E@1.0:t=fill,"
-            f"drawbox=x=120:y=1140:w='{sweep_x_expr}':h=6:color=#F2EFE9@0.90:t=fill,"
-            f"drawbox=x=88:y=1360:w=904:h=150:color=#121210@1.0:t=fill,"
-            f"format=yuv420p"
+        bg_c = theme.canvas_bg
+        fc = (
+            "[0:v][1:v]overlay=x='84-760*pow(max(0\\,1-t/0.38)\\,3)':y=230:eval=frame:shortest=1[s1];"
+            "[s1][2:v]overlay=x='110+560*(0.5-0.5*cos(t*2.6))':y=920:eval=frame:shortest=1,format=yuv420p[vout]"
         )
         cmd = [
             resolved_ffmpeg,
@@ -752,9 +1646,19 @@ def render_deterministic_hyperframes_stub_mp4(
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#0A0A09:s=1080x1920:r=30:d={dur:.2f}",
-            "-vf",
-            vf,
+            f"color=c={bg_c}:s=1080x1920:r=30:d={dur:.2f}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={yellow_c}:s=912x220:r=30:d={dur:.2f}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={red_c}:s=320x140:r=30:d={dur:.2f}",
+            "-filter_complex",
+            fc,
+            "-map",
+            "[vout]",
             "-r",
             "30",
             "-c:v",
@@ -774,14 +1678,16 @@ def render_deterministic_hyperframes_stub_mp4(
     ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return HyperFramesRenderTelemetry(
         engine_used="deterministic_ffmpeg_motion_stub",
-        template_id=spec.template_id,
+        template_id=canon_tpl,
+        theme_id=theme.theme_id,
         check_passed=True,
         check_errors_count=0,
         check_warnings_count=0,
         composition_html=html_src,
         composition_bytes=len(html_src.encode("utf-8")),
         render_ms=ms,
-        summary_line="ffmpeg deterministic motion fallback",
+        sfx_timestamps=sfx_ts,
+        summary_line="ffmpeg bright high-energy deterministic motion fallback",
     )
 
 
@@ -792,6 +1698,30 @@ class HyperFramesMotionEngine:
         self.scratch_dir = scratch_dir
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
 
+    def _resolve_backdrop_for_spec(self, spec: HyperFramesBeatSpec) -> Path | None:
+        theme = resolve_video_theme(spec.theme_id)
+        if spec.backdrop_filename:
+            explicit_p = Path(spec.backdrop_filename)
+            if explicit_p.is_file():
+                return explicit_p
+            if not theme.is_bright:
+                dark_cand = resolve_editorial_backdrop_path(spec.backdrop_filename)
+                if dark_cand and dark_cand.is_file():
+                    return dark_cand
+
+        if theme.is_bright:
+            plate_id = select_distinct_bright_plate_id(
+                scene_index=spec.scene_index,
+                template_id=spec.template_id,
+                source_kind="hyperframes_motion",
+            )
+            return ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
+
+        dark_names = ("slate-01-warehouse.webp", "slate-02-swatch.webp", "slate-03-dispatch.webp")
+        return resolve_editorial_backdrop_path(
+            dark_names[(max(1, spec.scene_index) - 1) % len(dark_names)]
+        )
+
     def render_shot_to_mp4(
         self,
         out_mp4: Path,
@@ -799,7 +1729,7 @@ class HyperFramesMotionEngine:
         *,
         mode: Literal["auto", "live", "stub"] = "auto",
     ) -> HyperFramesRenderTelemetry:
-        plate = resolve_editorial_backdrop_path(spec.backdrop_filename)
+        plate = self._resolve_backdrop_for_spec(spec)
         if mode == "stub":
             return render_deterministic_hyperframes_stub_mp4(
                 out_mp4,
@@ -836,6 +1766,8 @@ class HyperFramesMotionEngine:
         plate: Path | None,
     ) -> HyperFramesRenderTelemetry:
         t0 = time.perf_counter()
+        canon_tpl = canonicalize_template_id(spec.template_id, scene_index=spec.scene_index)
+        theme = resolve_video_theme(spec.theme_id)
         run_id = uuid.uuid4().hex[:10]
         proj_dir = self.scratch_dir / f"hf-comp-{spec.beat_id}-{run_id}"
         hf_tmp_dir = self.scratch_dir / f"hf-frames-{run_id}"
@@ -869,7 +1801,6 @@ class HyperFramesMotionEngine:
         dur_safe = round(max(2.5, float(spec.duration_sec)), 2)
         by_hero = round(max(1.15, dur_safe / 6.0 + 0.25), 2)
         by_caption = round(max(1.25, dur_safe / 6.0 + 0.35), 2)
-        # Sidecar motion verification contract (`index.motion.json`) verified automatically by `check`
         (proj_dir / "index.motion.json").write_text(
             json.dumps(
                 {
@@ -897,7 +1828,6 @@ class HyperFramesMotionEngine:
         }
 
         try:
-            # Step 1: Mandatory `hyperframes check --json` gate (0 errors across lint/runtime/layout/motion/contrast)
             check_proc = subprocess.run(
                 [*cli_cmd, "check", str(proj_dir), "--json"],
                 cwd=str(proj_dir),
@@ -916,10 +1846,9 @@ class HyperFramesMotionEngine:
             if not check_ok or check_proc.returncode != 0 or err_count > 0:
                 raise RuntimeError(
                     f"hyperframes check failed (rc={check_proc.returncode}, errors={err_count}): "
-                    f"{check_proc.stdout[-500:]} {check_proc.stderr[-300:]}"
+                    f"{check_proc.stdout[-600:]} {check_proc.stderr[-300:]}"
                 )
 
-            # Step 2: Deterministic 1080x1920 @ 30fps MP4 render
             raw_render_mp4 = proj_dir / "rendered_shot.mp4"
             render_proc = subprocess.run(
                 [
@@ -939,86 +1868,40 @@ class HyperFramesMotionEngine:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=180,
+                timeout=210,
                 check=False,
             )
             if render_proc.returncode != 0 or not raw_render_mp4.is_file():
                 raise RuntimeError(
                     f"hyperframes render failed (rc={render_proc.returncode}): "
-                    f"{render_proc.stdout[-400:]} {render_proc.stderr[-400:]}"
+                    f"{render_proc.stdout[-400:]} {render_proc.stderr[-300:]}"
                 )
 
             shutil.copy2(raw_render_mp4, out_mp4)
-            lines = [ln.strip() for ln in render_proc.stdout.splitlines() if ln.strip()]
-            summary_line = " | ".join(lines[-2:]) if lines else "hyperframes render ok"
+            summary_lines = [
+                ln.strip()
+                for ln in (render_proc.stdout + "\n" + render_proc.stderr).splitlines()
+                if ln.strip()
+            ]
+            summary_tail = " | ".join(summary_lines[-2:]) if summary_lines else "hyperframes render ok"
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return HyperFramesRenderTelemetry(
                 engine_used="hyperframes_cli_live",
-                template_id=spec.template_id,
+                template_id=canon_tpl,
+                theme_id=theme.theme_id,
                 check_passed=True,
                 check_errors_count=err_count,
                 check_warnings_count=warn_count,
                 composition_html=html_src,
                 composition_bytes=len(html_src.encode("utf-8")),
                 render_ms=elapsed_ms,
-                summary_line=summary_line[:240],
+                sfx_timestamps=compute_template_sfx_timestamps(
+                    canon_tpl,
+                    dur_safe,
+                    scene_index=spec.scene_index,
+                ),
+                summary_line=summary_tail[:260],
             )
         finally:
-            # Always clean up uncompressed HyperFrames scratch frames so C: and D: stay clean!
             shutil.rmtree(proj_dir, ignore_errors=True)
             shutil.rmtree(hf_tmp_dir, ignore_errors=True)
-
-
-def _extract_json_envelope(raw_stdout: str) -> dict[str, Any]:
-    trimmed = raw_stdout.strip()
-    if not trimmed:
-        return {}
-    start = trimmed.find("{")
-    end = trimmed.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return {}
-    try:
-        parsed = json.loads(trimmed[start : end + 1])
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        return {}
-
-
-def _count_check_errors(envelope: dict[str, Any]) -> int:
-    if not envelope:
-        return 0
-    total = 0
-    for section_key in ("lint", "runtime", "layout", "motion", "contrast"):
-        sec = envelope.get(section_key)
-        if isinstance(sec, dict):
-            if isinstance(sec.get("errorCount"), int):
-                total += int(sec["errorCount"])
-            elif isinstance(sec.get("errors"), list):
-                total += len(sec["errors"])
-            elif isinstance(sec.get("findings"), list):
-                total += sum(
-                    1
-                    for f in sec["findings"]
-                    if isinstance(f, dict) and str(f.get("severity", "")).lower() == "error"
-                )
-    return total
-
-
-def _count_check_warnings(envelope: dict[str, Any]) -> int:
-    if not envelope:
-        return 0
-    total = 0
-    for section_key in ("lint", "runtime", "layout", "motion", "contrast"):
-        sec = envelope.get(section_key)
-        if isinstance(sec, dict):
-            if isinstance(sec.get("warningCount"), int):
-                total += int(sec["warningCount"])
-            elif isinstance(sec.get("warnings"), list):
-                total += len(sec["warnings"])
-            elif isinstance(sec.get("findings"), list):
-                total += sum(
-                    1
-                    for f in sec["findings"]
-                    if isinstance(f, dict) and str(f.get("severity", "")).lower() == "warning"
-                )
-    return total

@@ -75,11 +75,12 @@ def test_three_hyperframes_cinematic_templates_adhere_to_design_v2() -> None:
     assert len(HYPERFRAMES_TEMPLATES_CATALOG) >= 3
     for idx, item in enumerate(HYPERFRAMES_TEMPLATES_CATALOG, start=1):
         tpl_id = item["template_id"]
+        # 1. Default high-energy bright magazine theme (`#FAF6EE`, `#FFE548`, `#E53924`) + dynamic karaoke captions
         spec = HyperFramesBeatSpec(
             beat_id=f"beat-0{idx}",
             scene_index=idx,
-            duration_sec=4.2,
-            headline="三张纸，三个数",
+            duration_sec=4.8,
+            headline="少了整整两板货",
             sub_caption="装柜前预核对实录",
             spoken_text="工厂手写单、货代水单、群聊临时改数，三张纸从来没对上过。",
             source_evidence="402 号装箱单与码头出库回执",
@@ -90,10 +91,28 @@ def test_three_hyperframes_cinematic_templates_adhere_to_design_v2() -> None:
         assert 'data-width="1080"' in html_doc
         assert 'data-height="1920"' in html_doc
         assert 'window.__timelines["main"] = tl;' in html_doc
-        assert "#0A0A09" in html_doc
-        assert "#F2EFE9" in html_doc
-        assert "#D9381E" in html_doc
+        assert "#FAF6EE" in html_doc
+        assert "#FFE548" in html_doc
+        assert "#E53924" in html_doc
+        assert "KARAOKE_SCHED" in html_doc
         assert "./assets/backdrop.webp" in html_doc
+
+        # 2. Switchable optional `dark_cinema` theme (`#0A0A09`, `#F2EFE9`, `#D9381E`)
+        dark_spec = HyperFramesBeatSpec(
+            beat_id=f"beat-0{idx}",
+            scene_index=idx,
+            duration_sec=4.8,
+            headline="三张纸，三个数",
+            sub_caption="装柜前预核对实录",
+            spoken_text="工厂手写单、货代水单、群聊临时改数，三张纸从来没对上过。",
+            source_evidence="402 号装箱单与码头出库回执",
+            template_id=tpl_id,  # type: ignore[arg-type]
+            theme_id="dark_cinema",
+        )
+        dark_html = build_hyperframes_composition_html(dark_spec, has_local_backdrop=True)
+        assert "#0A0A09" in dark_html
+        assert "#F2EFE9" in dark_html
+        assert "#D9381E" in dark_html
 
 
 def test_all_five_visual_channels_normalize_to_1080x1920_30fps_h264_cas(

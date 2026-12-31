@@ -16,21 +16,35 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
+import wave
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
+from app.audio.bgm_mixer import (
+    BGM_PRESET_LABELS_ZH,
+    SfxCue,
+    mix_voice_bgm_and_sfx_to_wav,
+)
+from app.audio.loudness import (
+    _apply_closed_loop_speech_gain,
+    _run_ffmpeg_2pass_loudnorm_on_speech,
+    measure_ebur128,
+)
 from app.config import Settings
 from app.core.cas import MediaCASStore
 from app.core.state_dag import EpisodeDAGStore
 from app.schemas import (
     Beat,
     BeatUpdateRequest,
+    BgmPresetId,
     EpisodeDetailResponse,
     IntentForkOption,
+    VideoThemeId,
     utc_now_iso,
 )
 from app.visual.ai_media import BudgetGuardedAIVideoEngine, GeminiImageStillEngine
@@ -44,8 +58,10 @@ from app.visual.hyperframes_engine import (
     HyperFramesBeatSpec,
     HyperFramesMotionEngine,
     HyperFramesTemplateId,
+    canonicalize_template_id,
     select_template_for_motif,
 )
+from app.visual.themes import list_video_themes, resolve_video_theme
 from app.visual.user_footage import (
     UserFootageNormalizer,
     decode_footage_upload,
@@ -82,6 +98,8 @@ class VisualChannelInfo(BaseModel):
 class VisualSourceSpec(BaseModel):
     source_kind: VisualChannelKind = "hyperframes_motion"
     template_id: HyperFramesTemplateId | None = None
+    visual_theme: VideoThemeId = "editorial_bright_magazine"
+    bgm_preset: BgmPresetId = "upbeat_funk_pluck"
     visual_directive: str = ""
     target_duration_sec: float = Field(default=4.2, gt=0.5, le=60.0)
     capture_url: str | None = None
@@ -105,7 +123,10 @@ class VideoProbeMetrics(BaseModel):
     file_size_bytes: int
     black_frame_segments: int = 0
     black_duration_sec: float = 0.0
+    mean_luma: float = 0.0
     mean_interframe_luma_diff: float = 0.0
+    early_0_6s_motion_diff: float = 0.0
+    min_2s_window_motion_diff: float = 0.0
 
 
 class VisualAssetOutcome(BaseModel):
@@ -133,6 +154,8 @@ class VisualAssetOutcome(BaseModel):
 class BeatVisualRenderRequest(BaseModel):
     source_kind: VisualChannelKind = "hyperframes_motion"
     template_id: HyperFramesTemplateId | None = None
+    visual_theme: VideoThemeId | None = None
+    bgm_preset: BgmPresetId | None = None
     visual_directive: str | None = Field(default=None, max_length=300)
     active_variant_id: str | None = None
     capture_query: str = Field(default="402 差额核验", max_length=80)
@@ -272,7 +295,10 @@ def probe_mp4_stream_metrics(
 
     black_segs = 0
     black_dur = 0.0
+    mean_luma = 0.0
     motion_diff = 0.0
+    early_motion = 0.0
+    min_2s_motion = 0.0
 
     if inspect_black_and_motion and ffmpeg_bin:
         # 1. Black frame audit (`blackdetect=d=0.08:pix_th=0.04` catches >= 2-3 consecutive pure black frames)
@@ -301,8 +327,9 @@ def probe_mp4_stream_metrics(
         black_segs = len(bd_hits)
         black_dur = round(sum(bd_hits), 3)
 
-        # 2. Sampled inter-frame luma difference (downsampled 180x320 gray rawvideo @ 5fps)
-        #    Static slide == 0.00; genuine motion/animation is >> 0.35 (out of 255).
+        # 2. Sampled 10fps 90x160 gray rawvideo: measures mean_luma, early 0..0.6s entrance burst,
+        #    overall motion score, and minimum sliding 2.0s window motion (zero dead-zone check!).
+        sample_fps = 10
         gray_proc = subprocess.run(
             [
                 ffmpeg_bin,
@@ -311,7 +338,7 @@ def probe_mp4_stream_metrics(
                 "-i",
                 str(mp4_path),
                 "-vf",
-                "fps=5,scale=90:160,format=gray",
+                f"fps={sample_fps},scale=90:160,format=gray",
                 "-f",
                 "rawvideo",
                 "-",
@@ -323,15 +350,36 @@ def probe_mp4_stream_metrics(
         frame_bytes = 90 * 160
         raw_gray = gray_proc.stdout
         num_sampled = len(raw_gray) // frame_bytes
+        if num_sampled >= 1:
+            stride = 4
+            per_frame_samples = frame_bytes // stride
+            luma_acc = 0.0
+            for f_i in range(num_sampled):
+                sl = raw_gray[f_i * frame_bytes : (f_i + 1) * frame_bytes]
+                luma_acc += sum(sl[p] for p in range(0, frame_bytes, stride)) / float(per_frame_samples)
+            mean_luma = round(luma_acc / float(num_sampled), 2)
+
         if num_sampled >= 2:
             diffs: list[float] = []
             for idx in range(num_sampled - 1):
                 f_a = raw_gray[idx * frame_bytes : (idx + 1) * frame_bytes]
                 f_b = raw_gray[(idx + 1) * frame_bytes : (idx + 2) * frame_bytes]
-                # Stride by 3 pixels for fast exact mean abs diff in [0..255]
                 step_sum = sum(abs(f_a[p] - f_b[p]) for p in range(0, frame_bytes, 3))
                 diffs.append(step_sum / float(frame_bytes // 3))
-            motion_diff = round(max(diffs) * 0.4 + (sum(diffs) / len(diffs)) * 0.6, 3)
+            motion_diff = round(max(diffs) * 0.35 + (sum(diffs) / len(diffs)) * 0.65, 3)
+
+            early_slice = diffs[: min(len(diffs), max(2, int(round(0.65 * sample_fps))))]
+            early_motion = round(sum(early_slice) / float(len(early_slice)), 3)
+
+            win_len = min(len(diffs), 2 * sample_fps)  # 2.0-second window @ 10fps
+            if win_len >= 2:
+                win_means = [
+                    sum(diffs[start_i : start_i + win_len]) / float(win_len)
+                    for start_i in range(0, len(diffs) - win_len + 1)
+                ]
+                min_2s_motion = round(min(win_means), 3)
+            else:
+                min_2s_motion = round(sum(diffs) / float(len(diffs)), 3)
 
     return VideoProbeMetrics(
         width=width,
@@ -347,7 +395,10 @@ def probe_mp4_stream_metrics(
         file_size_bytes=mp4_path.stat().st_size,
         black_frame_segments=black_segs,
         black_duration_sec=black_dur,
+        mean_luma=mean_luma,
         mean_interframe_luma_diff=motion_diff,
+        early_0_6s_motion_diff=early_motion,
+        min_2s_window_motion_diff=min_2s_motion,
     )
 
 
@@ -379,10 +430,20 @@ def finalize_portrait_30fps_h264_mp4(
             shutil.copy2(raw_mp4, dest_mp4)
         return
 
+    has_audio_in = bool(audio_wav_path and audio_wav_path.is_file())
+    audio_dur_s = 0.0
+    if has_audio_in and audio_wav_path is not None:
+        with wave.open(str(audio_wav_path), "rb") as wf:
+            audio_dur_s = wf.getnframes() / float(max(1, wf.getframerate()))
+
+    # Pad tail frames if needed so muxing NEVER truncates a single syllable of voiceover!
+    pad_extra = max(0.0, (audio_dur_s + 0.08) - probe.duration_sec) if has_audio_in else 0.0
+    pad_filter = f",tpad=stop_mode=clone:stop_duration={pad_extra + 0.15:.2f}" if pad_extra > 0.01 else ""
     vf = (
         "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
         "crop=1080:1920,"
-        "fps=30,"
+        "fps=30"
+        f"{pad_filter},"
         "format=yuv420p"
     )
     cmd = [
@@ -393,7 +454,7 @@ def finalize_portrait_30fps_h264_mp4(
         "-i",
         str(raw_mp4),
     ]
-    if audio_wav_path and audio_wav_path.is_file():
+    if has_audio_in and audio_wav_path is not None:
         cmd.extend(["-i", str(audio_wav_path)])
     cmd.extend(
         [
@@ -413,8 +474,24 @@ def finalize_portrait_30fps_h264_mp4(
             "yuv420p",
         ]
     )
-    if audio_wav_path and audio_wav_path.is_file():
-        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "1", "-shortest"])
+    if has_audio_in:
+        eff_mux_dur = max(probe.duration_sec, audio_dur_s)
+        if target_duration_sec is not None and target_duration_sec >= audio_dur_s:
+            eff_mux_dur = float(target_duration_sec)
+        cmd.extend(
+            [
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-t",
+                f"{eff_mux_dur:.3f}",
+            ]
+        )
     elif target_duration_sec is not None and target_duration_sec > 0:
         cmd.extend(["-t", f"{float(target_duration_sec):.2f}", "-an"])
     else:
@@ -603,6 +680,8 @@ class VisualAssetFactory:
         """Render or normalize any of the 5 channels into `runtime_data/cas/visual/<sha256>.mp4`."""
         t0 = time.perf_counter()
         eff_mode = self._resolve_effective_mode(spec.mode)
+        eff_theme = resolve_video_theme(spec.visual_theme or (beat.visual_theme if beat else None))
+        eff_bgm: BgmPresetId = spec.bgm_preset or (beat.bgm_preset if (beat and beat.bgm_preset) else "upbeat_funk_pluck")
         scene_idx = beat.scene_index if beat else 1
         spoken_text = beat.spoken_text if beat else (spec.visual_directive or "装柜前三方单据差额预核对实录。")
         source_evidence = beat.source_evidence if beat else "402 号装箱单与水单预核对记录"
@@ -611,13 +690,31 @@ class VisualAssetFactory:
             if (beat and beat.variants)
             else None
         )
-        headline = active_var.headline_overlay if active_var else "三张纸，三个数"
+        headline = active_var.headline_overlay if active_var else "少了整整两板货"
         sub_cap = active_var.sub_caption if active_var else "装柜前差额自动标红"
         motif = active_var.visual_motif if active_var else None
 
-        template_id: HyperFramesTemplateId | None = None
+        voice_wav = self._resolve_audio_wav_path(
+            spec.audio_wav_sha256 or (beat.audio_sha256 if beat else None)
+        )
+        voice_dur_sec = 0.0
+        if voice_wav is not None and voice_wav.is_file():
+            with wave.open(str(voice_wav), "rb") as wf:
+                voice_dur_sec = round(wf.getnframes() / float(max(1, wf.getframerate())), 3)
+
+        # Strict Zero-Tail-Truncation Law: video duration >= full voiceover duration + 0.35s tail hold!
+        eff_duration_sec = round(
+            max(
+                float(spec.target_duration_sec),
+                (voice_dur_sec + 0.35) if voice_dur_sec > 0 else 0.0,
+            ),
+            2,
+        )
+
+        template_id: str | None = None
         if spec.source_kind == "hyperframes_motion":
-            template_id = spec.template_id or select_template_for_motif(motif, scene_index=scene_idx)
+            raw_tpl = spec.template_id or select_template_for_motif(motif, scene_index=scene_idx)
+            template_id = canonicalize_template_id(raw_tpl, scene_index=scene_idx)
 
         upload_hash = (
             hashlib.sha256(uploaded_footage_bytes).hexdigest()
@@ -627,9 +724,10 @@ class VisualAssetFactory:
         recipe_key = compute_visual_recipe_key(
             {
                 "audio_wav_sha256": spec.audio_wav_sha256 or (beat.audio_sha256 if beat else None),
+                "bgm_preset": eff_bgm if voice_wav is not None else "none",
                 "capture_query": spec.capture_query if spec.source_kind == "computer_use_capture" else None,
                 "capture_url": spec.capture_url if spec.source_kind == "computer_use_capture" else None,
-                "duration_sec": round(float(spec.target_duration_sec), 2),
+                "duration_sec": eff_duration_sec,
                 "headline": headline if spec.source_kind == "hyperframes_motion" else None,
                 "inject_pii": spec.inject_synthetic_pii_for_audit,
                 "mode": eff_mode,
@@ -639,6 +737,7 @@ class VisualAssetFactory:
                 "template_id": template_id,
                 "upload_sha256": upload_hash,
                 "visual_directive": (spec.visual_directive or (beat.visual_directive if beat else "")).strip(),
+                "visual_theme": eff_theme.theme_id,
             }
         )
 
@@ -659,27 +758,32 @@ class VisualAssetFactory:
         run_tag = uuid.uuid4().hex[:10]
         raw_tmp_mp4 = self.scratch_dir / f"raw-{spec.source_kind}-{run_tag}.mp4"
         norm_tmp_mp4 = self.scratch_dir / f"norm-{spec.source_kind}-{run_tag}.mp4"
+        mixed_audio_wav = self.scratch_dir / f"mix-{spec.source_kind}-{run_tag}.wav"
         thumb_tmp_webp = self.scratch_dir / f"thumb-{spec.source_kind}-{run_tag}.webp"
 
         provider_used = ""
         comp_html_sha256: str | None = None
         telemetry: dict[str, Any] = {}
+        sfx_raw_tuples: list[tuple[str, float]] = []
 
         try:
             if spec.source_kind == "computer_use_capture":
                 cap_plan = CaptureWaypointPlan(
                     target_url=spec.capture_url or DEMO_LEDGER_HTML.resolve().as_uri(),
                     filter_query=spec.capture_query or "402 差额核验",
-                    target_duration_sec=spec.target_duration_sec,
+                    target_duration_sec=eff_duration_sec,
                     inject_synthetic_pii_for_audit=spec.inject_synthetic_pii_for_audit,
                 )
                 cap_tel = self.capture_worker.capture_to_mp4(
                     raw_tmp_mp4,
                     plan=cap_plan,
+                    is_bright=eff_theme.is_bright,
                     mode=eff_mode,
                 )
                 provider_used = cap_tel.capture_backend
+                sfx_raw_tuples = list(cap_tel.sfx_timestamps)
                 telemetry = {
+                    "visual_theme": eff_theme.theme_id,
                     "browser_executable": cap_tel.browser_executable,
                     "frames_piped": cap_tel.frames_piped,
                     "kinematics": cap_tel.kinematics,
@@ -692,12 +796,15 @@ class VisualAssetFactory:
                 hf_spec = HyperFramesBeatSpec(
                     beat_id=beat.beat_id if beat else f"beat-{scene_idx:02d}",
                     scene_index=scene_idx,
-                    duration_sec=spec.target_duration_sec,
+                    duration_sec=eff_duration_sec,
                     headline=headline,
                     sub_caption=sub_cap,
                     spoken_text=spoken_text,
                     source_evidence=source_evidence,
-                    template_id=template_id,
+                    template_id=template_id,  # type: ignore[arg-type]
+                    theme_id=eff_theme.theme_id,
+                    speech_duration_sec=voice_dur_sec if voice_dur_sec > 0 else None,
+                    word_timestamps=tuple(beat.word_timestamps) if (beat and beat.word_timestamps) else (),
                 )
                 hf_tel = self.hyperframes_engine.render_shot_to_mp4(
                     raw_tmp_mp4,
@@ -705,12 +812,14 @@ class VisualAssetFactory:
                     mode=eff_mode,
                 )
                 provider_used = hf_tel.engine_used
+                sfx_raw_tuples = list(hf_tel.sfx_timestamps)
                 comp_html_sha256, _, _ = self.cas_media.put_bytes(
                     hf_tel.composition_html.encode("utf-8"),
                     bucket="visual_src",
                     ext=".html",
                 )
                 telemetry = {
+                    "visual_theme": eff_theme.theme_id,
                     "template_id": hf_tel.template_id,
                     "check_passed": hf_tel.check_passed,
                     "check_errors_count": hf_tel.check_errors_count,
@@ -725,11 +834,13 @@ class VisualAssetFactory:
                     raw_tmp_mp4,
                     visual_directive=spec.visual_directive or (beat.visual_directive if beat else ""),
                     framing_label=beat.framing_label if beat else "",
-                    duration_sec=spec.target_duration_sec,
+                    duration_sec=eff_duration_sec,
                     scene_index=scene_idx,
+                    theme_id=eff_theme.theme_id,
                     mode=eff_mode,
                 )
                 provider_used = img_out.provider_used
+                sfx_raw_tuples = [("whoosh", 0.08)]
                 still_cas_sha: str | None = None
                 if img_out.raw_still_bytes:
                     still_cas_sha, _, _ = self.cas_media.put_bytes(
@@ -738,6 +849,7 @@ class VisualAssetFactory:
                         ext=img_out.raw_still_ext,
                     )
                 telemetry = {
+                    "visual_theme": eff_theme.theme_id,
                     "model_used": img_out.model_used,
                     "used_live_genai": img_out.used_live_genai,
                     "still_cas_sha256": still_cas_sha,
@@ -749,11 +861,14 @@ class VisualAssetFactory:
                 vid_out = self.ai_video_engine.render_video_clip_to_mp4(
                     raw_tmp_mp4,
                     visual_directive=spec.visual_directive or (beat.visual_directive if beat else ""),
-                    duration_sec=spec.target_duration_sec,
+                    duration_sec=eff_duration_sec,
                     scene_index=scene_idx,
+                    theme_id=eff_theme.theme_id,
                 )
                 provider_used = vid_out.provider_used
+                sfx_raw_tuples = [("whoosh", 0.08)]
                 telemetry = {
+                    "visual_theme": eff_theme.theme_id,
                     "model_used": vid_out.model_used,
                     "budget_guarded": vid_out.budget_guarded,
                     "used_live_genai": vid_out.used_live_genai,
@@ -766,7 +881,7 @@ class VisualAssetFactory:
                     try:
                         synthesize_sanitized_sample_footage_mp4(
                             sample_tmp,
-                            duration_sec=spec.target_duration_sec,
+                            duration_sec=eff_duration_sec,
                         )
                         raw_bytes = sample_tmp.read_bytes()
                     finally:
@@ -775,22 +890,41 @@ class VisualAssetFactory:
                     raw_bytes,
                     raw_tmp_mp4,
                     original_filename=uploaded_filename,
-                    target_duration_sec=spec.target_duration_sec,
+                    target_duration_sec=eff_duration_sec,
                 )
                 provider_used = uf_out.provider_used
                 telemetry = {
+                    "visual_theme": eff_theme.theme_id,
                     "original_filename": uf_out.original_filename,
                     "input_bytes": uf_out.input_bytes,
                 }
 
-            audio_wav = self._resolve_audio_wav_path(
-                spec.audio_wav_sha256 or (beat.audio_sha256 if beat else None)
-            )
+            mux_audio_path: Path | None = None
+            if voice_wav is not None and voice_wav.is_file():
+                sfx_objs = [
+                    SfxCue(
+                        kind=k,  # type: ignore[arg-type]
+                        timestamp_sec=float(ts),
+                        gain_db=-12.0 if k == "stamp" else -14.0,
+                    )
+                    for k, ts in sfx_raw_tuples
+                ]
+                mix_rep = mix_voice_bgm_and_sfx_to_wav(
+                    mixed_audio_wav,
+                    voice_wav_path=voice_wav,
+                    target_duration_sec=eff_duration_sec,
+                    bgm_preset=eff_bgm,
+                    sfx_cues=sfx_objs,
+                )
+                mux_audio_path = mixed_audio_wav
+                telemetry["voice_duration_sec"] = voice_dur_sec
+                telemetry["audio_mix"] = mix_rep.model_dump(mode="json")
+
             finalize_portrait_30fps_h264_mp4(
                 raw_tmp_mp4,
                 norm_tmp_mp4,
-                audio_wav_path=audio_wav,
-                target_duration_sec=spec.target_duration_sec if audio_wav is None else None,
+                audio_wav_path=mux_audio_path,
+                target_duration_sec=eff_duration_sec,
             )
 
             stored_mp4 = self.cas_media.put_keyed_file(
@@ -845,6 +979,7 @@ class VisualAssetFactory:
         finally:
             raw_tmp_mp4.unlink(missing_ok=True)
             norm_tmp_mp4.unlink(missing_ok=True)
+            mixed_audio_wav.unlink(missing_ok=True)
             thumb_tmp_webp.unlink(missing_ok=True)
 
     def render_beat_visual(
@@ -870,9 +1005,13 @@ class VisualAssetFactory:
             if (req.visual_directive and req.visual_directive.strip())
             else None
         )
+        eff_theme_id = req.visual_theme or working_beat.visual_theme or episode.visual_theme or "editorial_bright_magazine"
+        eff_bgm_id = req.bgm_preset or working_beat.bgm_preset or episode.bgm_preset or "upbeat_funk_pluck"
         spec = VisualSourceSpec(
             source_kind=req.source_kind,
             template_id=req.template_id,
+            visual_theme=eff_theme_id,
+            bgm_preset=eff_bgm_id,
             visual_directive=clean_directive or working_beat.visual_directive,
             target_duration_sec=working_beat.duration_sec,
             capture_query=req.capture_query,
@@ -899,6 +1038,9 @@ class VisualAssetFactory:
             visual_width=outcome.width,
             visual_height=outcome.height,
             visual_codec=outcome.codec,
+            visual_theme=eff_theme_id,
+            bgm_preset=eff_bgm_id,
+            duration_sec=round(outcome.duration_sec, 2) if working_beat.audio_sha256 else None,
             note=f"第 {beat.scene_index:02d} 镜切换并生成{label_zh}",
         )
         updated_ep, new_rev, all_revs = self.dag_store.update_beat(
@@ -999,34 +1141,34 @@ class VisualAssetFactory:
 
         candidates: list[IntentForkOption] = [
             IntentForkOption(
-                option_id="opt_vis_ledger_motion",
-                title="方案 A · 三单对照电影动效",
-                preview_text=f"第 {idx_str} 镜采用 3D 景深三方单据对照与差额动态跳数，突出漏箱缺口。",
-                visual_directive="实景底图叠三方单据对照与差额动态计数，朱砂红细线标出差额。",
+                option_id="opt_vis_collage_slam",
+                title="方案 A · 明亮杂志三单砸章动效",
+                preview_text=f"第 {idx_str} 镜采用亮底杂志拼贴、荧光黄马克笔划亮与三张单据飞入盖章。",
+                visual_directive="明亮暖纸底叠三方单据旋转飞入与朱红差额印章猛砸动效。",
                 variant_id=var_a,
                 thumbnail_url=beat.visual_thumb_url or "/editorial/slate-01-warehouse.webp",
                 source_kind="hyperframes_motion",
-                template_id="ledger_comparison_split",
+                template_id="bright_paper_collage_slam",
             ),
             IntentForkOption(
-                option_id="opt_vis_receipt_parallax",
-                title="方案 B · 深夜走纸光影动效",
-                preview_text=f"第 {idx_str} 镜采用景深走纸流水带与暖调光影扫掠，呈现逐行核单节奏。",
-                visual_directive="暗房走纸核单流水带配光束扫掠转场，标红尾数不符行。",
+                option_id="opt_vis_bar_race_split",
+                title="方案 B · 商业白板爆速对比红圈",
+                preview_text=f"第 {idx_str} 镜采用上下白板撞色分屏：42 分钟红叉划除 vs 3 分钟手绘红圈。",
+                visual_directive="高对比商业白板柱状飙升对比，手绘红圈锁定三分钟核平。",
                 variant_id=var_b,
                 thumbnail_url="/editorial/slate-02-swatch.webp",
                 source_kind="hyperframes_motion",
-                template_id="depth_parallax_receipt_reveal",
+                template_id="bright_bar_race_vs_split",
             ),
             IntentForkOption(
-                option_id="opt_vis_still_kenburns",
-                title="方案 C · 实景静帧镜头慢推",
-                preview_text=f"第 {idx_str} 镜采用暖黑电影实景底图配缓慢推镜与克制大白话字幕。",
-                visual_directive="A24 暖黑暗房实景静帧配缓慢镜头推近与高对比衬线主标题。",
+                option_id="opt_vis_roi_kinetic",
+                title="方案 C · 高能大字报节奏卡点",
+                preview_text=f"第 {idx_str} 镜采用动态透视网格底与巨幅关键词按节拍多轴弹出收口。",
+                visual_directive="明亮透视网格底配三幕高冲击大字报卡点弹出与荧光波浪划线。",
                 variant_id=beat.variants[-1].variant_id if beat.variants else None,
                 thumbnail_url="/editorial/slate-03-dispatch.webp",
-                source_kind="ai_image_still",
-                template_id=None,
+                source_kind="hyperframes_motion",
+                template_id="bright_roi_kinetic_punch",
             ),
         ]
         selected = candidates[: max(2, min(3, count))]
@@ -1041,3 +1183,147 @@ class VisualAssetFactory:
     @staticmethod
     def list_hyperframes_templates() -> list[dict[str, str]]:
         return [dict(item) for item in HYPERFRAMES_TEMPLATES_CATALOG]
+
+    @staticmethod
+    def list_themes_and_bgm() -> dict[str, Any]:
+        return {
+            "themes": list_video_themes(),
+            "bgm_presets": [
+                {"bgm_id": k, "label_zh": v} for k, v in BGM_PRESET_LABELS_ZH.items()
+            ],
+        }
+
+
+def stitch_high_energy_reel_preview_mp4(
+    clip_mp4_paths: Sequence[Path],
+    dest_mp4: Path,
+) -> VideoProbeMetrics:
+    """Concatenate multi-shot `1080×1920 @ 30fps H.264` MP4 clips into a seamless `-14.0 LUFS` preview reel."""
+    if not clip_mp4_paths:
+        raise ValueError("clip_mp4_paths must not be empty")
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("FFmpeg binary is required for preview reel stitching")
+
+    dest_mp4.parent.mkdir(parents=True, exist_ok=True)
+    n = len(clip_mp4_paths)
+    with tempfile.TemporaryDirectory(prefix="mp-reel-preview-") as td:
+        tmp = Path(td)
+        raw_concat = tmp / "concat_raw.mp4"
+        raw_audio = tmp / "concat_audio.wav"
+        norm_audio = tmp / "norm_audio.wav"
+
+        inputs: list[str] = []
+        v_a_pairs: list[str] = []
+        for idx, p in enumerate(clip_mp4_paths):
+            inputs.extend(["-i", str(p)])
+            v_a_pairs.append(f"[{idx}:v][{idx}:a]")
+        fc = f"{''.join(v_a_pairs)}concat=n={n}:v=1:a=1[vcat][acat]"
+
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-nostats",
+                "-hide_banner",
+                "-y",
+                *inputs,
+                "-filter_complex",
+                fc,
+                "-map",
+                "[vcat]",
+                "-map",
+                "[acat]",
+                "-r",
+                "30",
+                "-fps_mode",
+                "cfr",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "pcm_s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                str(raw_concat),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=120,
+        )
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-nostats",
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(raw_concat),
+                "-vn",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(raw_audio),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=45,
+        )
+        _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, raw_audio, norm_audio)
+        rep = measure_ebur128(norm_audio, ffmpeg_bin=ffmpeg_bin)
+        cur_a = norm_audio
+        for t_idx in range(3):
+            err = -14.0 - rep.integrated_lufs
+            if abs(err) <= 0.30 and rep.true_peak_dbfs <= -1.05:
+                break
+            delta = max(-8.0, min(8.0, err))
+            if rep.true_peak_dbfs > -1.05 and abs(err) <= 0.30:
+                delta = min(0.0, -1.15 - rep.true_peak_dbfs)
+            nxt = tmp / f"reel_a_trim_{t_idx}.wav"
+            _apply_closed_loop_speech_gain(ffmpeg_bin, cur_a, delta, nxt)
+            cur_a = nxt
+            rep = measure_ebur128(cur_a, ffmpeg_bin=ffmpeg_bin)
+
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-nostats",
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(raw_concat),
+                "-i",
+                str(cur_a),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-movflags",
+                "+faststart",
+                str(dest_mp4),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+
+    return probe_mp4_stream_metrics(dest_mp4, inspect_black_and_motion=True)
