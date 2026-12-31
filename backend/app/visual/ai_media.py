@@ -116,7 +116,7 @@ def render_ken_burns_from_still(
         z_expr = "min(zoom+0.0014,1.15)"
 
     grade_eq = (
-        "eq=contrast=1.03:brightness=0.01:saturation=1.05"
+        "curves=all='0/0.14 0.45/0.64 1/1',eq=contrast=1.02:brightness=0.03:saturation=1.06"
         if is_bright
         else "eq=contrast=1.03:brightness=-0.02:saturation=0.90"
     )
