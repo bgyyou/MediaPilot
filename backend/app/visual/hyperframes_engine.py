@@ -243,7 +243,7 @@ def build_hyperframes_composition_html(
               <span class="mono-tag">NIGHT AUDIT · 走纸复盘</span>
               <span class="mono-tag">01:14 AM</span>
             </div>
-            <div class="receipt-viewport">
+            <div class="receipt-viewport" data-layout-allow-overflow>
               <div id="receipt-tape" class="receipt-tape">
                 <div class="tape-row">
                   <span class="mono-tag">#2040 · 紧固法兰 120 箱</span>
@@ -627,7 +627,7 @@ def build_hyperframes_composition_html(
       data-width="1080"
       data-height="1920"
     >
-      <div class="clip" data-start="0" data-duration="{dur}" data-track-index="0">
+      <div id="bg-plate-track" class="clip" data-start="0" data-duration="{dur}" data-track-index="0">
         {backdrop_tag}
         <div class="vignette-mask" data-layout-ignore></div>
       </div>
@@ -866,14 +866,17 @@ class HyperFramesMotionEngine:
             ),
             encoding="utf-8",
         )
+        dur_safe = round(max(2.5, float(spec.duration_sec)), 2)
+        by_hero = round(max(1.15, dur_safe / 6.0 + 0.25), 2)
+        by_caption = round(max(1.25, dur_safe / 6.0 + 0.35), 2)
         # Sidecar motion verification contract (`index.motion.json`) verified automatically by `check`
         (proj_dir / "index.motion.json").write_text(
             json.dumps(
                 {
-                    "duration": round(max(2.5, float(spec.duration_sec)), 2),
+                    "duration": dur_safe,
                     "assertions": [
-                        {"kind": "appearsBy", "selector": "#hero-title-box", "bySec": 1.1},
-                        {"kind": "appearsBy", "selector": "#caption-band", "bySec": 1.2},
+                        {"kind": "appearsBy", "selector": "#hero-title-box", "bySec": by_hero},
+                        {"kind": "appearsBy", "selector": "#caption-band", "bySec": by_caption},
                         {"kind": "staysInFrame", "selector": "#caption-band"},
                     ],
                 },

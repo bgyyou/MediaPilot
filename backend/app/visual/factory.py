@@ -741,6 +741,8 @@ class VisualAssetFactory:
                     "model_used": img_out.model_used,
                     "used_live_genai": img_out.used_live_genai,
                     "still_cas_sha256": still_cas_sha,
+                    "discovered_gemini_image_models": img_out.discovered_models or [],
+                    "live_attempt_status": img_out.live_attempt_status,
                 }
 
             elif spec.source_kind == "ai_video_clip":

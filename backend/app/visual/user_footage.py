@@ -45,19 +45,64 @@ def synthesize_sanitized_sample_footage_mp4(
     duration_sec: float = 3.6,
     ffmpeg_bin: str | None = None,
 ) -> Path:
-    """Create a synthetic landscape 1280x720@24fps test MP4 (0 real user data) to verify
+    """Create a sanitized landscape 1280x720@24fps test MP4 (0 real user data) to verify
     auto-crop/scale normalization to `1080×1920 @ 30fps H.264 yuv420p`."""
     resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
     if not resolved_ffmpeg:
         raise RuntimeError("FFmpeg binary is required to synthesize sample test footage")
 
     dur = round(max(1.5, min(12.0, float(duration_sec))), 2)
+    frames = max(36, int(round(dur * 24)))
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
-    vf = (
-        "drawbox=x=120:y=110:w=1040:h=500:color=#181715@1.0:t=fill,"
-        "drawbox=x='180+t*110':y=220:w=280:h=260:color=#2A2723@1.0:t=fill,"
-        "drawbox=x='180+t*110':y=220:w=6:h=260:color=#D9381E@1.0:t=fill,"
-        "format=yuv420p"
+
+    repo_root = Path(__file__).resolve().parents[3]
+    plate = repo_root / "frontend" / "public" / "editorial" / "desk-ledger.webp"
+    if not plate.is_file():
+        plate = repo_root / "frontend" / "public" / "editorial" / "warehouse-night.webp"
+
+    if plate.is_file():
+        vf = (
+            "scale=1920:1080:force_original_aspect_ratio=increase,"
+            "crop=1920:1080,"
+            f"zoompan=z='min(1.02+0.0018*on,1.18)':x='iw*0.03+on*1.35':y='ih*0.05':d={frames}:s=1280x720:fps=24,"
+            "eq=brightness=-0.04:contrast=1.06:saturation=0.84,"
+            "format=yuv420p"
+        )
+        subprocess.run(
+            [
+                resolved_ffmpeg,
+                "-nostats",
+                "-hide_banner",
+                "-y",
+                "-loop",
+                "1",
+                "-i",
+                str(plate),
+                "-vf",
+                vf,
+                "-t",
+                f"{dur:.2f}",
+                "-r",
+                "24",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                str(dest_mp4),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        return dest_mp4
+
+    filter_complex = (
+        "[0:v]drawbox=x=100:y=90:w=1080:h=540:color=#181715@1.0:t=fill[bg];"
+        "[bg][1:v]overlay=x='140+540*(0.5-0.5*cos(t*1.5))':y=210:eval=frame:shortest=1,format=yuv420p[v]"
     )
     subprocess.run(
         [
@@ -69,8 +114,14 @@ def synthesize_sanitized_sample_footage_mp4(
             "lavfi",
             "-i",
             f"color=c=#0A0A09:s=1280x720:r=24:d={dur:.2f}",
-            "-vf",
-            vf,
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=#2E2B26:s=320x280:r=24:d={dur:.2f}",
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
             "-r",
             "24",
             "-c:v",

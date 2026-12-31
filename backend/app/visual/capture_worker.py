@@ -338,18 +338,26 @@ def render_deterministic_capture_stub_mp4(
     dur = max(2.0, min(18.0, float(duration_sec)))
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    # Smooth animated ledger inspection frame + moving cursor indicator in #0A0A09 / #F2EFE9 / #D9381E (<2%)
-    vf = (
+    # Smooth animated ledger inspection frame + per-frame moving highlight row & cursor via `overlay`
+    # (`overlay` evaluates `x` and `y` per-frame at `eval=frame`, unlike static `drawbox`)
+    filter_complex = (
+        "[0:v]"
         "drawbox=x=64:y=150:w=952:h=1620:color=#121210@1.0:t=fill,"
-        "drawbox=x=64:y=150:w=952:h=1620:color=#F2EFE9@0.18:t=2,"
-        "drawbox=x=96:y=230:w=888:h=120:color=#181715@1.0:t=fill,"
-        "drawbox=x=96:y=400:w=888:h=180:color=#181715@1.0:t=fill,"
-        "drawbox=x=96:y='640+40*sin(t*1.2)':w=888:h=110:color=#1C1916@1.0:t=fill,"
-        "drawbox=x=96:y='640+40*sin(t*1.2)':w=6:h=110:color=#D9381E@1.0:t=fill,"
-        "drawbox=x=96:y=1420:w=888:h=240:color=#181715@1.0:t=fill,"
-        "drawbox=x='180+580*(0.5-0.5*cos(min(t/2.8,1)*3.14159))':"
-        "y='310+410*(0.5-0.5*cos(min(t/2.8,1)*3.14159))':w=20:h=20:color=#F2EFE9@1.0:t=fill,"
-        "format=yuv420p"
+        "drawbox=x=64:y=150:w=952:h=1620:color=#F2EFE9@0.20:t=2,"
+        "drawbox=x=96:y=230:w=888:h=120:color=#1A1917@1.0:t=fill,"
+        "drawbox=x=96:y=400:w=888:h=180:color=#1A1917@1.0:t=fill,"
+        "drawbox=x=96:y=1420:w=888:h=240:color=#1A1917@1.0:t=fill"
+        "[base];"
+        "[1:v]"
+        "drawbox=x=0:y=0:w=888:h=118:color=#F2EFE9@0.24:t=2,"
+        "drawbox=x=0:y=0:w=6:h=118:color=#D9381E@1.0:t=fill"
+        "[row];"
+        "[base][row]overlay=x=96:y='620+210*(0.5-0.5*cos(t*1.65))':eval=frame:shortest=1[with_row];"
+        "[with_row][2:v]overlay="
+        "x='170+610*(0.5-0.5*cos(min(t/2.6,1)*3.14159))':"
+        "y='290+540*(0.5-0.5*cos(min(t/2.6,1)*3.14159))':"
+        "eval=frame:shortest=1,"
+        "format=yuv420p[vout]"
     )
     subprocess.run(
         [
@@ -361,8 +369,18 @@ def render_deterministic_capture_stub_mp4(
             "lavfi",
             "-i",
             f"color=c=#0A0A09:s=1080x1920:r=30:d={dur:.2f}",
-            "-vf",
-            vf,
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=#24211D:s=888x118:r=30:d={dur:.2f}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=#F2EFE9:s=26x26:r=30:d={dur:.2f}",
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
             "-r",
             "30",
             "-c:v",

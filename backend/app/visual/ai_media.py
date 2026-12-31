@@ -57,6 +57,8 @@ class AIMediaOutcome:
     elapsed_ms: float
     raw_still_bytes: bytes | None = None
     raw_still_ext: str = ".png"
+    discovered_models: list[str] | None = None
+    live_attempt_status: str = "not_attempted"
 
 
 def build_a24_editorial_still_prompt(visual_directive: str, framing_label: str = "") -> str:
@@ -157,7 +159,10 @@ class GeminiImageStillEngine:
         available: set[str] = set()
         try:
             with httpx.Client(timeout=12.0) as client:
-                resp = client.get(f"{base}/models", headers={"x-goog-api-key": creds[0]})
+                resp = client.get(
+                    f"{base}/models?pageSize=200",
+                    headers={"x-goog-api-key": creds[0]},
+                )
                 if resp.status_code == 200:
                     for item in resp.json().get("models", []):
                         name = str(item.get("name", "")).removeprefix("models/")
@@ -192,10 +197,10 @@ class GeminiImageStillEngine:
         models = self.discover_active_image_models()
         last_err = "no active gemini image model succeeded"
 
-        with httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
-            for model in models[:5]:
-                for cred in creds:
-                    for modalities in (["IMAGE"], ["TEXT", "IMAGE"]):
+        with httpx.Client(timeout=httpx.Timeout(35.0, connect=8.0)) as client:
+            for model in models[:3]:
+                for cred in creds[:1]:
+                    for modalities in (["TEXT", "IMAGE"], ["IMAGE"]):
                         payload: dict[str, Any] = {
                             "contents": [{"parts": [{"text": prompt}]}],
                             "generationConfig": {
@@ -215,7 +220,7 @@ class GeminiImageStillEngine:
                             last_err = f"{model}:{type(exc).__name__}"
                             break
 
-                        if resp.status_code == 400 and modalities == ["IMAGE"]:
+                        if resp.status_code == 400 and modalities == ["TEXT", "IMAGE"]:
                             continue
                         if resp.status_code != 200:
                             last_err = f"{model}:HTTP_{resp.status_code}"
@@ -259,8 +264,11 @@ class GeminiImageStillEngine:
         )
 
         zoom_dir: Literal["in", "out"] = "out" if (scene_index % 2 == 0) else "in"
+        discovered: list[str] = []
+        live_status = "offline_or_stub"
 
         if use_live and self.settings.candidate_gemini_keys:
+            discovered = self.discover_active_image_models()
             prompt = build_a24_editorial_still_prompt(visual_directive, framing_label)
             try:
                 img_bytes, ext, model_used = self._generate_still_via_gemini(prompt)
@@ -284,10 +292,12 @@ class GeminiImageStillEngine:
                     elapsed_ms=ms,
                     raw_still_bytes=img_bytes,
                     raw_still_ext=ext,
+                    discovered_models=discovered,
+                    live_attempt_status="succeeded",
                 )
-            except Exception:
+            except Exception as exc:
                 # Graceful fallback per Helium H-07 when offline or Free Tier image quota is throttled
-                pass
+                live_status = str(exc)
 
         fallback_names = (
             "slate-01-warehouse.webp",
@@ -313,6 +323,8 @@ class GeminiImageStillEngine:
             used_live_genai=False,
             budget_guarded=False,
             elapsed_ms=ms,
+            discovered_models=discovered or None,
+            live_attempt_status=live_status,
         )
 
 

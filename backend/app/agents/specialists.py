@@ -58,6 +58,7 @@ class VisualCodeArtist(SpecialistAgent):
                 "cas_sha256": beat.visual_sha256 or "",
                 "duration_sec": beat.duration_sec,
                 "status": "ready",
+                "canvas_hex": "#0A0A09",
                 "motif": active.visual_motif if active else "quiet_slate",
             },
         )
