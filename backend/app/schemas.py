@@ -165,6 +165,8 @@ class EpisodeSnapshot(BaseModel):
     bgm_preset: BgmPresetId = "upbeat_funk_pluck"
     pace_preset: VoicePacePreset = "punchy_1.2x"
     beats: list[Beat]
+    active_export_sha256: str | None = None
+    active_export_url: str | None = None
     updated_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -509,3 +511,127 @@ class VaultResponse(BaseModel):
     voice_personas: list[VaultVoicePersona]
     style_dna_packs: list[VaultStyleDna]
     ammo_lattice: list[VaultAmmoItem]
+
+
+# ---- Stage 5: Segment-Hashed Export, Single-Beat Ripple Hotfix & RuthlessCritic Gate ----
+
+
+class CriticIssue(BaseModel):
+    beat_id: str | None = None
+    code: str
+    severity: Literal["block", "warn"] = "block"
+    message_zh: str
+    one_click_fix_label_zh: str = "一键修复"
+    suggested_hotfix_payload: dict[str, object] = Field(default_factory=dict)
+
+
+class CriticReport(BaseModel):
+    report_id: str
+    cas_sha256: str
+    episode_id: str
+    verdict: Literal["pass", "block"]
+    issues: list[CriticIssue] = Field(default_factory=list)
+    telemetry: dict[str, object] = Field(default_factory=dict)
+    isolated_session_backend: str = "python_isolated"
+    checked_at: str = Field(default_factory=utc_now_iso)
+
+
+class ExportSegmentRecord(BaseModel):
+    beat_id: str
+    scene_index: int = Field(..., ge=1)
+    start_sec: float = Field(..., ge=0.0)
+    end_sec: float = Field(..., gt=0.0)
+    duration_sec: float = Field(..., gt=0.0)
+    seg_hash: str
+    cache_hit: bool
+    source_kind: str
+
+
+class ExportArtifact(BaseModel):
+    export_id: str
+    episode_id: str
+    revision_id: str
+    video_sha256: str
+    video_url: str
+    contact_sheet_sha256: str
+    contact_sheet_url: str
+    segments: list[ExportSegmentRecord] = Field(default_factory=list)
+    duration_sec: float = Field(..., gt=0.0)
+    width: int = 1080
+    height: int = 1920
+    fps: float = 30.0
+    codec: str = "h264"
+    pix_fmt: str = "yuv420p"
+    black_frame_segments: int = 0
+    mean_luma: float = 0.0
+    lufs: float = -14.0
+    true_peak_dbfs: float = -1.5
+    reused_beats: int = 0
+    rerendered_beats: int = 0
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class ExportRequest(BaseModel):
+    mode: Literal["auto", "live", "stub"] = "auto"
+    bypass_critic_for_test: bool = False
+    force_rerender: bool = False
+    pack_id: str = "fde_enterprise"
+
+
+class ExportResponse(BaseModel):
+    export_artifact: ExportArtifact
+    critic_verdict: Literal["pass", "block"] = "pass"
+    critic_pointer: str = ""
+    critic_report: CriticReport | None = None
+    episode_detail: EpisodeDetailResponse
+
+
+class HotfixRequest(BaseModel):
+    beat_id: str
+    mode: Literal["script", "voice", "visual"]
+    instruction: str | None = Field(default=None, max_length=300)
+    new_text: str | None = Field(default=None, max_length=600)
+    new_source_kind: Literal[
+        "computer_use_capture",
+        "hyperframes_motion",
+        "ai_image_still",
+        "ai_video_clip",
+        "user_footage",
+    ] | None = None
+    new_visual_theme: VideoThemeId | None = None
+    new_template_id: str | None = None
+    voice_id: str | None = None
+    render_mode: Literal["auto", "live", "stub"] = "auto"
+    bypass_critic_for_test: bool = False
+    pack_id: str = "fde_enterprise"
+
+
+class HotfixResponse(BaseModel):
+    episode_id: str
+    beat_id: str
+    mode: Literal["script", "voice", "visual"]
+    hotfix_elapsed_ms: float
+    reused_beat_ids: list[str]
+    rerendered_beat_ids: list[str]
+    previous_revision_id: str
+    revision_id: str
+    export_artifact: ExportArtifact
+    critic_verdict: Literal["pass", "block"] = "pass"
+    critic_pointer: str = ""
+    episode_detail: EpisodeDetailResponse
+
+
+class ExportRollbackRequest(BaseModel):
+    target_revision_id: str = Field(..., min_length=4, max_length=120)
+
+
+class ExportRollbackResponse(BaseModel):
+    episode_id: str
+    active_revision_id: str
+    restored_from_revision_id: str
+    video_sha256: str
+    video_url: str
+    pi_entry_id: str | None = None
+    session_synced: bool = True
+    export_artifact: ExportArtifact | None = None
+    episode_detail: EpisodeDetailResponse

@@ -62,6 +62,7 @@ from app.knowledge.topic_generator import (
 )
 from app.knowledge.triage import BatchTriageReport, ViralBatchTriageEngine
 from app.memory.store import MemoryStore
+from app.render.stitcher import SegmentStitcher
 from app.runtime.pi_bridge import PiRuntimeBridge
 from app.runtime.pi_rpc_bridge import PiRpcRuntimeBridge
 from app.trends.adapters import (
@@ -91,9 +92,16 @@ from app.schemas import (
     EpisodeProposal,
     EpisodeSnapshot,
     EpisodeTreeResponse,
+    ExportArtifact,
+    ExportRequest,
+    ExportResponse,
+    ExportRollbackRequest,
+    ExportRollbackResponse,
     FlightPlan,
     FlightPlanActionRequest,
     ForkBranchRequest,
+    HotfixRequest,
+    HotfixResponse,
     IntentConfirmRequest,
     IntentRequest,
     IntentResponse,
@@ -142,6 +150,7 @@ class StudioState:
     plain_rewriter: BossPlainSpeechRewriter
     voice_engine: VoiceCapsuleEngine
     visual_factory: VisualAssetFactory
+    stitcher: SegmentStitcher | None = None
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
     def emit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -1225,6 +1234,309 @@ def create_router(state: StudioState) -> APIRouter:
             content=raw,
             status_code=200,
             media_type="image/webp",
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "Content-Length": str(len(raw)),
+            },
+        )
+
+    # ---- Stage 5: Segment-Hashed Export, Single-Beat Ripple Hotfix & Session<->CAS Rollback ----
+    def _ensure_stitcher() -> SegmentStitcher:
+        if state.stitcher is None:
+            state.stitcher = SegmentStitcher(
+                settings=state.settings,
+                dag_store=state.dag,
+                visual_factory=state.visual_factory,
+                voice_engine=state.voice_engine,
+            )
+        return state.stitcher
+
+    @router.post("/episodes/{episode_id}/export", response_model=ExportResponse)
+    def export_episode_reel(episode_id: str, req: ExportRequest) -> ExportResponse:
+        import re as _re
+
+        emoji_re = _re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+        try:
+            episode, _ = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        # Pre-export compliance & emoji check (upgraded to full isolated RuthlessCritic in Commit 3)
+        block_issues: list[dict[str, object]] = []
+        if not req.bypass_critic_for_test:
+            scan = state.redline_scanner.scan_beats(episode.beats, pack_id=req.pack_id)
+            for m in scan.matches:
+                if m.severity == "block":
+                    block_issues.append(
+                        {
+                            "beat_id": m.beat_id,
+                            "code": m.category,
+                            "severity": "block",
+                            "message_zh": f"发现违禁表达「{m.matched_text}」，{m.human_label}。",
+                            "one_click_fix_label_zh": "一键改稳妥",
+                            "suggested_hotfix_payload": {
+                                "beat_id": m.beat_id,
+                                "mode": "script",
+                                "instruction": m.safe_replacement,
+                            },
+                        }
+                    )
+            for beat in episode.beats:
+                if emoji_re.search(beat.spoken_text) or emoji_re.search(beat.visual_directive):
+                    cleaned = emoji_re.sub("", beat.spoken_text).strip()
+                    block_issues.append(
+                        {
+                            "beat_id": beat.beat_id,
+                            "code": "emoji_forbidden",
+                            "severity": "block",
+                            "message_zh": f"第 {beat.scene_index:02d} 镜含有表情符号，成片规范要求零表情符号。",
+                            "one_click_fix_label_zh": "一键去掉表情",
+                            "suggested_hotfix_payload": {
+                                "beat_id": beat.beat_id,
+                                "mode": "script",
+                                "new_text": cleaned,
+                            },
+                        }
+                    )
+            if block_issues:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "verdict": "block",
+                        "message_zh": f"合规检查发现 {len(block_issues)} 处风险，已拦截导出。",
+                        "issues": block_issues,
+                    },
+                )
+
+        stitcher = _ensure_stitcher()
+        try:
+            artifact, detail = stitcher.export_episode(
+                episode_id,
+                mode=req.mode,
+                force_rerender=req.force_rerender,
+            )
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    detail.current_revision,
+                    detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                detail = EpisodeDetailResponse(
+                    episode=detail.episode,
+                    current_revision=synced_rev,
+                    revisions=revs,
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        state.emit(
+            "episode_exported",
+            {
+                "episode_id": episode_id,
+                "revision_id": detail.current_revision.rev_id,
+                "video_sha256": artifact.video_sha256[:16],
+                "reused_beats": artifact.reused_beats,
+                "rerendered_beats": artifact.rerendered_beats,
+                "lufs": artifact.lufs,
+            },
+        )
+        return ExportResponse(
+            export_artifact=artifact,
+            critic_verdict="pass",
+            critic_pointer="",
+            episode_detail=detail,
+        )
+
+    @router.post("/episodes/{episode_id}/hotfix", response_model=HotfixResponse)
+    def hotfix_episode_beat(episode_id: str, req: HotfixRequest) -> HotfixResponse:
+        stitcher = _ensure_stitcher()
+        try:
+            res = stitcher.hotfix_single_beat(episode_id, req)
+            detail: EpisodeDetailResponse = res["episode_detail"]
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    detail.current_revision,
+                    detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                detail = EpisodeDetailResponse(
+                    episode=detail.episode,
+                    current_revision=synced_rev,
+                    revisions=revs,
+                )
+                res["episode_detail"] = detail
+                res["revision_id"] = synced_rev.rev_id
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        state.emit(
+            "episode_hotfixed",
+            {
+                "episode_id": episode_id,
+                "beat_id": req.beat_id,
+                "mode": req.mode,
+                "elapsed_ms": res["hotfix_elapsed_ms"],
+                "reused_count": len(res["reused_beat_ids"]),
+                "rerendered_count": len(res["rerendered_beat_ids"]),
+                "revision_id": res["revision_id"],
+            },
+        )
+        return HotfixResponse(**res)
+
+    @router.post("/episodes/{episode_id}/export/rollback", response_model=ExportRollbackResponse)
+    def rollback_episode_export(
+        episode_id: str,
+        req: ExportRollbackRequest,
+    ) -> ExportRollbackResponse:
+        stitcher = _ensure_stitcher()
+        try:
+            _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        target_rec = next(
+            (r for r in revisions if r.rev_id == req.target_revision_id),
+            None,
+        )
+        if target_rec is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Target revision '{req.target_revision_id}' not found in episode '{episode_id}'",
+            )
+
+        try:
+            detail = state.pi_bridge.rollback_episode(
+                episode_id,
+                target_rev=target_rec.rev_number,
+                beat_id=None,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        restored_sha = detail.episode.active_export_sha256 or ""
+        restored_url = detail.episode.active_export_url or ""
+        restored_artifact = (
+            stitcher.find_export_for_revision(episode_id, target_rec.rev_id)
+            or (stitcher.find_export_by_video_sha(episode_id, restored_sha) if restored_sha else None)
+        )
+        if restored_artifact and not restored_sha:
+            restored_sha = restored_artifact.video_sha256
+            restored_url = restored_artifact.video_url
+
+        rev = detail.current_revision
+        state.memory.append_flight_log(
+            "EXPORT_ROLLBACK",
+            f"{episode_id} · 成片回退至 {target_rec.rev_label} ({restored_sha[:10]})",
+        )
+        state.emit(
+            "episode_export_rolled_back",
+            {
+                "episode_id": episode_id,
+                "active_revision_id": rev.rev_id,
+                "restored_from_revision_id": target_rec.rev_id,
+                "video_sha256": restored_sha[:16],
+                "pi_entry_id": rev.pi_entry_id,
+            },
+        )
+        return ExportRollbackResponse(
+            episode_id=episode_id,
+            active_revision_id=rev.rev_id,
+            restored_from_revision_id=target_rec.rev_id,
+            video_sha256=restored_sha,
+            video_url=restored_url,
+            pi_entry_id=rev.pi_entry_id,
+            session_synced=True,
+            export_artifact=restored_artifact,
+            episode_detail=detail,
+        )
+
+    @router.get("/episodes/{episode_id}/exports", response_model=list[ExportArtifact])
+    def list_episode_exports(episode_id: str) -> list[ExportArtifact]:
+        return _ensure_stitcher().list_exports(episode_id)
+
+    @router.get("/exports/cas/{sha256}")
+    def stream_cas_export_mp4(sha256: str, request: Request) -> Response:
+        """Serve content-addressed stitched final MP4 with HTTP Byte-Range support."""
+        stitcher = _ensure_stitcher()
+        try:
+            mp4_path: Path = stitcher.get_export_mp4_path(sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        file_size = mp4_path.stat().st_size
+        range_header = request.headers.get("range")
+        base_headers = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=31536000, immutable",
+        }
+        if range_header and range_header.strip().lower().startswith("bytes="):
+            spec = range_header.strip()[6:].split(",", 1)[0].strip()
+            if "-" in spec:
+                raw_start, raw_end = spec.split("-", 1)
+                try:
+                    if raw_start == "":
+                        start = max(0, file_size - int(raw_end))
+                        end = file_size - 1
+                    else:
+                        start = int(raw_start)
+                        end = int(raw_end) if raw_end else (file_size - 1)
+                except ValueError as exc:
+                    raise HTTPException(status_code=416, detail="Invalid Range header") from exc
+                if start < 0 or start >= file_size or end < start:
+                    return Response(
+                        status_code=416,
+                        headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                    )
+                end = min(end, file_size - 1)
+                with mp4_path.open("rb") as fh:
+                    fh.seek(start)
+                    chunk = fh.read(end - start + 1)
+                return Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type="video/mp4",
+                    headers={
+                        **base_headers,
+                        "Content-Range": f"bytes {start}-{end}/{file_size}",
+                        "Content-Length": str(len(chunk)),
+                    },
+                )
+        return Response(
+            content=mp4_path.read_bytes(),
+            status_code=200,
+            media_type="video/mp4",
+            headers={**base_headers, "Content-Length": str(file_size)},
+        )
+
+    @router.get("/exports/cas/{sha256}/contact-sheet")
+    def serve_cas_export_contact_sheet(sha256: str) -> Response:
+        """Serve PNG contact sheet generated for a stitched final MP4."""
+        stitcher = _ensure_stitcher()
+        try:
+            sheet_path: Path = stitcher.get_export_contact_sheet_path(sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raw = sheet_path.read_bytes()
+        return Response(
+            content=raw,
+            status_code=200,
+            media_type="image/png",
             headers={
                 "Cache-Control": "public, max-age=31536000, immutable",
                 "Content-Length": str(len(raw)),

@@ -26,6 +26,7 @@ from app.knowledge.parent_store import ParentStore
 from app.knowledge.topic_generator import TopicSlateGenerator
 from app.knowledge.triage import ViralBatchTriageEngine
 from app.memory.store import MemoryStore
+from app.render.stitcher import SegmentStitcher
 from app.runtime.pi_rpc_bridge import build_runtime_bridge
 from app.skills.registry import SkillRegistry
 from app.trends.adapters import TrendAdapterRegistry
@@ -83,6 +84,12 @@ def create_app(
         settings=resolved_settings,
         dag_store=dag_store,
     )
+    stitcher = SegmentStitcher(
+        settings=resolved_settings,
+        dag_store=dag_store,
+        visual_factory=visual_factory,
+        voice_engine=voice_engine,
+    )
     if hasattr(pi_bridge, "attach_visual_factory"):
         pi_bridge.attach_visual_factory(visual_factory)
 
@@ -103,6 +110,7 @@ def create_app(
         plain_rewriter=plain_rewriter,
         voice_engine=voice_engine,
         visual_factory=visual_factory,
+        stitcher=stitcher,
     )
 
     @asynccontextmanager
