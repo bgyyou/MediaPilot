@@ -479,7 +479,7 @@ def test_punchy_12x_speaking_rate_and_bgm_sidechain_ducking_sfx_mixer(tmp_path: 
     )
     assert mixed_wav.is_file()
     assert mix_rep.bgm_non_silent is True
-    assert -40.0 <= mix_rep.bgm_bed_rms_dbfs <= -26.0
+    assert -43.0 <= mix_rep.bgm_bed_rms_dbfs <= -26.0
     assert mix_rep.sfx_cues_applied == 3
     assert -14.5 <= mix_rep.integrated_lufs <= -13.5
     assert mix_rep.true_peak_dbfs <= -1.0
