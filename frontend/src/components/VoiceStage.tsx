@@ -3,9 +3,11 @@ import { Mic, Pause, Play, RotateCw, Upload, Volume2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   Beat,
+  BgmPresetId,
   EpisodeDetailResponse,
   EpisodeSnapshot,
   VaultVoicePersona,
+  VoicePacePreset,
   VoiceProfile,
 } from '../types';
 import {
@@ -31,6 +33,18 @@ interface VoiceStageProps {
 }
 
 const VOICE_MOODS = ['平实算账', '略带无奈', '冷静复盘', '干脆收尾'];
+
+const PACE_OPTIONS: Array<{ id: VoicePacePreset; label: string }> = [
+  { id: 'punchy_1.2x', label: '紧凑干脆 1.2x' },
+  { id: 'standard_1.0x', label: '自然常速 1.0x' },
+  { id: 'fast_1.28x', label: '高能快嘴 1.28x' },
+];
+
+const VOICE_BGM_OPTIONS: Array<{ id: BgmPresetId; label: string }> = [
+  { id: 'upbeat_funk_pluck', label: '轻快节奏' },
+  { id: 'corporate_intel_pulse', label: '商业情报' },
+  { id: 'none', label: '无配乐' },
+];
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -125,6 +139,7 @@ export function VoiceStage({
           const res = await api.synthesizeBeat(episode.episode_id, targetBeat.beat_id, {
             voice_id: activeVoiceId,
             tone_tag: targetBeat.voice_mood ?? '平实算账',
+            pace_preset: episode.pace_preset ?? 'punchy_1.2x',
           });
           onEpisodeUpdated(res.episode_detail);
           targetBeat =
@@ -182,6 +197,7 @@ export function VoiceStage({
       const res = await api.synthesizeBeat(episode.episode_id, beat.beat_id, {
         voice_id: activeVoiceId,
         tone_tag: mood,
+        pace_preset: episode.pace_preset ?? 'punchy_1.2x',
       });
       onEpisodeUpdated(res.episode_detail);
       onNotice(
@@ -217,6 +233,7 @@ export function VoiceStage({
         setSynthesizingAll(true);
         const batch = await api.synthesizeAllBeats(episode.episode_id, {
           voice_id: activeVoiceId,
+          pace_preset: episode.pace_preset ?? 'punchy_1.2x',
         });
         onEpisodeUpdated(batch.episode_detail);
         beatsToPlay = batch.episode_detail.episode.beats;
@@ -407,6 +424,70 @@ export function VoiceStage({
                 <Mic className="h-3.5 w-3.5" strokeWidth={1.5} />
                 <span>+ 克隆我的声音</span>
               </button>
+            </div>
+          </div>
+
+          {/* Pace Preset & Background Music Quick Selector */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[rgba(244,241,234,0.12)] pt-3 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-editorial">口播语速：</span>
+              {PACE_OPTIONS.map((po) => {
+                const activePace = (episode.pace_preset ?? 'punchy_1.2x') === po.id;
+                return (
+                  <button
+                    key={po.id}
+                    type="button"
+                    data-testid={`pace-pill-${po.id}`}
+                    disabled={synthesizingAll || saving}
+                    onClick={async () => {
+                      stopPlayback();
+                      const updated = await api.updateEpisodeCreativeProfile(
+                        episode.episode_id,
+                        { pace_preset: po.id, note: `切换口播节奏为${po.label}` },
+                      );
+                      onEpisodeUpdated(updated);
+                      onNotice(`已切换口播节奏：${po.label}`);
+                    }}
+                    className={`rounded-[2px] border px-2.5 py-1 transition-colors ${
+                      activePace
+                        ? 'border-[rgba(244,241,234,0.42)] bg-slatehover text-ivory'
+                        : 'border-[rgba(244,241,234,0.14)] bg-obsidian/85 text-editorial hover:text-ivory'
+                    }`}
+                  >
+                    {po.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-editorial">配乐：</span>
+              {VOICE_BGM_OPTIONS.map((bo) => {
+                const activeBgm = (episode.bgm_preset ?? 'upbeat_funk_pluck') === bo.id;
+                return (
+                  <button
+                    key={bo.id}
+                    type="button"
+                    data-testid={`voice-bgm-pill-${bo.id}`}
+                    disabled={synthesizingAll || saving}
+                    onClick={async () => {
+                      const updated = await api.updateEpisodeCreativeProfile(
+                        episode.episode_id,
+                        { bgm_preset: bo.id, note: `切换配乐为${bo.label}` },
+                      );
+                      onEpisodeUpdated(updated);
+                      onNotice(`已切换配乐：${bo.label}`);
+                    }}
+                    className={`rounded-[2px] border px-2.5 py-1 transition-colors ${
+                      activeBgm
+                        ? 'border-[rgba(244,241,234,0.42)] bg-slatehover text-ivory'
+                        : 'border-[rgba(244,241,234,0.14)] bg-obsidian/85 text-editorial hover:text-ivory'
+                    }`}
+                  >
+                    {bo.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

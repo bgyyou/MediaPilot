@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Film, Upload } from 'lucide-react';
-import type { Beat, EpisodeSnapshot, VisualSourceKind } from '../types';
+import type {
+  Beat,
+  BgmPresetId,
+  EpisodeSnapshot,
+  VideoThemeId,
+  VisualSourceKind,
+} from '../types';
 import {
   findBeatAtSec,
   formatMmSs,
@@ -27,9 +33,15 @@ interface VisualStageProps {
     payload: {
       source_kind: VisualSourceKind;
       template_id?: string | null;
+      visual_theme?: VideoThemeId | null;
+      bgm_preset?: BgmPresetId | null;
       active_variant_id?: string | null;
     },
   ) => Promise<void>;
+  onUpdateCreativeProfile: (payload: {
+    visual_theme?: VideoThemeId;
+    bgm_preset?: BgmPresetId;
+  }) => Promise<void>;
   onUploadUserFootage: (beatId: string, file: File) => Promise<void>;
 }
 
@@ -38,6 +50,18 @@ const SOURCE_OPTIONS: Array<{ kind: VisualSourceKind; label: string }> = [
   { kind: 'hyperframes_motion', label: '电影动效' },
   { kind: 'ai_image_still', label: '实景静帧' },
   { kind: 'ai_video_clip', label: 'AI 镜头' },
+];
+
+const THEME_OPTIONS: Array<{ id: VideoThemeId; label: string }> = [
+  { id: 'editorial_bright_magazine', label: '明亮杂志' },
+  { id: 'clean_white_infographic', label: '商业白板' },
+  { id: 'dark_cinema', label: '暗房质感' },
+];
+
+const BGM_OPTIONS: Array<{ id: BgmPresetId; label: string }> = [
+  { id: 'upbeat_funk_pluck', label: '轻快节奏' },
+  { id: 'corporate_intel_pulse', label: '商业情报' },
+  { id: 'none', label: '无配乐' },
 ];
 
 export function VisualStage({
@@ -49,6 +73,7 @@ export function VisualStage({
   onSeekSec,
   onUpdateBeatVisual,
   onRenderBeatVisual,
+  onUpdateCreativeProfile,
   onUploadUserFootage,
 }: VisualStageProps) {
   const [playing, setPlaying] = useState<boolean>(false);
@@ -226,8 +251,76 @@ export function VisualStage({
                 size="large"
               />
 
-              {/* Single Thin Shot Quick-Switch & Local Upload Strip Underneath Canvas */}
-              <div className="mt-4 w-full max-w-[540px] border-t border-[rgba(244,241,234,0.12)] pt-3.5">
+              {/* Shot Channel, Bright Theme & BGM Strip Underneath Canvas */}
+              <div className="mt-4 w-full max-w-[560px] space-y-2.5 border-t border-[rgba(244,241,234,0.12)] pt-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-0.5 text-telemetry">成片风格：</span>
+                    {THEME_OPTIONS.map((th) => {
+                      const curTheme = episode.visual_theme ?? 'editorial_bright_magazine';
+                      const isThemeActive = curTheme === th.id;
+                      return (
+                        <button
+                          key={th.id}
+                          type="button"
+                          data-testid={`theme-pill-${th.id}`}
+                          disabled={saving || Boolean(renderingBeatId)}
+                          onClick={async () => {
+                            await onUpdateCreativeProfile({ visual_theme: th.id });
+                            if (activeBeat.visual_url) {
+                              await onRenderBeatVisual(activeBeat.beat_id, {
+                                source_kind: activeBeat.source_kind ?? 'hyperframes_motion',
+                                visual_theme: th.id,
+                                active_variant_id: activeBeat.active_variant_id,
+                              });
+                            }
+                          }}
+                          className={`rounded-[2px] border px-2.5 py-1 transition-colors ${
+                            isThemeActive
+                              ? 'border-[rgba(244,241,234,0.42)] bg-slatehover text-ivory'
+                              : 'border-[rgba(244,241,234,0.10)] text-editorial hover:text-ivory'
+                          }`}
+                        >
+                          {th.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-0.5 text-telemetry">配乐：</span>
+                    {BGM_OPTIONS.map((bgm) => {
+                      const curBgm = episode.bgm_preset ?? 'upbeat_funk_pluck';
+                      const isBgmActive = curBgm === bgm.id;
+                      return (
+                        <button
+                          key={bgm.id}
+                          type="button"
+                          data-testid={`bgm-pill-${bgm.id}`}
+                          disabled={saving || Boolean(renderingBeatId)}
+                          onClick={async () => {
+                            await onUpdateCreativeProfile({ bgm_preset: bgm.id });
+                            if (activeBeat.visual_url && activeBeat.audio_sha256) {
+                              await onRenderBeatVisual(activeBeat.beat_id, {
+                                source_kind: activeBeat.source_kind ?? 'hyperframes_motion',
+                                bgm_preset: bgm.id,
+                                active_variant_id: activeBeat.active_variant_id,
+                              });
+                            }
+                          }}
+                          className={`rounded-[2px] border px-2 py-1 transition-colors ${
+                            isBgmActive
+                              ? 'border-[rgba(244,241,234,0.42)] bg-slatehover text-ivory'
+                              : 'border-[rgba(244,241,234,0.10)] text-editorial hover:text-ivory'
+                          }`}
+                        >
+                          {bgm.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="mr-0.5 text-telemetry">本镜画面：</span>

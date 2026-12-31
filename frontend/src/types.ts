@@ -11,6 +11,15 @@ export type VisualSourceKind =
   | 'ai_video_clip'
   | 'user_footage';
 
+export type VideoThemeId =
+  | 'editorial_bright_magazine'
+  | 'clean_white_infographic'
+  | 'dark_cinema';
+
+export type BgmPresetId = 'upbeat_funk_pluck' | 'corporate_intel_pulse' | 'none';
+
+export type VoicePacePreset = 'punchy_1.2x' | 'standard_1.0x' | 'fast_1.28x';
+
 export interface MemoryDocument {
   tier: MemoryTier;
   filename: string;
@@ -92,6 +101,10 @@ export interface Beat {
   visual_width?: number | null;
   visual_height?: number | null;
   visual_codec?: string | null;
+  visual_theme?: VideoThemeId | null;
+  bgm_preset?: BgmPresetId | null;
+  pace_preset?: VoicePacePreset | null;
+  effective_speaking_cps?: number | null;
 }
 
 export interface ComplianceMatch {
@@ -312,6 +325,9 @@ export interface EpisodeSnapshot {
   fps: number;
   aspect_ratio: string;
   target_lufs: number;
+  visual_theme?: VideoThemeId;
+  bgm_preset?: BgmPresetId;
+  pace_preset?: VoicePacePreset;
   beats: Beat[];
   updated_at: string;
 }

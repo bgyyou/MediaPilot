@@ -1,6 +1,7 @@
 import type {
   BeatSynthesisResponse,
   BeatVisualRenderResponse,
+  BgmPresetId,
   ComplianceScanResponse,
   DomainPackBundle,
   DomainPackManifest,
@@ -26,8 +27,10 @@ import type {
   SpecialistArtifact,
   TopicGenerateResponse,
   VaultResponse,
+  VideoThemeId,
   VisualChannelInfo,
   VisualSourceKind,
+  VoicePacePreset,
   VoiceProfile,
 } from '../types';
 
@@ -213,6 +216,7 @@ export const api = {
     body: {
       voice_id: string;
       tone_tag?: string | null;
+      pace_preset?: VoicePacePreset;
       provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
     },
   ) =>
@@ -227,11 +231,28 @@ export const api = {
     episodeId: string,
     body: {
       voice_id: string;
+      pace_preset?: VoicePacePreset;
       provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
     },
   ) =>
     request<EpisodeSynthesisResponse>(
       `/api/v1/episodes/${encodeURIComponent(episodeId)}/synthesize-all`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  updateEpisodeCreativeProfile: (
+    episodeId: string,
+    body: {
+      visual_theme?: VideoThemeId;
+      bgm_preset?: BgmPresetId;
+      pace_preset?: VoicePacePreset;
+      note?: string;
+    },
+  ) =>
+    request<EpisodeDetailResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/creative-profile`,
       {
         method: 'POST',
         body: JSON.stringify(body),
@@ -248,6 +269,8 @@ export const api = {
     body: {
       source_kind: VisualSourceKind;
       template_id?: string | null;
+      visual_theme?: VideoThemeId | null;
+      bgm_preset?: BgmPresetId | null;
       visual_directive?: string | null;
       active_variant_id?: string | null;
       capture_query?: string;

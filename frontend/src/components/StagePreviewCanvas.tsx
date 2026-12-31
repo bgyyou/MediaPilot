@@ -198,7 +198,8 @@ export function StagePreviewCanvas({
   const maxWidthClass =
     size === 'large' ? 'max-w-[330px] sm:max-w-[376px]' : 'max-w-[310px] sm:max-w-[344px]';
 
-  // Sync HTML5 <video> and <audio> playback & paused scrub offset
+  // Sync HTML5 <video> (which already carries mixed -14 LUFS voice + ducked BGM + SFX when muxed!)
+  // and fallback standalone <audio> (used only when beat does not yet have a rendered video clip)
   useEffect(() => {
     const vid = videoRef.current;
     const aud = audioRef.current;
@@ -218,7 +219,7 @@ export function StagePreviewCanvas({
       }
     }
 
-    if (aud && beat.audio_url) {
+    if (aud && beat.audio_url && !hasRealVideo) {
       if (Math.abs((aud.currentTime || 0) - localOffsetSec) > 0.35 && aud.readyState >= 1) {
         try {
           aud.currentTime = localOffsetSec;
@@ -231,6 +232,8 @@ export function StagePreviewCanvas({
       } else {
         aud.pause();
       }
+    } else if (aud && hasRealVideo) {
+      aud.pause();
     }
   }, [playing, beat.beat_id, beat.visual_url, beat.audio_url, hasRealVideo, localOffsetSec]);
 
@@ -239,6 +242,16 @@ export function StagePreviewCanvas({
       data-testid="stage-preview-canvas"
       className={`mx-auto w-full ${maxWidthClass} border border-[rgba(244,241,234,0.16)] bg-slatefilm p-1.5`}
     >
+      {/* Dedicated Top Monitor Tally Bezel — ZERO overlap with bright SaaS or magazine video top bars! */}
+      <div className="flex items-center justify-between border-x border-t border-[rgba(244,241,234,0.10)] bg-obsidian px-3.5 py-1.5 text-[11px] text-ivory/85">
+        <span data-testid="preview-current-beat">
+          第 {String(beat.scene_index).padStart(2, '0')} 镜
+        </span>
+        <span data-testid="preview-source-pill" className="text-ivory/70">
+          {formatSourceKindLabel(beat.source_kind)}
+        </span>
+      </div>
+
       <div className="relative flex aspect-[9/16] w-full flex-col justify-between overflow-hidden border border-[rgba(244,241,234,0.10)] bg-obsidian">
         {hasRealVideo && beat.visual_url ? (
           <video
@@ -248,7 +261,6 @@ export function StagePreviewCanvas({
             src={beat.visual_url}
             poster={posterUrl}
             playsInline
-            muted={Boolean(beat.audio_url)}
             preload="metadata"
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
@@ -284,7 +296,7 @@ export function StagePreviewCanvas({
           />
         )}
 
-        {beat.audio_url && (
+        {beat.audio_url && !hasRealVideo && (
           <audio
             ref={audioRef}
             key={beat.audio_url}
@@ -294,27 +306,18 @@ export function StagePreviewCanvas({
           />
         )}
 
-        {/* Warm Obsidian Editorial Readability Mask (lighter when real rendered video is active) */}
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background: hasRealVideo
-              ? 'linear-gradient(180deg, rgba(10,10,9,0.52) 0%, rgba(10,10,9,0.04) 24%, rgba(10,10,9,0.08) 72%, rgba(10,10,9,0.82) 100%)'
-              : 'linear-gradient(180deg, rgba(10,10,9,0.80) 0%, rgba(10,10,9,0.34) 38%, rgba(10,10,9,0.52) 66%, rgba(10,10,9,0.92) 100%)',
-          }}
-        />
+        {/* Editorial Readability Mask ONLY when displaying unrendered dark storyboard poster */}
+        {!hasRealVideo && (
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(10,10,9,0.80) 0%, rgba(10,10,9,0.34) 38%, rgba(10,10,9,0.52) 66%, rgba(10,10,9,0.92) 100%)',
+            }}
+          />
+        )}
 
-        <CornerCrosshairs />
-
-        {/* Subtle Top Current Beat & Source Indicator */}
-        <div className="relative z-10 flex items-center justify-between px-5 pt-4 text-[11px] text-ivory/80">
-          <span data-testid="preview-current-beat">
-            第 {String(beat.scene_index).padStart(2, '0')} 镜
-          </span>
-          <span data-testid="preview-source-pill" className="text-ivory/70">
-            {formatSourceKindLabel(beat.source_kind)}
-          </span>
-        </div>
+        {!hasRealVideo && <CornerCrosshairs />}
 
         {/* Center Visual Composition (shown only when real rendered video clip is not yet active) */}
         <div className="relative z-10 my-auto flex flex-col items-center justify-center py-4">
@@ -323,14 +326,14 @@ export function StagePreviewCanvas({
           )}
         </div>
 
-        {/* Lower-Third Spoken Subtitle (hidden on HyperFrames clips that already bake kinetic safe-zone captions) */}
+        {/* Lower-Third Spoken Subtitle (hidden on HyperFrames clips that already bake dynamic karaoke captions) */}
         {!hasBakedMotionCaption ? (
-          <div className="relative z-10 px-5 pb-3.5">
+          <div className="relative z-10 px-4 pb-3">
             <p
-              className={`border-l-2 bg-obsidian/70 px-2.5 py-1.5 text-[12.5px] leading-relaxed transition-colors ${
+              className={`border-l-2 bg-obsidian/88 px-2.5 py-1.5 text-[12px] leading-relaxed shadow-sm transition-colors ${
                 playing
                   ? 'border-vermilion text-ivory'
-                  : 'border-[rgba(244,241,234,0.34)] text-ivory/95'
+                  : 'border-[rgba(244,241,234,0.42)] text-ivory/95'
               }`}
             >
               {playing && activeWord && beat.spoken_text.includes(activeWord) ? (

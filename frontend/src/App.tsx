@@ -11,6 +11,7 @@ import { VisualStage } from './components/VisualStage';
 import { VoiceStage } from './components/VoiceStage';
 import type {
   Beat,
+  BgmPresetId,
   DomainPackManifest,
   EpisodeDetailResponse,
   EpisodeProposal,
@@ -28,7 +29,9 @@ import type {
   SpecialistArtifact,
   StageName,
   VaultResponse,
+  VideoThemeId,
   VisualSourceKind,
+  VoicePacePreset,
   VoiceProfile,
 } from './types';
 import {
@@ -451,11 +454,30 @@ export default function App() {
     }
   };
 
+  const handleUpdateCreativeProfile = async (payload: {
+    visual_theme?: VideoThemeId;
+    bgm_preset?: BgmPresetId;
+    pace_preset?: VoicePacePreset;
+  }) => {
+    try {
+      setSaving(true);
+      const updated = await api.updateEpisodeCreativeProfile(activeEpisodeId, payload);
+      setEpisodeDetail(updated);
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新成片风格设定失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleRenderBeatVisual = async (
     beatId: string,
     payload: {
       source_kind: VisualSourceKind;
       template_id?: string | null;
+      visual_theme?: VideoThemeId | null;
+      bgm_preset?: BgmPresetId | null;
       active_variant_id?: string | null;
       visual_directive?: string | null;
       noteLabel?: string;
@@ -467,6 +489,8 @@ export default function App() {
       const res = await api.renderBeatVisual(activeEpisodeId, beatId, {
         source_kind: payload.source_kind,
         template_id: payload.template_id ?? null,
+        visual_theme: payload.visual_theme ?? episodeDetail?.episode.visual_theme ?? 'editorial_bright_magazine',
+        bgm_preset: payload.bgm_preset ?? episodeDetail?.episode.bgm_preset ?? 'upbeat_funk_pluck',
         active_variant_id: payload.active_variant_id ?? null,
         visual_directive: payload.visual_directive ?? null,
       });
@@ -1102,6 +1126,7 @@ export default function App() {
                 onSeekSec={handleSeekSec}
                 onUpdateBeatVisual={(beatId, payload) => handleUpdateBeat(beatId, payload)}
                 onRenderBeatVisual={(beatId, payload) => handleRenderBeatVisual(beatId, payload)}
+                onUpdateCreativeProfile={handleUpdateCreativeProfile}
                 onUploadUserFootage={handleUploadUserFootage}
               />
             )}
