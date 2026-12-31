@@ -1,3 +1,6 @@
+import { electronBridge, isElectronRuntime } from './electronBridge';
+import { webBridge } from './webBridge';
+
 export interface PlatformBridge {
   readonly runtime: 'web' | 'electron';
   pickDirectory(): Promise<string | null>;
@@ -5,4 +8,8 @@ export interface PlatformBridge {
   revealInFileManager(relativePath: string): Promise<void>;
 }
 
-export { webBridge, getPlatformBridge } from './webBridge';
+export function getPlatformBridge(): PlatformBridge {
+  return isElectronRuntime() ? electronBridge : webBridge;
+}
+
+export { webBridge, electronBridge, isElectronRuntime };

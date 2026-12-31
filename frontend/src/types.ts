@@ -701,3 +701,50 @@ export interface ExportRollbackResponse {
   export_artifact: ExportArtifact | null;
   episode_detail: EpisodeDetailResponse;
 }
+
+// ---- Stage 6: Reference-Film Style-DNA Extract & Style Clone ----
+
+export interface ShotInterval {
+  index: number;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+}
+
+export interface StyleDnaTranscriptSegment {
+  start_sec?: number;
+  end_sec?: number;
+  text?: string;
+  pause_after_sec?: number;
+}
+
+export interface StyleDnaProfile {
+  dna_id: string;
+  source_filename: string;
+  duration_sec: number;
+  shot_count: number;
+  avg_shot_sec: number;
+  shot_intervals: ShotInterval[];
+  dominant_color_temp: 'warm' | 'neutral' | 'cool';
+  subtitle_area_ratio: number;
+  recommended_theme: VideoThemeId;
+  recommended_pace: VoicePacePreset;
+  transcript_segments: StyleDnaTranscriptSegment[];
+  full_transcript: string;
+  dna_doc_id: string;
+  script_doc_id: string;
+  extraction_mode: 'ffmpeg_live' | 'deterministic_stub';
+}
+
+export interface StyleDnaApplyRequest {
+  topic_title: string;
+  pack_id?: string;
+  episode_id?: string | null;
+}
+
+export interface StyleDnaApplyResponse {
+  dna_id: string;
+  applied_theme: VideoThemeId;
+  applied_pace: VoicePacePreset;
+  episode_detail: EpisodeDetailResponse;
+}

@@ -50,6 +50,8 @@ jobs:
         run: python evals/run_stage4_eval.py --mode stub
       - name: Run Stage 5 Ripple Hotfix, Critic Gate & Semantic Visual Eval (stub mode)
         run: python evals/run_stage5_eval.py --mode stub
+      - name: Run Stage 6 Style-DNA & Electron Shell Eval (stub mode)
+        run: python evals/run_stage6_eval.py --mode stub
 
   agent-runtime-test:
     name: Pi Extension Runtime Tests
@@ -98,3 +100,20 @@ jobs:
         run: npx tsc --noEmit
       - name: Production build
         run: npm run build
+
+  desktop-typecheck:
+    name: Desktop Electron Shell Typecheck
+    needs: secret-guard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Electron type definitions without GUI binaries
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: TypeScript typecheck (no window launch)
+        run: npx tsc --noEmit

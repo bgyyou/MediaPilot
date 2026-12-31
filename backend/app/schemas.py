@@ -635,3 +635,51 @@ class ExportRollbackResponse(BaseModel):
     session_synced: bool = True
     export_artifact: ExportArtifact | None = None
     episode_detail: EpisodeDetailResponse
+
+
+# ---- Stage 6: Reference-Film Style-DNA Extraction & Style Clone ----
+
+
+class ShotInterval(BaseModel):
+    index: int = Field(..., ge=1)
+    start_sec: float = Field(..., ge=0.0)
+    end_sec: float = Field(..., gt=0.0)
+    duration_sec: float = Field(..., gt=0.0)
+
+
+class StyleDnaExtractRequest(BaseModel):
+    video_path: str | None = None
+    filename: str = "reference.mp4"
+    pack_id: str = "fde_enterprise"
+    mode: Literal["auto", "stub"] = "auto"
+
+
+class StyleDnaProfile(BaseModel):
+    dna_id: str
+    source_filename: str
+    duration_sec: float = Field(..., gt=0.0)
+    shot_count: int = Field(..., ge=1)
+    avg_shot_sec: float = Field(..., gt=0.0)
+    shot_intervals: list[ShotInterval] = Field(default_factory=list)
+    dominant_color_temp: Literal["warm", "neutral", "cool"]
+    subtitle_area_ratio: float = Field(..., ge=0.0, le=1.0)
+    recommended_theme: VideoThemeId
+    recommended_pace: VoicePacePreset
+    transcript_segments: list[dict[str, object]] = Field(default_factory=list)
+    full_transcript: str = ""
+    dna_doc_id: str = ""
+    script_doc_id: str = ""
+    extraction_mode: Literal["ffmpeg_live", "deterministic_stub"]
+
+
+class StyleDnaApplyRequest(BaseModel):
+    topic_title: str = Field(..., min_length=2, max_length=120)
+    pack_id: str = "fde_enterprise"
+    episode_id: str | None = None
+
+
+class StyleDnaApplyResponse(BaseModel):
+    dna_id: str
+    applied_theme: VideoThemeId
+    applied_pace: VoicePacePreset
+    episode_detail: EpisodeDetailResponse

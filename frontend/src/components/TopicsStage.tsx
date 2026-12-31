@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, Check, RefreshCw, TrendingDown, TrendingUp, Upload } from 'lucide-react';
-import type { DomainPackManifest, EpisodeProposal } from '../types';
+import { api } from '../api/client';
+import type { DomainPackManifest, EpisodeProposal, StyleDnaProfile } from '../types';
 import {
   EDITORIAL_STILLS,
   resolveEpisodeCover,
@@ -20,8 +21,14 @@ interface TopicsStageProps {
     action: 'adopt' | 'mark_viral' | 'mark_flop',
   ) => Promise<void>;
   onFocusProposal: (episodeId: string) => void;
-  onEnterScript: (episodeId: string) => void;
+  onEnterScript: (episodeId: string) => void | Promise<void>;
 }
+
+const COLOR_TEMP_LABELS: Record<StyleDnaProfile['dominant_color_temp'], string> = {
+  warm: '暖调',
+  neutral: '中性',
+  cool: '冷调',
+};
 
 export function TopicsStage({
   packs,
@@ -36,15 +43,53 @@ export function TopicsStage({
   onEnterScript,
 }: TopicsStageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const [dnaProfile, setDnaProfile] = useState<StyleDnaProfile | null>(null);
+  const [dnaLoading, setDnaLoading] = useState<boolean>(false);
+  const [dnaError, setDnaError] = useState<string | null>(null);
+  const [dnaTopicTitle, setDnaTopicTitle] = useState<string>('');
+  const [dnaApplying, setDnaApplying] = useState<boolean>(false);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
 
   const activePack = packs.find((p) => p.pack_id === activePackId);
 
-  const handleReferenceSelect = (filename: string) => {
-    setDropNotice(
-      `已收入参考视频「${filename}」—— 镜头长短分布、钩子停顿与写法提取将在逆向克隆工坊自动套用。`,
-    );
+  const handleReferenceFile = async (file: File) => {
+    if (!file.name.toLowerCase().match(/\.(mp4|mov|m4v)$/)) {
+      setDnaError('只支持 MP4 或 MOV 格式的参考视频。');
+      return;
+    }
+    setDnaLoading(true);
+    setDnaError(null);
+    setDnaProfile(null);
+    try {
+      const profile = await api.extractStyleDna(file, { pack_id: activePackId });
+      setDnaProfile(profile);
+    } catch (err) {
+      setDnaError(err instanceof Error ? err.message : '参考片拆解失败，请换一条再试。');
+    } finally {
+      setDnaLoading(false);
+    }
+  };
+
+  const handleApplyStyleClone = async () => {
+    if (!dnaProfile) return;
+    const title = dnaTopicTitle.trim();
+    if (title.length < 2) {
+      setDnaError('先给新选题起个标题，至少 2 个字。');
+      return;
+    }
+    setDnaApplying(true);
+    setDnaError(null);
+    try {
+      const applied = await api.applyStyleDna(dnaProfile.dna_id, {
+        topic_title: title,
+        pack_id: activePackId,
+      });
+      await onEnterScript(applied.episode_detail.episode.episode_id);
+    } catch (err) {
+      setDnaError(err instanceof Error ? err.message : '按这套风格生成新选题失败，请重试。');
+    } finally {
+      setDnaApplying(false);
+    }
   };
 
   const handleQuickFeedback = async (
@@ -256,13 +301,13 @@ export function TopicsStage({
       </div>
 
       {/* Bottom Reference Film Drop Bar (IMG-04 Darkroom Desk Backdrop) */}
-      <div className="mt-5">
+      <div className="mt-5" data-testid="reference-style-clone-slot">
         <div
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
             const file = e.dataTransfer.files?.[0];
-            if (file) handleReferenceSelect(file.name);
+            if (file) void handleReferenceFile(file);
           }}
           className="relative overflow-hidden border border-dashed border-[rgba(244,241,234,0.20)] bg-slatefilm px-6 py-5 transition-colors hover:border-[rgba(244,241,234,0.36)] sm:px-8 sm:py-5"
         >
@@ -287,9 +332,20 @@ export function TopicsStage({
               <p className="mt-1 text-xs text-editorial">
                 提取镜长分布、开场钩子停顿与字幕节奏，换成你自己的真实业务事实。
               </p>
-              {dropNotice && (
-                <p className="mt-3 border-l-2 border-vermilion pl-3 text-xs text-ivory">
-                  {dropNotice}
+              {dnaLoading && (
+                <p
+                  data-testid="style-dna-loading"
+                  className="mt-3 border-l-2 border-vermilion pl-3 text-xs text-ivory"
+                >
+                  正在拆解这条参考片的镜头节奏与字幕占比，请稍候。
+                </p>
+              )}
+              {dnaError && (
+                <p
+                  data-testid="style-dna-error"
+                  className="mt-3 border-l-2 border-vermilion pl-3 text-xs text-ivory"
+                >
+                  {dnaError}
                 </p>
               )}
             </div>
@@ -300,21 +356,75 @@ export function TopicsStage({
                 type="file"
                 accept="video/mp4,video/quicktime"
                 className="hidden"
+                data-testid="style-dna-file-input"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) handleReferenceSelect(file.name);
+                  if (file) void handleReferenceFile(file);
+                  e.target.value = '';
                 }}
               />
               <button
                 type="button"
+                data-testid="style-dna-pick-btn"
+                disabled={dnaLoading}
                 onClick={() => fileInputRef.current?.click()}
-                className="hairline-interactive inline-flex items-center gap-2 rounded-[2px] bg-obsidian/90 px-4 py-2 text-xs text-ivory"
+                className="hairline-interactive inline-flex items-center gap-2 rounded-[2px] bg-obsidian/90 px-4 py-2 text-xs text-ivory disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>选择参考 MP4</span>
+                <span>{dnaLoading ? '正在拆解参考片' : '选择参考 MP4'}</span>
               </button>
             </div>
           </div>
+
+          {dnaProfile && (
+            <div
+              data-testid="style-dna-summary"
+              className="relative z-10 mt-4 border-t border-[rgba(244,241,234,0.14)] pt-4"
+            >
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-ivory">
+                <span className="text-editorial">
+                  节奏配方 · {sanitizeMainStageText(dnaProfile.source_filename)}（全片{' '}
+                  {dnaProfile.duration_sec.toFixed(1)} 秒）
+                </span>
+                <span data-testid="style-dna-shot-count">{dnaProfile.shot_count} 镜</span>
+                <span data-testid="style-dna-avg-shot">
+                  均镜时长 {dnaProfile.avg_shot_sec.toFixed(1)} 秒
+                </span>
+                <span data-testid="style-dna-color-temp">
+                  色温 {COLOR_TEMP_LABELS[dnaProfile.dominant_color_temp]}
+                </span>
+                <span data-testid="style-dna-subtitle-ratio">
+                  字幕占比 {Math.round(dnaProfile.subtitle_area_ratio * 100)}%
+                </span>
+              </div>
+
+              <div className="mt-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                <input
+                  type="text"
+                  data-testid="style-dna-topic-input"
+                  value={dnaTopicTitle}
+                  maxLength={120}
+                  onChange={(e) => setDnaTopicTitle(e.target.value)}
+                  placeholder="给新选题起个标题，至少 2 个字"
+                  className="hairline-interactive w-full rounded-[2px] bg-obsidian/90 px-3 py-2 text-xs text-ivory placeholder:text-telemetry focus:outline-none sm:max-w-md"
+                />
+                <button
+                  type="button"
+                  data-testid="style-dna-apply-btn"
+                  disabled={dnaApplying || dnaTopicTitle.trim().length < 2}
+                  onClick={() => void handleApplyStyleClone()}
+                  className="hairline-interactive inline-flex shrink-0 items-center justify-center gap-2 rounded-[2px] border-[rgba(244,241,234,0.30)] bg-slatehover px-4 py-2 text-xs text-ivory disabled:opacity-50"
+                >
+                  <span>{dnaApplying ? '正在按这套节奏写脚本' : '按这套风格写新选题'}</span>
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+
+              <p className="mt-2 text-[11px] text-telemetry">
+                只借镜头长短与停顿节奏，台词会全部换成当前弹药包里的真实业务事实。
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </section>
