@@ -314,7 +314,7 @@ export function ReelStage({
         {/* Right 6 Columns: Delivery Controls, Single-Beat Hotfix, Silent Review Banner */}
         <div className="min-w-0 space-y-4 lg:col-span-6 lg:pt-2">
           <div className="hairline-b pb-4">
-            <h1 className="font-editorial text-2xl font-normal leading-snug text-ivory sm:text-3xl">
+            <h1 className="font-editorial text-2xl font-normal leading-snug text-ivory">
               {episode.title}
             </h1>
             <p className="timecode-mono mt-1.5 text-xs text-editorial">

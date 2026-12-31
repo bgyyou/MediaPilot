@@ -307,8 +307,13 @@ def measure_mp4_audio_loudness(mp4_path: Path, scratch_dir: Path) -> tuple[float
         )
         if proc.returncode != 0 or not tmp_wav.is_file() or tmp_wav.stat().st_size <= 44:
             return -120.0, -120.0, 0.0
-        rep = measure_ebur128(tmp_wav, ffmpeg_bin=ffmpeg_bin)
-        return rep.integrated_lufs, rep.true_peak_dbfs, rep.duration_sec
+        try:
+            rep = measure_ebur128(tmp_wav, ffmpeg_bin=ffmpeg_bin)
+            return rep.integrated_lufs, rep.true_peak_dbfs, rep.duration_sec
+        except RuntimeError:
+            with wave.open(str(tmp_wav), "rb") as wf:
+                a_dur = wf.getnframes() / float(max(1, wf.getframerate()))
+            return -120.0, -120.0, round(a_dur, 3)
     finally:
         tmp_wav.unlink(missing_ok=True)
 
@@ -619,9 +624,13 @@ class SegmentStitcher:
                 timeout=90,
             )
 
-            # Check if raw audio is virtually silent (e.g., all segments had no voice/BGM in stub)
-            pre_rep = measure_ebur128(raw_audio, ffmpeg_bin=ffmpeg_bin)
-            if pre_rep.integrated_lufs > -60.0:
+            # Check if raw audio is virtually silent (e.g., all segments had no voice/BGM yet)
+            try:
+                pre_rep = measure_ebur128(raw_audio, ffmpeg_bin=ffmpeg_bin)
+                pre_lufs = pre_rep.integrated_lufs
+            except RuntimeError:
+                pre_lufs = -120.0
+            if pre_lufs > -60.0:
                 _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, raw_audio, norm_audio)
                 cur_a = norm_audio
                 rep = measure_ebur128(cur_a, ffmpeg_bin=ffmpeg_bin)
