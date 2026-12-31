@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Pause, Play } from 'lucide-react';
 import type { Beat, BeatVariant } from '../types';
 import {
@@ -11,6 +12,7 @@ interface StagePreviewCanvasProps {
   episodeId: string;
   episodeCover?: string;
   beat: Beat;
+  beatStartSec?: number;
   currentSec: number;
   totalSec: number;
   playing?: boolean;
@@ -18,6 +20,8 @@ interface StagePreviewCanvasProps {
   beatElapsedSec?: number;
   onTogglePlay?: () => void;
   onSeekSec?: (sec: number) => void;
+  onVideoTimeSec?: (episodeSec: number) => void;
+  onVideoEnded?: () => void;
   size?: 'compact' | 'large';
 }
 
@@ -166,85 +170,195 @@ export function StagePreviewCanvas({
   episodeId,
   episodeCover,
   beat,
+  beatStartSec = 0,
   currentSec,
   totalSec,
   playing = false,
   activeWord = null,
   onTogglePlay,
   onSeekSec,
+  onVideoTimeSec,
+  onVideoEnded,
   size = 'compact',
 }: StagePreviewCanvasProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
   const activeVariant =
     beat.variants.find((v) => v.variant_id === beat.active_variant_id) ?? beat.variants[0];
   const backdropUrl = resolveBeatBackdrop(episodeId, beat.scene_index, episodeCover);
+  const posterUrl = beat.visual_thumb_url || backdropUrl;
+  const hasRealVideo = Boolean(beat.visual_url);
+  const hasBakedMotionCaption =
+    hasRealVideo && (beat.source_kind ?? 'hyperframes_motion') === 'hyperframes_motion';
+
   const safeTotal = Math.max(1, totalSec);
   const progressPct = Math.min(100, Math.max(0, (currentSec / safeTotal) * 100));
+  const localOffsetSec = Math.max(0, Math.min(beat.duration_sec, currentSec - beatStartSec));
   const maxWidthClass =
     size === 'large' ? 'max-w-[330px] sm:max-w-[376px]' : 'max-w-[310px] sm:max-w-[344px]';
 
-  return (
-    <div className={`mx-auto w-full ${maxWidthClass} border border-[rgba(244,241,234,0.16)] bg-slatefilm p-1.5`}>
-      <div className="relative flex aspect-[9/16] w-full flex-col justify-between overflow-hidden border border-[rgba(244,241,234,0.10)] bg-obsidian">
-        {/* Gemini Editorial Film Still Backdrop */}
-        <img
-          src={backdropUrl}
-          alt={beat.framing_label}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-65 transition-opacity duration-200"
-        />
+  // Sync HTML5 <video> and <audio> playback & paused scrub offset
+  useEffect(() => {
+    const vid = videoRef.current;
+    const aud = audioRef.current;
 
-        {/* Warm Obsidian Editorial Readability Mask (WCAG AA >= 4.5:1 for #F4F1EA) */}
+    if (vid && hasRealVideo) {
+      if (Math.abs((vid.currentTime || 0) - localOffsetSec) > 0.35 && vid.readyState >= 1) {
+        try {
+          vid.currentTime = localOffsetSec;
+        } catch {
+          // Ignore seek before metadata ready
+        }
+      }
+      if (playing) {
+        void vid.play().catch(() => {});
+      } else {
+        vid.pause();
+      }
+    }
+
+    if (aud && beat.audio_url) {
+      if (Math.abs((aud.currentTime || 0) - localOffsetSec) > 0.35 && aud.readyState >= 1) {
+        try {
+          aud.currentTime = localOffsetSec;
+        } catch {
+          // Ignore seek before metadata ready
+        }
+      }
+      if (playing) {
+        void aud.play().catch(() => {});
+      } else {
+        aud.pause();
+      }
+    }
+  }, [playing, beat.beat_id, beat.visual_url, beat.audio_url, hasRealVideo, localOffsetSec]);
+
+  return (
+    <div
+      data-testid="stage-preview-canvas"
+      className={`mx-auto w-full ${maxWidthClass} border border-[rgba(244,241,234,0.16)] bg-slatefilm p-1.5`}
+    >
+      <div className="relative flex aspect-[9/16] w-full flex-col justify-between overflow-hidden border border-[rgba(244,241,234,0.10)] bg-obsidian">
+        {hasRealVideo && beat.visual_url ? (
+          <video
+            ref={videoRef}
+            key={beat.visual_url}
+            data-testid="stage-preview-video"
+            src={beat.visual_url}
+            poster={posterUrl}
+            playsInline
+            muted={Boolean(beat.audio_url)}
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (localOffsetSec > 0.05 && localOffsetSec < (v.duration || beat.duration_sec)) {
+                try {
+                  v.currentTime = localOffsetSec;
+                } catch {
+                  // Ignore early seek
+                }
+              }
+              if (playing) {
+                void v.play().catch(() => {});
+              }
+            }}
+            onTimeUpdate={(e) => {
+              if (playing && onVideoTimeSec) {
+                const nextEpSec = Number((beatStartSec + e.currentTarget.currentTime).toFixed(2));
+                onVideoTimeSec(nextEpSec);
+              }
+            }}
+            onEnded={() => {
+              if (onVideoEnded) {
+                onVideoEnded();
+              }
+            }}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : (
+          <img
+            src={posterUrl}
+            alt={beat.framing_label}
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-65 transition-opacity duration-200"
+          />
+        )}
+
+        {beat.audio_url && (
+          <audio
+            ref={audioRef}
+            key={beat.audio_url}
+            src={beat.audio_url}
+            preload="metadata"
+            className="hidden"
+          />
+        )}
+
+        {/* Warm Obsidian Editorial Readability Mask (lighter when real rendered video is active) */}
         <div
           className="pointer-events-none absolute inset-0"
           style={{
-            background:
-              'linear-gradient(180deg, rgba(10,10,9,0.80) 0%, rgba(10,10,9,0.34) 38%, rgba(10,10,9,0.52) 66%, rgba(10,10,9,0.92) 100%)',
+            background: hasRealVideo
+              ? 'linear-gradient(180deg, rgba(10,10,9,0.52) 0%, rgba(10,10,9,0.04) 24%, rgba(10,10,9,0.08) 72%, rgba(10,10,9,0.82) 100%)'
+              : 'linear-gradient(180deg, rgba(10,10,9,0.80) 0%, rgba(10,10,9,0.34) 38%, rgba(10,10,9,0.52) 66%, rgba(10,10,9,0.92) 100%)',
           }}
         />
 
         <CornerCrosshairs />
 
-        {/* Subtle Top Shot Badge */}
-        <div className="relative z-10 flex items-center justify-between px-6 pt-5 text-[11px] text-ivory/75">
-          <span>第 {String(beat.scene_index).padStart(2, '0')} 镜</span>
-          <span className="text-ivory/60">{formatSourceKindLabel(beat.source_kind)}</span>
+        {/* Subtle Top Current Beat & Source Indicator */}
+        <div className="relative z-10 flex items-center justify-between px-5 pt-4 text-[11px] text-ivory/80">
+          <span data-testid="preview-current-beat">
+            第 {String(beat.scene_index).padStart(2, '0')} 镜
+          </span>
+          <span data-testid="preview-source-pill" className="text-ivory/70">
+            {formatSourceKindLabel(beat.source_kind)}
+          </span>
         </div>
 
-        {/* Center Visual Composition */}
+        {/* Center Visual Composition (shown only when real rendered video clip is not yet active) */}
         <div className="relative z-10 my-auto flex flex-col items-center justify-center py-4">
-          {activeVariant && <CleanMotifOverlay variant={activeVariant} beat={beat} />}
+          {!hasRealVideo && activeVariant && (
+            <CleanMotifOverlay variant={activeVariant} beat={beat} />
+          )}
         </div>
 
-        {/* Lower-Third Spoken Subtitle */}
-        <div className="relative z-10 px-5 pb-3.5">
-          <p
-            className={`border-l-2 pl-3 text-[12.5px] leading-relaxed transition-colors ${
-              playing
-                ? 'border-vermilion text-ivory'
-                : 'border-[rgba(244,241,234,0.34)] text-ivory/95'
-            }`}
-          >
-            {playing && activeWord && beat.spoken_text.includes(activeWord) ? (
-              <>
-                {beat.spoken_text.split(activeWord)[0]}
-                <span className="bg-ivory/15 px-0.5 text-ivory underline decoration-vermilion decoration-1 underline-offset-4">
-                  {activeWord}
-                </span>
-                {beat.spoken_text.slice(
-                  beat.spoken_text.indexOf(activeWord) + activeWord.length,
-                )}
-              </>
-            ) : (
-              beat.spoken_text
-            )}
-          </p>
-        </div>
+        {/* Lower-Third Spoken Subtitle (hidden on HyperFrames clips that already bake kinetic safe-zone captions) */}
+        {!hasBakedMotionCaption ? (
+          <div className="relative z-10 px-5 pb-3.5">
+            <p
+              className={`border-l-2 bg-obsidian/70 px-2.5 py-1.5 text-[12.5px] leading-relaxed transition-colors ${
+                playing
+                  ? 'border-vermilion text-ivory'
+                  : 'border-[rgba(244,241,234,0.34)] text-ivory/95'
+              }`}
+            >
+              {playing && activeWord && beat.spoken_text.includes(activeWord) ? (
+                <>
+                  {beat.spoken_text.split(activeWord)[0]}
+                  <span className="bg-ivory/15 px-0.5 text-ivory underline decoration-vermilion decoration-1 underline-offset-4">
+                    {activeWord}
+                  </span>
+                  {beat.spoken_text.slice(
+                    beat.spoken_text.indexOf(activeWord) + activeWord.length,
+                  )}
+                </>
+              ) : (
+                beat.spoken_text
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="relative z-10 h-4" />
+        )}
 
         {/* Ultra-Minimal Bottom Time Progress Bar (00:06 / 00:23 only) */}
-        <div className="relative z-10 border-t border-[rgba(244,241,234,0.12)] bg-obsidian/90 px-3.5 py-2">
+        <div className="relative z-10 border-t border-[rgba(244,241,234,0.12)] bg-obsidian/92 px-3.5 py-2">
           <div className="flex items-center gap-2.5">
             {onTogglePlay && (
               <button
                 type="button"
+                data-testid="preview-play-toggle"
                 onClick={onTogglePlay}
                 aria-label={playing ? '暂停预览' : '播放预览'}
                 className="flex h-5 w-5 shrink-0 items-center justify-center text-ivory/85 hover:text-ivory"
@@ -259,6 +373,7 @@ export function StagePreviewCanvas({
 
             <div
               role={onSeekSec ? 'slider' : undefined}
+              data-testid="preview-progress-scrubber"
               aria-label="播放进度"
               aria-valuemin={0}
               aria-valuemax={Math.round(safeTotal)}
@@ -280,7 +395,10 @@ export function StagePreviewCanvas({
               </div>
             </div>
 
-            <span className="timecode-mono shrink-0 text-[11px] text-ivory/80">
+            <span
+              data-testid="preview-timecode"
+              className="timecode-mono shrink-0 text-[11px] text-ivory/80"
+            >
               {formatMmSs(currentSec)} / {formatMmSs(safeTotal)}
             </span>
           </div>

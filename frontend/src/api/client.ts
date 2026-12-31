@@ -1,5 +1,6 @@
 import type {
   BeatSynthesisResponse,
+  BeatVisualRenderResponse,
   ComplianceScanResponse,
   DomainPackBundle,
   DomainPackManifest,
@@ -10,6 +11,7 @@ import type {
   FlightPlan,
   FocusContext,
   HealthResponse,
+  IntentForkOption,
   IntentResponse,
   IntentUndoResponse,
   KnowledgeCategory,
@@ -24,6 +26,7 @@ import type {
   SpecialistArtifact,
   TopicGenerateResponse,
   VaultResponse,
+  VisualChannelInfo,
   VisualSourceKind,
   VoiceProfile,
 } from '../types';
@@ -229,6 +232,57 @@ export const api = {
   ) =>
     request<EpisodeSynthesisResponse>(
       `/api/v1/episodes/${encodeURIComponent(episodeId)}/synthesize-all`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  getVisualChannels: () => request<VisualChannelInfo[]>('/api/v1/visual/channels'),
+  getVisualTemplates: () =>
+    request<Array<{ template_id: string; title: string; description: string }>>(
+      '/api/v1/visual/templates',
+    ),
+  renderBeatVisual: (
+    episodeId: string,
+    beatId: string,
+    body: {
+      source_kind: VisualSourceKind;
+      template_id?: string | null;
+      visual_directive?: string | null;
+      active_variant_id?: string | null;
+      capture_query?: string;
+      mode?: 'auto' | 'live' | 'stub';
+      force_rerender?: boolean;
+    },
+  ) =>
+    request<BeatVisualRenderResponse>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/render`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  proposeVisualForks: (episodeId: string, beatId: string, count = 2) =>
+    request<{
+      episode_id: string;
+      beat_id: string;
+      scene_index: number;
+      summary: string;
+      fork_options: IntentForkOption[];
+    }>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/forks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ count }),
+      },
+    ),
+  uploadBeatUserFootage: (
+    episodeId: string,
+    beatId: string,
+    body: { filename: string; video_base64: string; note?: string | null },
+  ) =>
+    request<BeatVisualRenderResponse>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/upload`,
       {
         method: 'POST',
         body: JSON.stringify(body),

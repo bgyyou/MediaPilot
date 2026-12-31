@@ -215,6 +215,8 @@ export default function App() {
       'voice_enrolled',
       'beat_voice_synthesized',
       'episode_voice_synthesized',
+      'beat_visual_rendered',
+      'beat_user_footage_uploaded',
     ];
     const onStudioReady = (ev: MessageEvent) => {
       try {
@@ -444,6 +446,74 @@ export default function App() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存镜头修改失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRenderBeatVisual = async (
+    beatId: string,
+    payload: {
+      source_kind: VisualSourceKind;
+      template_id?: string | null;
+      active_variant_id?: string | null;
+      visual_directive?: string | null;
+      noteLabel?: string;
+    },
+  ) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const res = await api.renderBeatVisual(activeEpisodeId, beatId, {
+        source_kind: payload.source_kind,
+        template_id: payload.template_id ?? null,
+        active_variant_id: payload.active_variant_id ?? null,
+        visual_directive: payload.visual_directive ?? null,
+      });
+      setEpisodeDetail(res.episode_detail);
+      setTier1Undo({
+        summary:
+          payload.noteLabel ??
+          `已更新第 ${String(res.scene_index).padStart(2, '0')} 镜${res.outcome.source_label_zh}`,
+        undoRevNumber: prevRevNum,
+        beatId,
+        canUndo: true,
+        alreadyUndone: false,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '生成单镜画面失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUploadUserFootage = async (beatId: string, file: File) => {
+    try {
+      setSaving(true);
+      const prevRevNum = episodeDetail?.current_revision.rev_number ?? 1;
+      const dataUri = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('读取本地视频失败。'));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.uploadBeatUserFootage(activeEpisodeId, beatId, {
+        filename: file.name,
+        video_base64: dataUri,
+      });
+      setEpisodeDetail(res.episode_detail);
+      setTier1Undo({
+        summary: `已导入第 ${String(res.scene_index).padStart(2, '0')} 镜实拍上传画面`,
+        undoRevNumber: prevRevNum,
+        beatId,
+        canUndo: true,
+        alreadyUndone: false,
+      });
+      flashNotice('实拍素材已自动裁切并更新至当前镜头');
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传实拍素材失败。');
     } finally {
       setSaving(false);
     }
@@ -685,11 +755,21 @@ export default function App() {
     setSelectedText(null);
     setSelectedRange(null);
     if (stage === 'visual') {
-      await handleUpdateBeat(targetId, {
-        visual_directive: option.visual_directive ?? option.preview_text,
-        active_variant_id: option.variant_id ?? undefined,
-        note: `已采用「${option.title}」`,
-      });
+      if (option.source_kind) {
+        await handleRenderBeatVisual(targetId, {
+          source_kind: option.source_kind,
+          template_id: option.template_id ?? null,
+          active_variant_id: option.variant_id ?? null,
+          visual_directive: option.visual_directive ?? null,
+          noteLabel: `已采用「${option.title}」`,
+        });
+      } else {
+        await handleUpdateBeat(targetId, {
+          visual_directive: option.visual_directive ?? option.preview_text,
+          active_variant_id: option.variant_id ?? undefined,
+          note: `已采用「${option.title}」`,
+        });
+      }
     } else if (stage === 'voice') {
       await handleUpdateBeat(targetId, {
         voice_mood: option.title.replace(/^方案\s*[A-Z]\s*·\s*/, ''),
@@ -1021,6 +1101,8 @@ export default function App() {
                 onFocusBeat={handleFocusBeat}
                 onSeekSec={handleSeekSec}
                 onUpdateBeatVisual={(beatId, payload) => handleUpdateBeat(beatId, payload)}
+                onRenderBeatVisual={(beatId, payload) => handleRenderBeatVisual(beatId, payload)}
+                onUploadUserFootage={handleUploadUserFootage}
               />
             )}
 
