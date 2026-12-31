@@ -55,17 +55,15 @@ def synthesize_sanitized_sample_footage_mp4(
     frames = max(36, int(round(dur * 24)))
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    repo_root = Path(__file__).resolve().parents[3]
-    plate = repo_root / "frontend" / "public" / "editorial" / "desk-ledger.webp"
-    if not plate.is_file():
-        plate = repo_root / "frontend" / "public" / "editorial" / "warehouse-night.webp"
+    from app.visual.themes import ensure_bright_backdrop_plate
 
+    plate = ensure_bright_backdrop_plate(dest_mp4.parent, "bright_factory_packaging_daylight")
     if plate.is_file():
         vf = (
             "scale=1920:1080:force_original_aspect_ratio=increase,"
             "crop=1920:1080,"
-            f"zoompan=z='min(1.02+0.0018*on,1.18)':x='iw*0.03+on*1.35':y='ih*0.05':d={frames}:s=1280x720:fps=24,"
-            "eq=brightness=-0.04:contrast=1.06:saturation=0.84,"
+            f"zoompan=z='min(1.02+0.0022*on,1.18)':x='iw*0.03+on*1.85':y='ih*0.05':d={frames}:s=1280x720:fps=24,"
+            "eq=brightness=0.01:contrast=1.04:saturation=1.04,"
             "format=yuv420p"
         )
         subprocess.run(

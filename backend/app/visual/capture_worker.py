@@ -63,6 +63,7 @@ class CaptureExecutionTelemetry:
     kinematics: dict[str, Any] = field(default_factory=dict)
     redacted_count: int = 0
     redacted_categories: list[str] = field(default_factory=list)
+    sfx_timestamps: list[tuple[str, float]] = field(default_factory=list)
     elapsed_ms: float = 0.0
 
 
@@ -214,41 +215,69 @@ def _build_pre_record_redaction_js() -> str:
       style.id = 'mp-prerecord-redaction-css';
       style.textContent = `
         [data-redact], .mp-redacted-token {{
-          filter: blur(6px) !important;
+          filter: blur(5.5px) !important;
           user-select: none !important;
-          background: rgba(242, 239, 233, 0.14) !important;
+          background: rgba(100, 116, 139, 0.24) !important;
           color: transparent !important;
-          text-shadow: 0 0 8px rgba(242, 239, 233, 0.45) !important;
-          border-radius: 2px !important;
+          text-shadow: 0 0 8px rgba(71, 85, 105, 0.55) !important;
+          border-radius: 3px !important;
         }}
         #mp-human-cursor {{
           position: fixed;
           left: -40px;
           top: -40px;
-          width: 18px;
-          height: 18px;
+          width: 24px;
+          height: 24px;
           pointer-events: none;
           z-index: 2147483647;
           transform: translate(-3px, -2px);
-          transition: transform 65ms ease-out;
+          transition: transform 55ms ease-out;
+          filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.35));
         }}
         #mp-human-cursor.clicking {{
           transform: translate(-3px, -2px) scale(0.84);
         }}
+        @keyframes mpClickRipple {{
+          0% {{ transform: translate(-50%, -50%) scale(0.25); opacity: 0.92; }}
+          100% {{ transform: translate(-50%, -50%) scale(2.4); opacity: 0; }}
+        }}
+        .mp-click-ripple {{
+          position: fixed;
+          width: 28px;
+          height: 28px;
+          border: 2.5px solid #DC2626;
+          background: rgba(29, 78, 216, 0.16);
+          border-radius: 50%;
+          pointer-events: none;
+          z-index: 2147483646;
+          animation: mpClickRipple 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }}
       `;
       document.head.appendChild(style);
 
-      // Visible crisp pointer overlay so headless screencast shows smooth Bezier motion
+      // Visible high-contrast pointer + expanding click ripple ring so screencast shows crisp motion on bright SaaS UI
       if (!document.getElementById('mp-human-cursor')) {{
         const cursorEl = document.createElement('div');
         cursorEl.id = 'mp-human-cursor';
-        cursorEl.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M2.5 2L14.5 9.2L9.2 10.6L6.8 15.6L2.5 2Z" fill="#F2EFE9" stroke="#0A0A09" stroke-width="1.4"/><circle cx="3.2" cy="2.8" r="2" fill="#D9381E"/></svg>';
+        cursorEl.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M3 2.2L19.4 11.4L12.1 13.4L8.8 20.4L3 2.2Z" fill="#0F172A" stroke="#FFFFFF" stroke-width="2.0"/><circle cx="4.4" cy="3.8" r="2.6" fill="#DC2626"/></svg>';
         document.body.appendChild(cursorEl);
+        let lastX = -40;
+        let lastY = -40;
         window.addEventListener('mousemove', (e) => {{
+          lastX = e.clientX;
+          lastY = e.clientY;
           cursorEl.style.left = e.clientX + 'px';
           cursorEl.style.top = e.clientY + 'px';
         }}, true);
-        window.addEventListener('mousedown', () => cursorEl.classList.add('clicking'), true);
+        window.addEventListener('mousedown', (e) => {{
+          cursorEl.classList.add('clicking');
+          const ripple = document.createElement('div');
+          ripple.className = 'mp-click-ripple';
+          ripple.style.left = (e.clientX || lastX) + 'px';
+          ripple.style.top = (e.clientY || lastY) + 'px';
+          document.body.appendChild(ripple);
+          setTimeout(() => ripple.remove(), 460);
+        }}, true);
         window.addEventListener('mouseup', () => cursorEl.classList.remove('clicking'), true);
       }}
 
@@ -327,35 +356,43 @@ def render_deterministic_capture_stub_mp4(
     out_mp4: Path,
     *,
     duration_sec: float = 4.5,
+    is_bright: bool = True,
     ffmpeg_bin: str | None = None,
 ) -> CaptureExecutionTelemetry:
-    """Zero-browser deterministic 1080x1920 @ 30fps H.264 simulated ledger capture for CI stub runs."""
+    """Zero-browser deterministic 1080x1920 @ 30fps H.264 simulated SaaS ledger capture for CI stub runs."""
     t0 = time.perf_counter()
     resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
     if not resolved_ffmpeg:
         raise RuntimeError("FFmpeg is required for capture video encoding")
 
-    dur = max(2.0, min(18.0, float(duration_sec)))
+    dur = max(2.0, min(30.0, float(duration_sec)))
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    # Smooth animated ledger inspection frame + per-frame moving highlight row & cursor via `overlay`
-    # (`overlay` evaluates `x` and `y` per-frame at `eval=frame`, unlike static `drawbox`)
+    bg_hex = "#F4F7FB" if is_bright else "#0A0A09"
+    card_hex = "#FFFFFF" if is_bright else "#121210"
+    border_hex = "#0F172A" if is_bright else "#F2EFE9"
+    block_hex = "#E8EEF7" if is_bright else "#1A1917"
+    row_bg_hex = "#FEE2E2" if is_bright else "#24211D"
+    cursor_hex = "#1D4ED8" if is_bright else "#F2EFE9"
+    red_hex = "#DC2626" if is_bright else "#D9381E"
+
     filter_complex = (
         "[0:v]"
-        "drawbox=x=64:y=150:w=952:h=1620:color=#121210@1.0:t=fill,"
-        "drawbox=x=64:y=150:w=952:h=1620:color=#F2EFE9@0.20:t=2,"
-        "drawbox=x=96:y=230:w=888:h=120:color=#1A1917@1.0:t=fill,"
-        "drawbox=x=96:y=400:w=888:h=180:color=#1A1917@1.0:t=fill,"
-        "drawbox=x=96:y=1420:w=888:h=240:color=#1A1917@1.0:t=fill"
+        f"drawbox=x=56:y=120:w=968:h=1680:color={card_hex}@1.0:t=fill,"
+        f"drawbox=x=56:y=120:w=968:h=1680:color={border_hex}@0.35:t=3,"
+        f"drawbox=x=88:y=190:w=904:h=120:color={block_hex}@1.0:t=fill,"
+        f"drawbox=x=88:y=350:w=904:h=180:color={block_hex}@1.0:t=fill,"
+        f"drawbox=x=88:y=1440:w=904:h=260:color=#FFFBEB@1.0:t=fill,"
+        f"drawbox=x=88:y=1440:w=904:h=260:color={red_hex}@0.65:t=3"
         "[base];"
         "[1:v]"
-        "drawbox=x=0:y=0:w=888:h=118:color=#F2EFE9@0.24:t=2,"
-        "drawbox=x=0:y=0:w=6:h=118:color=#D9381E@1.0:t=fill"
+        f"drawbox=x=0:y=0:w=904:h=118:color={red_hex}@0.80:t=3,"
+        f"drawbox=x=0:y=0:w=10:h=118:color={red_hex}@1.0:t=fill"
         "[row];"
-        "[base][row]overlay=x=96:y='620+210*(0.5-0.5*cos(t*1.65))':eval=frame:shortest=1[with_row];"
+        "[base][row]overlay=x=88:y='600+240*(0.5-0.5*cos(t*1.85))':eval=frame:shortest=1[with_row];"
         "[with_row][2:v]overlay="
-        "x='170+610*(0.5-0.5*cos(min(t/2.6,1)*3.14159))':"
-        "y='290+540*(0.5-0.5*cos(min(t/2.6,1)*3.14159))':"
+        "x='150+650*(0.5-0.5*cos(min(t/2.4,1)*3.14159))':"
+        "y='260+580*(0.5-0.5*cos(min(t/2.4,1)*3.14159))':"
         "eval=frame:shortest=1,"
         "format=yuv420p[vout]"
     )
@@ -368,15 +405,15 @@ def render_deterministic_capture_stub_mp4(
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#0A0A09:s=1080x1920:r=30:d={dur:.2f}",
+            f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.2f}",
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#24211D:s=888x118:r=30:d={dur:.2f}",
+            f"color=c={row_bg_hex}:s=904x118:r=30:d={dur:.2f}",
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#F2EFE9:s=26x26:r=30:d={dur:.2f}",
+            f"color=c={cursor_hex}:s=30x30:r=30:d={dur:.2f}",
             "-filter_complex",
             filter_complex,
             "-map",
@@ -421,6 +458,7 @@ def render_deterministic_capture_stub_mp4(
         },
         redacted_count=3,
         redacted_categories=["api_key", "cn_mobile", "data_redact_attr", "email"],
+        sfx_timestamps=[("click", 0.55), ("whoosh", 1.55), ("pop", 2.35), ("stamp", 2.75)],
         elapsed_ms=elapsed,
     )
 
@@ -437,6 +475,7 @@ class HumanPacedCaptureWorker:
         out_mp4: Path,
         *,
         plan: CaptureWaypointPlan | None = None,
+        is_bright: bool = True,
         mode: Literal["auto", "live", "stub"] = "auto",
     ) -> CaptureExecutionTelemetry:
         effective_plan = plan or CaptureWaypointPlan(
@@ -446,6 +485,7 @@ class HumanPacedCaptureWorker:
             return render_deterministic_capture_stub_mp4(
                 out_mp4,
                 duration_sec=effective_plan.target_duration_sec,
+                is_bright=is_bright,
             )
 
         browser_exe = detect_installed_browser_executable()
@@ -455,6 +495,7 @@ class HumanPacedCaptureWorker:
             return render_deterministic_capture_stub_mp4(
                 out_mp4,
                 duration_sec=effective_plan.target_duration_sec,
+                is_bright=is_bright,
             )
 
         try:
@@ -468,6 +509,7 @@ class HumanPacedCaptureWorker:
                 return render_deterministic_capture_stub_mp4(
                     out_mp4,
                     duration_sec=effective_plan.target_duration_sec,
+                    is_bright=is_bright,
                 )
 
     def _execute_human_choreography(
@@ -756,13 +798,21 @@ class HumanPacedCaptureWorker:
 
                 try:
                     kinematics = self._execute_human_choreography(page, plan)
-                    # Ensure final proof frame settles cleanly into screencast buffer
-                    final_shot = cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 92})
-                    with frame_lock:
-                        latest_jpeg[0] = base64.b64decode(final_shot["data"])
-                    min_frames = max(90, int(round(plan.target_duration_sec * 30)))
+                    min_frames = max(90, int(math.ceil(plan.target_duration_sec * 30)))
+                    # Continue natural human reading-trace cursor motion across proof metrics until audio completes
+                    tail_step = 0
                     while frames_piped < min_frames:
-                        time.sleep(0.02)
+                        angle = tail_step * 0.28
+                        scan_x = 240.0 + 145.0 * math.sin(angle)
+                        scan_y = 665.0 + 115.0 * math.cos(angle * 0.75)
+                        page.mouse.move(round(scan_x, 1), round(scan_y, 1))
+                        if tail_step % 6 == 0:
+                            page.mouse.wheel(0, 18 if (tail_step // 6) % 2 == 0 else -18)
+                        tail_shot = cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 92})
+                        with frame_lock:
+                            latest_jpeg[0] = base64.b64decode(tail_shot["data"])
+                        tail_step += 1
+                        time.sleep(0.045)
                 finally:
                     feeder_stop.set()
                     feeder_thread.join(timeout=3.0)
@@ -791,6 +841,13 @@ class HumanPacedCaptureWorker:
             kinematics=kinematics,
             redacted_count=redacted_count,
             redacted_categories=redacted_categories,
+            sfx_timestamps=[
+                ("click", 0.52),
+                ("tick", 0.95),
+                ("whoosh", 1.85),
+                ("pop", 2.55),
+                ("stamp", 2.72),
+            ],
             elapsed_ms=elapsed_ms,
         )
 

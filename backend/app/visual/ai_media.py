@@ -32,7 +32,13 @@ from typing import Any, Literal
 import httpx
 
 from app.config import Settings
+from app.schemas import VideoThemeId
 from app.visual.hyperframes_engine import resolve_editorial_backdrop_path
+from app.visual.themes import (
+    ensure_bright_backdrop_plate,
+    resolve_video_theme,
+    select_distinct_bright_plate_id,
+)
 
 # Ordered active Gemini multimodal image models (Helium H-07: prefer Nano Banana 3 / 2.1 / 3.1 Flash Image;
 # keep deprecated 2.5-flash-image strictly last-resort only if all newer models are absent).
@@ -61,9 +67,22 @@ class AIMediaOutcome:
     live_attempt_status: str = "not_attempted"
 
 
-def build_a24_editorial_still_prompt(visual_directive: str, framing_label: str = "") -> str:
-    """Build an A24 darkroom photography prompt strictly prohibiting garbled text or neon colors."""
-    hint = (visual_directive or framing_label or "export cargo warehouse desk with shipping pallets").strip()
+def build_a24_editorial_still_prompt(
+    visual_directive: str,
+    framing_label: str = "",
+    *,
+    is_bright: bool = True,
+) -> str:
+    """Build an editorial still photograph prompt matching the active video theme (bright magazine by default)."""
+    hint = (visual_directive or framing_label or "modern bright export logistics desk with manifests").strip()
+    if is_bright:
+        return (
+            "High-key bright sunlit commercial editorial photograph, vertical 9:16 portrait framing. "
+            f"Scene subject: {hint[:160]}. "
+            "Bright natural morning daylight streaming onto warm ivory paper and clean modern workspace, "
+            "vivid crisp colors, clean composition, high exposure, strictly ZERO text, ZERO letters, "
+            "ZERO numbers, ZERO watermarks."
+        )
     return (
         "A24 independent documentary cinema still photograph, vertical 9:16 portrait framing. "
         f"Scene mood inspiration: {hint[:160]}. "
@@ -79,6 +98,7 @@ def render_ken_burns_from_still(
     *,
     duration_sec: float = 4.2,
     zoom_direction: Literal["in", "out"] = "in",
+    is_bright: bool = True,
     ffmpeg_bin: str | None = None,
 ) -> None:
     """Render a smooth 1080x1920 @ 30fps H.264 (yuv420p) Ken Burns camera move from a still image."""
@@ -86,22 +106,27 @@ def render_ken_burns_from_still(
     if not resolved_ffmpeg:
         raise RuntimeError("FFmpeg binary is required for Ken Burns 30fps H.264 rendering")
 
-    dur = round(max(2.0, min(20.0, float(duration_sec))), 2)
+    dur = round(max(2.0, min(30.0, float(duration_sec))), 2)
     frames = max(60, int(round(dur * 30)))
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     if zoom_direction == "out":
-        z_expr = "if(eq(on,1),1.13,max(1.01,zoom-0.0010))"
+        z_expr = "if(eq(on,1),1.15,max(1.01,zoom-0.0014))"
     else:
-        z_expr = "min(zoom+0.0010,1.13)"
+        z_expr = "min(zoom+0.0014,1.15)"
 
+    grade_eq = (
+        "eq=contrast=1.03:brightness=0.01:saturation=1.05"
+        if is_bright
+        else "eq=contrast=1.03:brightness=-0.02:saturation=0.90"
+    )
     # Upscale to 2160px width first so sub-pixel zoompan interpolation has zero integer staircase jitter!
     vf = (
         f"scale=2160:3840:force_original_aspect_ratio=increase,"
         f"crop=2160:3840,"
-        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)+on*0.35':y='ih/2-(ih/zoom/2)':"
         f"d={frames}:s=1080x1920:fps=30,"
-        f"eq=contrast=1.03:brightness=-0.02:saturation=0.90,"
+        f"{grade_eq},"
         f"format=yuv420p"
     )
     subprocess.run(
@@ -253,9 +278,11 @@ class GeminiImageStillEngine:
         framing_label: str = "",
         duration_sec: float = 4.2,
         scene_index: int = 1,
+        theme_id: VideoThemeId = "editorial_bright_magazine",
         mode: Literal["auto", "live", "stub"] = "auto",
     ) -> AIMediaOutcome:
         t0 = time.perf_counter()
+        theme = resolve_video_theme(theme_id)
         use_live = mode == "live" or (
             mode == "auto"
             and self.settings.allow_live_network_llm
@@ -269,7 +296,11 @@ class GeminiImageStillEngine:
 
         if use_live and self.settings.candidate_gemini_keys:
             discovered = self.discover_active_image_models()
-            prompt = build_a24_editorial_still_prompt(visual_directive, framing_label)
+            prompt = build_a24_editorial_still_prompt(
+                visual_directive,
+                framing_label,
+                is_bright=theme.is_bright,
+            )
             try:
                 img_bytes, ext, model_used = self._generate_still_via_gemini(prompt)
                 tmp_img = self.scratch_dir / f"gemini-still-{int(time.time() * 1000)}{ext}"
@@ -280,6 +311,7 @@ class GeminiImageStillEngine:
                         out_mp4,
                         duration_sec=duration_sec,
                         zoom_direction=zoom_dir,
+                        is_bright=theme.is_bright,
                     )
                 finally:
                     tmp_img.unlink(missing_ok=True)
@@ -296,29 +328,39 @@ class GeminiImageStillEngine:
                     live_attempt_status="succeeded",
                 )
             except Exception as exc:
-                # Graceful fallback per Helium H-07 when offline or Free Tier image quota is throttled
                 live_status = str(exc)
 
-        fallback_names = (
-            "slate-01-warehouse.webp",
-            "slate-02-swatch.webp",
-            "slate-03-dispatch.webp",
-        )
-        chosen_plate = resolve_editorial_backdrop_path(
-            fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
-        )
+        if theme.is_bright:
+            plate_id = select_distinct_bright_plate_id(
+                scene_index=scene_index,
+                source_kind="ai_image_still",
+            )
+            chosen_plate: Path | None = ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
+            prov_name = "bright_editorial_plate+ffmpeg_ken_burns"
+        else:
+            fallback_names = (
+                "slate-01-warehouse.webp",
+                "slate-02-swatch.webp",
+                "slate-03-dispatch.webp",
+            )
+            chosen_plate = resolve_editorial_backdrop_path(
+                fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
+            )
+            prov_name = "editorial_plate_fallback+ffmpeg_ken_burns"
+
         if chosen_plate is None or not chosen_plate.is_file():
-            raise FileNotFoundError("Bundled editorial WebP plate missing for Ken Burns fallback")
+            raise FileNotFoundError("Editorial backdrop plate missing for Ken Burns fallback")
 
         render_ken_burns_from_still(
             chosen_plate,
             out_mp4,
             duration_sec=duration_sec,
             zoom_direction=zoom_dir,
+            is_bright=theme.is_bright,
         )
         ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return AIMediaOutcome(
-            provider_used="editorial_plate_fallback+ffmpeg_ken_burns",
+            provider_used=prov_name,
             model_used=chosen_plate.name,
             used_live_genai=False,
             budget_guarded=False,
@@ -358,38 +400,47 @@ class BudgetGuardedAIVideoEngine:
         visual_directive: str,
         duration_sec: float = 4.0,
         scene_index: int = 1,
+        theme_id: VideoThemeId = "editorial_bright_magazine",
         preferred_adapter: Literal["veo_3_1", "seedance_2_0", "auto"] = "auto",
     ) -> AIMediaOutcome:
         """Enforce zero paid video quota spend during automated runs while producing valid 1080x1920@30fps H.264."""
         _ = visual_directive
         t0 = time.perf_counter()
+        theme = resolve_video_theme(theme_id)
         adapter_tag = "veo_3_1_lite" if preferred_adapter in {"auto", "veo_3_1"} else "seedance_2_0_mini"
 
-        # Budget guard: never spend $0.40-$3.20/clip paid video gen unless explicitly unlocked by human owner
-        fallback_names = (
-            "slate-03-dispatch.webp",
-            "slate-01-warehouse.webp",
-            "slate-02-swatch.webp",
-        )
-        plate = resolve_editorial_backdrop_path(
-            fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
-        )
+        if theme.is_bright:
+            plate: Path | None = ensure_bright_backdrop_plate(
+                self.scratch_dir,
+                "bright_factory_packaging_daylight",
+            )
+            eq_str = "eq=contrast=1.04:brightness=0.01:saturation=1.05"
+        else:
+            fallback_names = (
+                "slate-03-dispatch.webp",
+                "slate-01-warehouse.webp",
+                "slate-02-swatch.webp",
+            )
+            plate = resolve_editorial_backdrop_path(
+                fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
+            )
+            eq_str = "eq=contrast=1.05:brightness=-0.03:saturation=0.88"
+
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise RuntimeError("FFmpeg binary is required for ai_video_clip normalization")
 
-        dur = round(max(2.0, min(15.0, float(duration_sec))), 2)
+        dur = round(max(2.0, min(25.0, float(duration_sec))), 2)
         frames = max(60, int(round(dur * 30)))
         out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
         if plate and plate.is_file():
-            # Smooth lateral dolly pan + atmospheric warm tungsten vignette (distinct from static zoom)
             vf = (
                 f"scale=2400:3840:force_original_aspect_ratio=increase,"
                 f"crop=2400:3840,"
-                f"zoompan=z='1.08':x='min(iw-(iw/zoom)\\,on*2.2)':y='ih/2-(ih/zoom/2)':"
+                f"zoompan=z='1.10':x='min(iw-(iw/zoom)\\,on*2.8)':y='ih/2-(ih/zoom/2)':"
                 f"d={frames}:s=1080x1920:fps=30,"
-                f"eq=contrast=1.05:brightness=-0.03:saturation=0.88,"
+                f"{eq_str},"
                 f"format=yuv420p"
             )
             subprocess.run(
