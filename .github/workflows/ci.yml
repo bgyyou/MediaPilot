@@ -24,6 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure FFmpeg is available for broadcast loudness gate
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -35,6 +40,8 @@ jobs:
         run: python evals/run_intent_eval.py --mode stub
       - name: Run Stage 2 RAG & Vault Isolation Golden Eval (stub mode)
         run: python evals/run_rag_eval.py --mode stub
+      - name: Run Stage 3 Script Compliance & Voice Loudness Golden Eval (stub mode)
+        run: python evals/run_stage3_eval.py --mode stub
 
   agent-runtime-test:
     name: Pi Extension Runtime Tests
