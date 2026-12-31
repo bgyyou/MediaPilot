@@ -45,13 +45,14 @@ class VideoVisualTheme:
     caption_text: str
     caption_active_bg: str
     caption_active_text: str
+    backdrop_css: str = ""
 
 
 VIDEO_THEMES: dict[VideoThemeId, VideoVisualTheme] = {
     "editorial_bright_magazine": VideoVisualTheme(
         theme_id="editorial_bright_magazine",
         label_zh="明亮杂志",
-        description="高明度暖纸白底、粗黑杂志排版、荧光黄马克笔高亮与朱红印章撞色。",
+        description="高明度奶油杂志纸柔光底、粗黑杂志排版、荧光黄重点词高亮与朱红印章撞色。",
         is_bright=True,
         canvas_bg="#FAF6EE",
         surface_bg="#FFFFFF",
@@ -63,16 +64,21 @@ VIDEO_THEMES: dict[VideoThemeId, VideoVisualTheme] = {
         commercial_indigo="#1D4ED8",
         border_ink="#141413",
         border_subtle="rgba(20, 20, 19, 0.16)",
-        card_shadow="8px 8px 0px rgba(20, 20, 19, 0.12)",
+        card_shadow="8px 8px 0px rgba(20, 20, 19, 0.10)",
         caption_bg="rgba(255, 255, 255, 0.96)",
         caption_text="#141413",
         caption_active_bg="#FFE548",
         caption_active_text="#141413",
+        backdrop_css=(
+            "radial-gradient(circle at 18% 12%, rgba(255, 240, 202, 0.56) 0%, transparent 48%), "
+            "radial-gradient(circle at 86% 80%, rgba(224, 236, 252, 0.38) 0%, transparent 52%), "
+            "linear-gradient(162deg, #FDFBF7 0%, #FAF6EE 54%, #F4ECE0 100%)"
+        ),
     ),
     "clean_white_infographic": VideoVisualTheme(
         theme_id="clean_white_infographic",
         label_zh="商业白板",
-        description="清爽现代商业白板、亮蓝数据图表与荧光红圈批注。",
+        description="极简冷白高对比柔光画布、亮蓝数据图表与荧光红圈批注。",
         is_bright=True,
         canvas_bg="#F4F7FB",
         surface_bg="#FFFFFF",
@@ -89,6 +95,11 @@ VIDEO_THEMES: dict[VideoThemeId, VideoVisualTheme] = {
         caption_text="#0F172A",
         caption_active_bg="#FFE548",
         caption_active_text="#0F172A",
+        backdrop_css=(
+            "radial-gradient(circle at 84% 12%, rgba(219, 234, 254, 0.60) 0%, transparent 46%), "
+            "radial-gradient(circle at 14% 88%, rgba(226, 232, 240, 0.48) 0%, transparent 50%), "
+            "linear-gradient(165deg, #FFFFFF 0%, #F4F7FB 56%, #EDF2F9 100%)"
+        ),
     ),
     "dark_cinema": VideoVisualTheme(
         theme_id="dark_cinema",
@@ -110,6 +121,7 @@ VIDEO_THEMES: dict[VideoThemeId, VideoVisualTheme] = {
         caption_text="#F2EFE9",
         caption_active_bg="#FFE548",
         caption_active_text="#141413",
+        backdrop_css="linear-gradient(180deg, #11100E 0%, #0A0A09 100%)",
     ),
 }
 
@@ -165,92 +177,82 @@ def ensure_bright_backdrop_plate(
     width: int = 1080,
     height: int = 1920,
 ) -> Path:
-    """Render and cache a high-luminance (`mean_luma >= 200`), zero-garbled-text editorial illustration plate."""
-    plates_dir = scratch_dir / "bright_plates_v2"
+    """Render and cache a clean, grid-free, high-luminance (`mean_luma >= 210`) minimalist editorial plate."""
+    plates_dir = scratch_dir / "bright_plates_v3"
     plates_dir.mkdir(parents=True, exist_ok=True)
     out_path = plates_dir / f"{plate_id}.webp"
     if out_path.is_file() and out_path.stat().st_size > 1024:
         return out_path
 
     if plate_id == "bright_sunny_container_dock":
-        base_rgb = (250, 246, 238)  # #FAF6EE warm magazine paper
+        base_rgb = (250, 246, 238)  # #FAF6EE warm cream magazine paper
     elif plate_id == "bright_whiteboard_analytics_grid":
-        base_rgb = (244, 248, 253)  # #F4F8FD crisp SaaS studio board
+        base_rgb = (245, 248, 253)  # #F5F8FD minimalist cool white soft canvas
     elif plate_id == "bright_daylight_ledger_desk":
-        base_rgb = (249, 244, 234)  # #F9F4EA sunlit desk ivory
+        base_rgb = (250, 245, 236)  # #FAF5EC sunlit ivory editorial paper
     else:
-        base_rgb = (247, 242, 232)  # #F7F2E8 sunlit warehouse bay
+        base_rgb = (248, 243, 234)  # #F8F3EA warm sunlit warehouse bay
 
     img = Image.new("RGB", (width, height), base_rgb)
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    # 1. Soft vertical paper gradient (zero grid lines, subtle premium tonal depth)
+    top_tint = (254, 252, 248) if plate_id != "bright_whiteboard_analytics_grid" else (255, 255, 255)
+    bot_tint = (242, 235, 222) if plate_id != "bright_whiteboard_analytics_grid" else (235, 241, 250)
+    grad_draw = ImageDraw.Draw(img)
+    for y in range(height):
+        t = y / float(max(1, height - 1))
+        r = int(round(top_tint[0] + (bot_tint[0] - top_tint[0]) * t))
+        g = int(round(top_tint[1] + (bot_tint[1] - top_tint[1]) * t))
+        b = int(round(top_tint[2] + (bot_tint[2] - top_tint[2]) * t))
+        grad_draw.line([(0, y), (width, y)], fill=(r, g, b))
 
-    # 1. Soft sunlit ambient washes
+    # 2. Restrained ambient diffused light halos (clean business-magazine cover aesthetic)
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(glow)
     if plate_id == "bright_sunny_container_dock":
-        draw.ellipse((-180, -120, 760, 780), fill=(219, 234, 254, 115))
-        draw.ellipse((420, 980, 1260, 1960), fill=(254, 240, 199, 130))
-        # Subtle architectural container block silhouettes in soft daylight pastel tones
-        draw.rectangle((70, 1180, 470, 1360), fill=(226, 236, 248, 175), outline=(180, 198, 220, 200), width=3)
-        draw.rectangle((110, 1010, 510, 1180), fill=(252, 231, 208, 170), outline=(218, 186, 152, 200), width=3)
-        draw.rectangle((490, 1120, 980, 1360), fill=(235, 241, 236, 175), outline=(186, 204, 192, 200), width=3)
-        for sx in range(110, 460, 38):
-            draw.line([(sx, 1195), (sx, 1345)], fill=(192, 208, 228, 160), width=2)
-        for sx in range(525, 955, 42):
-            draw.line([(sx, 1135), (sx, 1345)], fill=(198, 214, 203, 160), width=2)
+        g_draw.ellipse((-220, -160, 740, 760), fill=(255, 236, 189, 105))
+        g_draw.ellipse((460, 960, 1340, 1980), fill=(219, 234, 254, 92))
+        g_draw.ellipse((140, 560, 960, 1360), fill=(255, 250, 235, 80))
     elif plate_id == "bright_whiteboard_analytics_grid":
-        draw.ellipse((340, -160, 1240, 720), fill=(219, 234, 254, 140))
-        draw.ellipse((-220, 1080, 680, 1980), fill=(254, 243, 199, 120))
-        # Subtle rising geometric trend ribbons in background
-        draw.polygon([(0, 1460), (360, 1320), (740, 1160), (1080, 940), (1080, 1580), (0, 1580)], fill=(224, 236, 252, 120))
-        draw.line([(0, 1460), (360, 1320), (740, 1160), (1080, 940)], fill=(147, 184, 242, 185), width=5)
+        g_draw.ellipse((320, -220, 1320, 760), fill=(219, 234, 254, 125))
+        g_draw.ellipse((-260, 1040, 740, 2020), fill=(224, 231, 255, 88))
+        g_draw.ellipse((200, 620, 1060, 1460), fill=(255, 255, 255, 115))
     elif plate_id == "bright_daylight_ledger_desk":
-        draw.ellipse((-120, 140, 820, 1060), fill=(255, 251, 235, 165))
-        # Layered sunlit ledger paper sheets on warm desk
-        draw.polygon([(120, 310), (930, 260), (975, 1520), (165, 1570)], fill=(242, 234, 219, 185), outline=(210, 198, 178, 210))
-        draw.polygon([(95, 280), (915, 305), (890, 1555), (70, 1530)], fill=(255, 253, 248, 215), outline=(214, 204, 186, 220))
-        for ry in range(420, 1460, 68):
-            draw.line([(135, ry), (855, ry)], fill=(226, 219, 206, 175), width=2)
-        draw.line([(235, 330), (235, 1490)], fill=(238, 182, 175, 175), width=3)
+        g_draw.ellipse((-180, -80, 820, 900), fill=(254, 240, 199, 112))
+        g_draw.ellipse((340, 960, 1320, 1960), fill=(253, 230, 206, 94))
+        g_draw.ellipse((180, 520, 940, 1280), fill=(255, 253, 248, 120))
     else:
-        # Sunlit modern fulfillment / packaging station (great for Ken Burns B-roll & user footage!)
-        draw.polygon([(0, 0), (540, 0), (960, 1920), (180, 1920)], fill=(255, 252, 240, 135))
-        # Stacked warm kraft cartons & wooden pallet in bright daylight
+        # Sunlit modern fulfillment / packaging station (for Ken Burns B-roll & user footage)
+        g_draw.polygon([(0, 0), (540, 0), (960, 1920), (180, 1920)], fill=(255, 252, 240, 115))
         boxes = [
-            (110, 980, 460, 1290, (236, 216, 186, 235), (196, 168, 130, 245)),
-            (475, 1040, 815, 1290, (241, 224, 197, 235), (198, 172, 136, 245)),
-            (240, 710, 610, 980, (244, 229, 204, 235), (202, 175, 138, 245)),
-            (630, 810, 950, 1290, (231, 210, 179, 235), (190, 162, 124, 245)),
+            (110, 980, 460, 1290, (236, 216, 186, 225), (196, 168, 130, 235)),
+            (475, 1040, 815, 1290, (241, 224, 197, 225), (198, 172, 136, 235)),
+            (240, 710, 610, 980, (244, 229, 204, 225), (202, 175, 138, 235)),
+            (630, 810, 950, 1290, (231, 210, 179, 225), (190, 162, 124, 235)),
         ]
         for x0, y0, x1, y1, fill_c, out_c in boxes:
-            draw.rectangle((x0, y0, x1, y1), fill=fill_c, outline=out_c, width=4)
+            g_draw.rectangle((x0, y0, x1, y1), fill=fill_c, outline=out_c, width=4)
             mid_x = (x0 + x1) // 2
-            draw.rectangle((mid_x - 28, y0, mid_x + 28, y0 + 58), fill=(252, 245, 230, 225))
-        # Wooden pallet base
-        draw.rectangle((80, 1292, 980, 1346), fill=(214, 184, 142, 240), outline=(176, 146, 106, 245), width=4)
+            g_draw.rectangle((mid_x - 28, y0, mid_x + 28, y0 + 58), fill=(252, 245, 230, 220))
+        g_draw.rectangle((80, 1292, 980, 1346), fill=(214, 184, 142, 235), outline=(176, 146, 106, 240), width=4)
         for px in (130, 490, 850):
-            draw.rectangle((px, 1346, px + 95, 1396), fill=(196, 164, 122, 240))
+            g_draw.rectangle((px, 1346, px + 95, 1396), fill=(196, 164, 122, 235))
 
-    soft = overlay.filter(ImageFilter.GaussianBlur(radius=1.2))
-    composed = Image.alpha_composite(img.convert("RGBA"), soft)
+    soft_glow = glow.filter(ImageFilter.GaussianBlur(radius=64 if plate_id != "bright_factory_packaging_daylight" else 1.2))
+    composed = Image.alpha_composite(img.convert("RGBA"), soft_glow)
 
-    # 2. Crisp editorial architectural grid & ruler ticks (sharp, unblurred)
-    gdraw = ImageDraw.Draw(composed)
-    grid_step = 72
-    for gx in range(grid_step, width, grid_step):
-        gdraw.line([(gx, 0), (gx, height)], fill=(20, 20, 19, 13), width=1)
-    for gy in range(grid_step, height, grid_step):
-        gdraw.line([(0, gy), (width, gy)], fill=(20, 20, 19, 13), width=1)
-
-    # Diagonal warm daylight window sunbeams
+    # 3. Ultra-subtle diagonal sunlight sheen (strictly ZERO full-screen grid lines)
     beam_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     bdraw = ImageDraw.Draw(beam_layer)
-    for offset in (-260, 140, 540):
-        bdraw.polygon(
-            [(offset, 0), (offset + 210, 0), (offset + 760, height), (offset + 550, height)],
-            fill=(255, 255, 255, 38),
-        )
-    composed = Image.alpha_composite(composed, beam_layer.filter(ImageFilter.GaussianBlur(radius=18)))
+    bdraw.polygon(
+        [(-180, 0), (140, 0), (760, height), (440, height)],
+        fill=(255, 255, 255, 42),
+    )
+    bdraw.polygon(
+        [(460, 0), (680, 0), (1260, height), (1040, height)],
+        fill=(255, 255, 255, 26),
+    )
+    composed = Image.alpha_composite(composed, beam_layer.filter(ImageFilter.GaussianBlur(radius=38)))
 
     final_rgb = composed.convert("RGB")
-    final_rgb.save(out_path, format="WEBP", quality=90)
+    final_rgb.save(out_path, format="WEBP", quality=92)
     return out_path

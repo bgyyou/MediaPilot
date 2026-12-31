@@ -15,9 +15,10 @@ Implements MediaPilot Stage 4 R2 High-Energy Motion Architecture:
      - `bright_roi_kinetic_punch` (legacy alias `kinetic_proof_verdict_slate`):
        Moving 3D perspective blueprint grid + rhythmic beat-grid poster slams (`01 封柜之前` / `02 隐形损耗` /
        `03 账平发船`) across 3 distinct motion axes + SVG scribble underline & camera push.
-  3. Universal Dynamic Phrase-Karaoke Big Captions (`#caption-band` in Douyin safe zone):
-     - Splits spoken script into crisp short clauses (0 orphan punctuation) and highlights the active
-       keyword token in real time (`#FFE548` yellow marker pop + `scale(1.14)`).
+  3. Selective Core Keyword/Number Dynamic Captions (`#caption-band` in Douyin safe zone):
+     - Preserves natural, unbroken Chinese sentences in calm charcoal ink and highlights ONLY 1–2
+       high-impact focus keywords/numbers per clause (`#FFE548` marker or `#E53924` vermilion pop).
+     - Supports explicit `emphasis_terms` with automatic Chinese keyword/metric extraction fallback.
   4. Emits millisecond-accurate `sfx_timestamps` matching GSAP keyframes for `bgm_mixer.py`.
 """
 
@@ -74,21 +75,21 @@ HYPERFRAMES_TEMPLATES_CATALOG: tuple[dict[str, str], ...] = (
         "template_id": "bright_paper_collage_slam",
         "title": "明亮杂志 · 三单飞入砸章动效",
         "blueprint_family": "magazine-collage-flyin + marker-sweep + stamp-slam",
-        "description": "粗黑标题弹射 + 荧光黄马克笔划亮 + 三张单据卡左右旋转飞入堆叠 + 朱红印章猛砸微震与逐词高亮大字幕。",
+        "description": "奶油杂志纸柔光底 + 粗黑标题弹射 + 三张单据卡左右旋转飞入 + 朱红印章猛砸微震与重点词高亮字幕。",
         "default_backdrop": "bright_sunny_container_dock",
     },
     {
         "template_id": "bright_bar_race_vs_split",
         "title": "商业白板 · 效率爆速对比红圈",
         "blueprint_family": "bar-race-split + sketchout-slash + svg-hand-circle",
-        "description": "上下撞色白板分屏：人工 42 分钟红叉划除 vs 自动核对 3 分钟柱状飙升 + SVG 手绘红圈一笔画与 14× 提速徽章。",
+        "description": "极简冷白柔光画布分屏：人工 42 分钟红叉划除 vs 自动核对 3 分钟柱状飙升 + SVG 手绘红圈与 14× 提速徽章。",
         "default_backdrop": "bright_whiteboard_analytics_grid",
     },
     {
         "template_id": "bright_roi_kinetic_punch",
         "title": "高能大字报 · 节奏卡点推拉收口",
-        "blueprint_family": "kinetic-beat-slam + perspective-grid + camera-push",
-        "description": "动态透视网格底 + 三幕巨幅关键词大字报按节拍多轴冲击弹出 + 波浪荧光划线与镜头推拉收束。",
+        "blueprint_family": "kinetic-beat-slam + warm-light-sweep + camera-push",
+        "description": "暖纸柔光底 + 三幕巨幅关键词大字报按节拍多轴冲击弹出 + 波浪荧光划线与镜头推拉收束。",
         "default_backdrop": "bright_daylight_ledger_desk",
     },
 )
@@ -129,6 +130,7 @@ class HyperFramesBeatSpec:
     backdrop_filename: str | None = None
     speech_duration_sec: float | None = None
     word_timestamps: tuple[WordTimestamp, ...] = ()
+    emphasis_terms: tuple[str, ...] = ()
 
 
 @dataclass
@@ -202,57 +204,112 @@ def resolve_editorial_backdrop_path(preferred_name: str | None = None) -> Path |
     return None
 
 
-_CLAUSE_SPLIT_RE = re.compile(r"([^，,。！？!?；;：:、]+[，,。！？!?；;：:、]?)")
+_CLAUSE_SPLIT_RE = re.compile(r"([^，,。！？!?；;：:]+[，,。！？!?；;：:]?)")
 _PAUSE_TAG_RE = re.compile(
     r"(?:[\[\(（【]\s*)?(?:PAUSE|SILENCE)\s+\d+(?:\.\d+)?\s*S(?:\s*[\]\)）】])?",
     re.IGNORECASE,
 )
-_PUNCT_ONLY_RE = re.compile(r"^[，,。！？!?；;：:、\s]+$")
-_EMPHASIS_NUM_OR_KEY_RE = re.compile(
-    r"(\d+|两板|三张|三分钟|半夜|白干|白跑|差额|漏箱|标红|对上|清零|利润)"
+_PUNCT_STRIP_RE = re.compile(r"[，,。！？!?；;：:、\s]+")
+
+# Tier 1: High-impact numbers, time pressure, and concrete loss/payoff phrases (vermilion pop)
+_EMPHASIS_TIER1_RE = re.compile(
+    r"("
+    r"\d+(?:\.\d+)?\s*(?:%|×|倍|分钟|小时|秒|天|个月|年|板货|箱|袋|笔|柜|元|块|万)"
+    r"|一柜不白跑|白干半个月|白跑一柜|少了整整两板货|少了两板货"
+    r"|半夜一点|凌晨[一二三四五六七八九十\d]+点"
+    r"|两板货|三分钟|差了几箱|差\s*\d+\s*箱"
+    r"|白干|白跑|漏箱|暴雷|翻车|亏钱|亏损"
+    r")"
+)
+# Tier 2: Commercial core nouns, pain actions & contrast anchors (fluorescent yellow pop)
+_EMPHASIS_TIER2_RE = re.compile(
+    r"("
+    r"三张单据|三张单|手写单|荧光笔|自动标红"
+    r"|装柜前|差额|标红|利润|杂费|水单|高柜|到港|月底|对账|装柜|核平|清零|封柜|发船|翻倍|爆单|两板|三单"
+    r")"
+)
+# Tier 3: Generic Chinese numeral + classifier fallback
+_EMPHASIS_TIER3_RE = re.compile(
+    r"([一二两三四五六七八九十百千万]+\s*(?:板货|分钟|小时|个月|板|箱|柜|笔|张|行|天|倍|次|秒))"
 )
 
 
-def _tokenize_chinese_clause_for_karaoke(clause: str) -> list[str]:
-    """Segment a short Chinese clause into 2-4 char rhythmic karaoke tokens with 0 orphan punctuation."""
-    stripped = clause.strip()
-    if not stripped:
+def extract_caption_emphasis_terms(
+    clause: str,
+    *,
+    explicit_terms: Sequence[str] = (),
+    max_terms: int = 2,
+) -> list[tuple[int, int, str, bool]]:
+    """Select 1–2 non-overlapping core focus words/numbers per clause.
+
+    Returns sorted `[(start_idx, end_idx, matched_text, is_vermilion_hot), ...]`.
+    Targets ~12%–35% highlighted character coverage so captions stay calm, readable,
+    and free of full-sentence yellow marker flooding or phrase tearing.
+    """
+    if not clause.strip() or max_terms <= 0:
         return []
-    # Split out English/digits vs CJK runs while keeping trailing punctuation glued to previous token
-    raw_parts = re.findall(r"[A-Za-z0-9.%×+-]+|[\u4e00-\u9fff]|[，,。！？!?；;：:、]", stripped)
-    tokens: list[str] = []
-    cjk_buf = ""
 
-    def _flush_cjk() -> None:
-        nonlocal cjk_buf
-        while len(cjk_buf) > 4:
-            tokens.append(cjk_buf[:3])
-            cjk_buf = cjk_buf[3:]
-        if cjk_buf:
-            tokens.append(cjk_buf)
-            cjk_buf = ""
+    clean_len = max(1, len(_PUNCT_STRIP_RE.sub("", clause)))
+    selected: list[tuple[int, int, str, bool, int]] = []  # (s, e, text, is_hot, tier)
 
-    for p in raw_parts:
-        if _PUNCT_ONLY_RE.match(p):
-            _flush_cjk()
-            if tokens:
-                tokens[-1] = tokens[-1] + p
+    def _overlaps(s: int, e: int) -> bool:
+        return any(not (e <= ps or s >= pe) for ps, pe, _, _, _ in selected)
+
+    # 1. Honor explicit caller-provided emphasis_terms first
+    for raw_term in explicit_terms:
+        term = raw_term.strip()
+        if not term:
             continue
-        if len(p) == 1 and "\u4e00" <= p <= "\u9fff":
-            cjk_buf += p
-            if len(cjk_buf) >= 3:
-                tokens.append(cjk_buf)
-                cjk_buf = ""
-        else:
-            _flush_cjk()
-            tokens.append(p)
-    _flush_cjk()
+        pos = clause.find(term)
+        if pos != -1 and not _overlaps(pos, pos + len(term)):
+            is_hot = bool(_EMPHASIS_TIER1_RE.fullmatch(term) or re.search(r"\d|%|×", term))
+            selected.append((pos, pos + len(term), term, is_hot, 0))
+            if len(selected) >= max_terms:
+                break
 
-    # Merge tiny 1-char tail into neighbor so karaoke chips feel substantial and never orphan
-    if len(tokens) >= 2 and len(re.sub(r"[，,。！？!?；;：:、]", "", tokens[-1])) == 1:
-        tokens[-2] = tokens[-2] + tokens[-1]
-        tokens.pop()
-    return tokens or [stripped]
+    if not selected:
+        # 2. Gather auto-extracted candidates ordered by priority tier (1 -> 2 -> 3),
+        #    preferring concise complete units over overly wide phrases.
+        candidates: list[tuple[int, int, int, int, str, bool]] = []
+        for tier, pattern, is_hot in (
+            (1, _EMPHASIS_TIER1_RE, True),
+            (2, _EMPHASIS_TIER2_RE, False),
+            (3, _EMPHASIS_TIER3_RE, True),
+        ):
+            for m in pattern.finditer(clause):
+                s, e = m.start(1), m.end(1)
+                txt = m.group(1)
+                if not txt:
+                    continue
+                # Avoid a single huge phrase hogging >46% of a short clause unless nothing else fits
+                if len(txt) / float(clean_len) > 0.46:
+                    continue
+                candidates.append((tier, -len(txt), s, e, txt, is_hot))
+
+        # Prefer Tier 1 numeric/impact punches first, then longer specific phrases over short fragments
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+
+        picked_chars = 0
+        for tier, _len_bias, s, e, txt, is_hot in candidates:
+            if len(selected) >= max_terms:
+                break
+            if _overlaps(s, e):
+                continue
+            term_len = len(_PUNCT_STRIP_RE.sub("", txt))
+            if term_len == 0:
+                continue
+            if selected:
+                # Keep highlights restrained (~12%–35% total clause coverage)
+                if picked_chars / float(clean_len) >= 0.18 and selected[0][4] == 1:
+                    break
+                if (picked_chars + term_len) / float(clean_len) > 0.36:
+                    continue
+            selected.append((s, e, txt, is_hot, tier))
+            picked_chars += term_len
+
+    # Return strictly left-to-right reading order
+    selected.sort(key=lambda item: item[0])
+    return [(s, e, txt, is_hot) for s, e, txt, is_hot, _ in selected]
 
 
 def build_karaoke_caption_schedule(
@@ -261,17 +318,23 @@ def build_karaoke_caption_schedule(
     duration_sec: float,
     speech_duration_sec: float | None = None,
     word_timestamps: Sequence[WordTimestamp] = (),
+    emphasis_terms: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Build deterministic clause + per-token `[start, end]` schedule for dynamic karaoke captions."""
+    """Build deterministic full-clause caption schedule highlighting ONLY 1–2 core terms/numbers per clause.
+
+    Preserves unbroken natural Chinese reading flow (`segments` cover the exact clause string
+    with zero 3-char mechanical slicing). Each emphasis segment carries `[start, end]` timed to
+    the spoken syllable position.
+    """
     clean = _PAUSE_TAG_RE.sub("", spoken_text).strip()
     if not clean:
         clean = "装柜前三方单据自动核对，差额一秒标红。"
 
     raw_clauses = [m.group(1).strip() for m in _CLAUSE_SPLIT_RE.finditer(clean) if m.group(1).strip()]
-    # Merge overly short (<5 char) clauses with next/prev so each subtitle card reads cleanly on one/two lines
+    # Merge overly short fragments cleanly so each caption card reads as a balanced 1–2 line sentence
     clauses: list[str] = []
     for cl in raw_clauses:
-        if clauses and (len(clauses[-1]) < 6 or (len(clauses[-1]) + len(cl) <= 15)):
+        if clauses and (len(clauses[-1]) < 7 or (len(clauses[-1]) + len(cl) <= 18)):
             clauses[-1] = clauses[-1] + cl
         else:
             clauses.append(cl)
@@ -285,54 +348,66 @@ def build_karaoke_caption_schedule(
     t_cursor = 0.04
     usable_span = max(1.0, active_speech_end - t_cursor)
 
-    clause_tokens: list[list[str]] = [_tokenize_chinese_clause_for_karaoke(c) for c in clauses]
-    weights: list[float] = []
-    for toks in clause_tokens:
-        w_sum = sum(max(1.2, float(len(re.sub(r"[，,。！？!?；;：:、]", "", t)))) for t in toks)
-        weights.append(w_sum + 0.35)
-    total_w = max(1.0, sum(weights))
-
-    # Optional: if real ASR word timestamps exist, calibrate overall start/end envelope
+    # Optional: calibrate envelope if real ASR word timestamps exist
     if word_timestamps:
         first_w = max(0.02, min(0.35, float(word_timestamps[0].start_s)))
         last_w = min(duration_sec - 0.08, max(first_w + 0.8, float(word_timestamps[-1].end_s)))
         t_cursor = first_w
         usable_span = max(0.8, last_w - t_cursor)
 
+    weights = [max(2.0, float(len(_PUNCT_STRIP_RE.sub("", c)))) + 0.8 for c in clauses]
+    total_w = max(1.0, sum(weights))
+
     schedule: list[dict[str, Any]] = []
-    for c_idx, toks in enumerate(clause_tokens):
+    for c_idx, clause_text in enumerate(clauses):
         c_span = usable_span * (weights[c_idx] / total_w)
         c_start = round(t_cursor, 3)
         c_end = (
             round(duration_sec + 0.05, 3)
-            if c_idx == len(clause_tokens) - 1
+            if c_idx == len(clauses) - 1
             else round(t_cursor + c_span, 3)
         )
-        tok_weights = [max(1.2, float(len(re.sub(r"[，,。！？!?；;：:、]", "", t)))) for t in toks]
-        tok_w_sum = max(1.0, sum(tok_weights))
-        tok_span_total = max(0.25, (t_cursor + c_span) - c_start)
-        wt_cur = c_start
-        word_items: list[dict[str, Any]] = []
-        for w_i, tok_txt in enumerate(toks):
-            w_dur = tok_span_total * (tok_weights[w_i] / tok_w_sum)
-            w_s = round(wt_cur, 3)
-            w_e = round(wt_cur + w_dur, 3)
-            wt_cur += w_dur
-            is_hot = bool(_EMPHASIS_NUM_OR_KEY_RE.search(tok_txt))
-            word_items.append(
-                {
-                    "text": tok_txt,
-                    "start": w_s,
-                    "end": w_e,
-                    "hot": is_hot,
-                }
-            )
+        raw_hits = extract_caption_emphasis_terms(
+            clause_text,
+            explicit_terms=emphasis_terms,
+            max_terms=2,
+        )
+
+        # Split exact clause into contiguous plain + emphasis runs (zero missing chars, zero gaps!)
+        segments: list[dict[str, Any]] = []
+        em_timings: list[dict[str, Any]] = []
+        cursor_ch = 0
+        total_ch = max(1, len(clause_text))
+        clean_total = max(1, len(_PUNCT_STRIP_RE.sub("", clause_text)))
+        em_chars = 0
+
+        for s, e, txt, is_hot in raw_hits:
+            if s > cursor_ch:
+                segments.append({"text": clause_text[cursor_ch:s], "em": False, "hot": False})
+            em_idx = len(em_timings)
+            frac_s = s / float(total_ch)
+            frac_e = max(frac_s + 0.14, e / float(total_ch))
+            w_s = round(c_start + c_span * frac_s, 3)
+            w_e = round(min(c_start + c_span + 0.08, c_start + c_span * frac_e + 0.22), 3)
+            em_timings.append({"idx": em_idx, "text": txt, "start": w_s, "end": w_e, "hot": is_hot})
+            segments.append({"text": txt, "em": True, "hot": is_hot, "em_idx": em_idx})
+            em_chars += len(_PUNCT_STRIP_RE.sub("", txt))
+            cursor_ch = e
+
+        if cursor_ch < len(clause_text):
+            segments.append({"text": clause_text[cursor_ch:], "em": False, "hot": False})
+        if not segments:
+            segments.append({"text": clause_text, "em": False, "hot": False})
+
         schedule.append(
             {
                 "clause_index": c_idx,
+                "text": clause_text,
                 "start": c_start,
                 "end": c_end,
-                "words": word_items,
+                "segments": segments,
+                "emphasis": em_timings,
+                "emphasis_ratio": round(em_chars / float(clean_total), 3),
             }
         )
         t_cursor += c_span
@@ -406,18 +481,25 @@ def build_hyperframes_composition_html(
         duration_sec=dur,
         speech_duration_sec=spec.speech_duration_sec,
         word_timestamps=spec.word_timestamps,
+        emphasis_terms=spec.emphasis_terms,
     )
     karaoke_clauses_html_parts: list[str] = []
     for cl_item in karaoke_sched:
         ci = cl_item["clause_index"]
-        spans_html = "".join(
-            f'<span class="kw-chip{" kw-hot" if w["hot"] else ""}" '
-            f'data-c="{ci}" data-w="{wi}">{html.escape(w["text"])}</span>'
-            for wi, w in enumerate(cl_item["words"])
-        )
+        seg_parts: list[str] = []
+        for seg in cl_item["segments"]:
+            esc_seg = html.escape(seg["text"])
+            if seg["em"]:
+                em_cls = "cap-em cap-em-red" if seg["hot"] else "cap-em cap-em-yellow"
+                seg_parts.append(
+                    f'<span class="{em_cls}" data-c="{ci}" data-e="{seg["em_idx"]}">{esc_seg}</span>'
+                )
+            else:
+                seg_parts.append(f'<span class="cap-plain">{esc_seg}</span>')
         init_style = "" if ci == 0 else ' style="opacity:0; pointer-events:none;"'
         karaoke_clauses_html_parts.append(
-            f'<div class="karaoke-clause" id="k-clause-{ci}" data-c="{ci}"{init_style}>{spans_html}</div>'
+            f'<div class="karaoke-clause" id="k-clause-{ci}" data-c="{ci}"{init_style}>'
+            f'<p class="cap-sentence">{"".join(seg_parts)}</p></div>'
         )
     karaoke_html = "\n".join(karaoke_clauses_html_parts)
     karaoke_json = json.dumps(karaoke_sched, ensure_ascii=False)
@@ -734,19 +816,24 @@ def build_hyperframes_composition_html(
           gsap.set(scrib, {{ strokeDasharray: scribLen, strokeDashoffset: scribLen }});
         }}
 
-        // Moving perspective architectural grid on background canvas across 0..dur
+        // Soft minimalist warm ambient light sweep (ZERO full-screen grid lines!)
         function drawCanvasBg(t) {{
           if (!bgCtx) return;
           bgCtx.clearRect(0, 0, 1080, 1920);
-          bgCtx.strokeStyle = "rgba(20, 20, 19, 0.085)";
-          bgCtx.lineWidth = 2;
-          const shift = (t * 115) % 90;
-          for (let y = 180 + shift; y < 1820; y += 90) {{
-            bgCtx.beginPath();
-            bgCtx.moveTo(40, y);
-            bgCtx.lineTo(1040, y);
-            bgCtx.stroke();
-          }}
+          const sweepX = -320 + (t / {dur}) * 1720;
+          const beam = bgCtx.createLinearGradient(sweepX - 280, 0, sweepX + 280, 1920);
+          beam.addColorStop(0, "rgba(255, 229, 72, 0.0)");
+          beam.addColorStop(0.5, "rgba(255, 229, 72, 0.14)");
+          beam.addColorStop(1, "rgba(255, 229, 72, 0.0)");
+          bgCtx.fillStyle = beam;
+          bgCtx.fillRect(0, 0, 1080, 1920);
+
+          const haloY = 480 + Math.sin(t * 1.4) * 260;
+          const halo = bgCtx.createRadialGradient(540, haloY, 40, 540, haloY, 540);
+          halo.addColorStop(0, "rgba(255, 255, 255, 0.24)");
+          halo.addColorStop(1, "rgba(255, 255, 255, 0.0)");
+          bgCtx.fillStyle = halo;
+          bgCtx.fillRect(0, 0, 1080, 1920);
         }}
 
         tl.fromTo("#bg-plate", {{ scale: 1.01, x: 0, y: 12 }}, {{ scale: 1.13, x: -20, y: -22, duration: {dur}, ease: "none" }}, 0);
@@ -784,11 +871,12 @@ def build_hyperframes_composition_html(
         """
 
     bright_mask_css = (
-        "linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(250,246,238,0.12) 48%, rgba(250,246,238,0.42) 100%)"
+        "linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(250,246,238,0.06) 50%, rgba(250,246,238,0.28) 100%)"
         if theme.is_bright
         else "linear-gradient(180deg, rgba(10,10,9,0.78) 0%, rgba(10,10,9,0.42) 50%, rgba(10,10,9,0.88) 100%)"
     )
-    plate_opacity = "0.94" if theme.is_bright else "0.52"
+    root_bg_css = theme.backdrop_css or theme.canvas_bg
+    plate_opacity = "0.96" if theme.is_bright else "0.52"
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -835,7 +923,7 @@ def build_hyperframes_composition_html(
         width: 1080px;
         height: 1920px;
         overflow: hidden;
-        background: var(--mp-canvas);
+        background: {root_bg_css};
       }}
       .clip {{
         position: absolute;
@@ -855,7 +943,7 @@ def build_hyperframes_composition_html(
         will-change: transform;
       }}
       .bg-fallback {{
-        background: var(--mp-canvas);
+        background: {root_bg_css};
       }}
       .vignette-mask {{
         position: absolute;
@@ -1329,11 +1417,11 @@ def build_hyperframes_composition_html(
         color: var(--mp-sub);
       }}
 
-      /* Universal Dynamic Phrase-Karaoke Big Captions (Douyin Safe Zone) */
+      /* Selective Core Keyword/Number Dynamic Captions (Douyin Safe Zone) */
       .caption-band {{
         position: relative;
-        min-height: 132px;
-        padding: 18px 24px;
+        min-height: 136px;
+        padding: 18px 26px;
         background: var(--mp-cap-bg);
         border: 3.5px solid var(--mp-border);
         border-radius: 16px;
@@ -1344,37 +1432,58 @@ def build_hyperframes_composition_html(
       }}
       .karaoke-clause {{
         position: absolute;
-        inset: 14px 20px;
+        inset: 14px 24px;
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         justify-content: center;
-        gap: 8px 6px;
         text-align: center;
       }}
-      .kw-chip {{
-        display: inline-block;
-        padding: 4px 9px;
-        border-radius: 8px;
+      .cap-sentence {{
+        margin: 0;
         font-size: 36px;
-        font-weight: 900;
-        line-height: 1.25;
+        font-weight: 800;
+        line-height: 1.44;
+        letter-spacing: 0.01em;
         color: var(--mp-cap-txt);
+        text-align: center;
+      }}
+      .cap-plain {{
+        position: relative;
+        z-index: 2;
+        color: var(--mp-cap-txt);
+        background: transparent;
+      }}
+      .cap-em {{
+        position: relative;
+        z-index: 1;
+        display: inline-block;
+        margin: 0 9px;
+        padding: 2px 10px;
+        border-radius: 8px;
+        font-weight: 900;
+        line-height: 1.24;
+        color: var(--mp-cap-txt);
+        background: transparent;
         transform-origin: center center;
         will-change: transform;
       }}
-      .kw-chip.is-active {{
+      .cap-em.cap-em-yellow.is-spoken {{
+        background: rgba(255, 229, 72, 0.58);
+        color: #141413;
+      }}
+      .cap-em.cap-em-red.is-spoken {{
+        background: rgba(229, 57, 36, 0.14);
+        color: #B91C1C;
+      }}
+      .cap-em.cap-em-yellow.is-active {{
         background: var(--mp-yellow);
         color: #141413;
         box-shadow: 0 4px 0 #141413;
       }}
-      .kw-chip.kw-hot.is-active {{
+      .cap-em.cap-em-red.is-active {{
         background: var(--mp-red);
         color: #FFFFFF;
         box-shadow: 0 4px 0 #141413;
-      }}
-      .kw-chip.is-upcoming {{
-        opacity: 0.46;
       }}
     </style>
   </head>
@@ -1427,9 +1536,9 @@ def build_hyperframes_composition_html(
       const bgCanvas = document.getElementById("bg-motion-canvas");
       const bgCtx = bgCanvas ? bgCanvas.getContext("2d") : null;
       const clauseNodes = Array.from(document.querySelectorAll(".karaoke-clause"));
-      const chipMap = new Map();
-      document.querySelectorAll(".kw-chip").forEach((el) => {{
-        chipMap.set(el.dataset.c + ":" + el.dataset.w, el);
+      const emMap = new Map();
+      document.querySelectorAll(".cap-em").forEach((el) => {{
+        emMap.set(el.dataset.c + ":" + el.dataset.e, el);
       }});
 
       function updateKaraokeAt(t) {{
@@ -1443,7 +1552,7 @@ def build_hyperframes_composition_html(
           const node = clauseNodes[i];
           if (i === activeClauseIdx) {{
             const localDt = Math.max(0, t - KARAOKE_SCHED[i].start);
-            const popLift = localDt < 0.16 ? (1 - localDt / 0.16) * 10 : 0;
+            const popLift = localDt < 0.16 ? (1 - localDt / 0.16) * 8 : 0;
             node.style.opacity = "1";
             node.style.transform = "translateY(" + popLift.toFixed(1) + "px)";
           }} else {{
@@ -1452,25 +1561,25 @@ def build_hyperframes_composition_html(
           }}
         }}
         const curClause = KARAOKE_SCHED[activeClauseIdx];
-        if (!curClause) return;
-        for (let w = 0; w < curClause.words.length; w++) {{
-          const wSpec = curClause.words[w];
-          const chip = chipMap.get(activeClauseIdx + ":" + w);
-          if (!chip) continue;
-          if (t >= wSpec.start && t < wSpec.end + 0.06) {{
-            const u = Math.min(1, Math.max(0, (t - wSpec.start) / Math.max(0.08, (wSpec.end - wSpec.start) * 0.45)));
-            const boost = 1 + 0.14 * Math.sin(Math.min(1, u) * Math.PI * 0.5);
-            chip.classList.add("is-active");
-            chip.classList.remove("is-upcoming");
-            chip.style.transform = "scale(" + boost.toFixed(3) + ") translateY(-4px)";
-          }} else if (t < wSpec.start) {{
-            chip.classList.remove("is-active");
-            chip.classList.add("is-upcoming");
-            chip.style.transform = "scale(1) translateY(0px)";
+        if (!curClause || !curClause.emphasis) return;
+        for (let k = 0; k < curClause.emphasis.length; k++) {{
+          const eSpec = curClause.emphasis[k];
+          const el = emMap.get(activeClauseIdx + ":" + eSpec.idx);
+          if (!el) continue;
+          if (t >= eSpec.start && t <= eSpec.end) {{
+            const u = Math.min(1, Math.max(0, (t - eSpec.start) / Math.max(0.08, (eSpec.end - eSpec.start) * 0.42)));
+            const boost = 1 + 0.05 * Math.sin(u * Math.PI * 0.5);
+            el.classList.add("is-active");
+            el.classList.remove("is-spoken");
+            el.style.transform = "scale(" + boost.toFixed(3) + ") translateY(-2px)";
+          }} else if (t > eSpec.end) {{
+            el.classList.remove("is-active");
+            el.classList.add("is-spoken");
+            el.style.transform = "scale(1) translateY(0px)";
           }} else {{
-            chip.classList.remove("is-active");
-            chip.classList.remove("is-upcoming");
-            chip.style.transform = "scale(1) translateY(0px)";
+            el.classList.remove("is-active");
+            el.classList.remove("is-spoken");
+            el.style.transform = "scale(1) translateY(0px)";
           }}
         }}
       }}

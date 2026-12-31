@@ -26,7 +26,10 @@ from app.visual.hyperframes_engine import (
     HYPERFRAMES_TEMPLATES_CATALOG,
     HyperFramesBeatSpec,
     build_hyperframes_composition_html,
+    build_karaoke_caption_schedule,
+    extract_caption_emphasis_terms,
 )
+from app.visual.themes import ensure_bright_backdrop_plate, resolve_video_theme
 from app.visual.user_footage import synthesize_sanitized_sample_footage_mp4
 
 
@@ -336,3 +339,132 @@ def test_visual_rest_endpoints_byte_range_mp4_and_pilot_bar_paused_second_routin
     assert hf_intent.json()["execution_tier"] == "tier3_confirm"
     assert hf_intent.json()["resolved_target"]["beat_id"] == "beat-03"
     assert hf_intent.json()["confirm_spec"]["operation"] == "render_hyperframes_motion"
+
+
+def test_r25_selective_keyword_captions_zero_chunking_and_explicit_override() -> None:
+    import re
+
+    golden_sentences = [
+        (
+            "上个月发走的一条高柜，货都到港了，仓库对账才发现工厂手写单和码头水单少了整整两板货。",
+            ("两板货",),
+        ),
+        (
+            "以前每到月底，会计和跟单熬到半夜一点拿荧光笔逐行划单子，划漏一行这一柜就白干半个月。",
+            ("半夜一点", "白干半个月"),
+        ),
+        (
+            "做外贸做批发利润本来就薄，装柜先把三张单据差额核平，少算清一笔杂费这一柜就白跑。",
+            ("三张单据", "白跑"),
+        ),
+    ]
+    punct_re = re.compile(r"[，,。！？!?；;：:、\s]+")
+
+    for text, must_contain_any in golden_sentences:
+        sched = build_karaoke_caption_schedule(text, duration_sec=6.2)
+        assert len(sched) >= 2
+        reconstructed = "".join(cl["text"] for cl in sched)
+        assert reconstructed == text
+
+        all_em_terms: list[str] = []
+        total_em_chars = 0
+        total_clean_chars = 0
+        for cl in sched:
+            # Segments must exactly reconstruct the unbroken natural Chinese clause
+            assert "".join(seg["text"] for seg in cl["segments"]) == cl["text"]
+            assert 0 <= len(cl["emphasis"]) <= 2
+            em_chars = sum(len(punct_re.sub("", e["text"])) for e in cl["emphasis"])
+            clean_len = len(punct_re.sub("", cl["text"]))
+            total_em_chars += em_chars
+            total_clean_chars += clean_len
+            all_em_terms.extend(e["text"] for e in cl["emphasis"])
+
+        sentence_ratio = total_em_chars / float(total_clean_chars)
+        assert 0.12 <= sentence_ratio <= 0.35, f"Unexpected emphasis ratio {sentence_ratio:.3f} for: {all_em_terms}"
+        for expected in must_contain_any:
+            assert any(expected in term for term in all_em_terms), (
+                f"Expected '{expected}' inside extracted {all_em_terms}"
+            )
+
+    # Explicit emphasis_terms override takes precedence
+    explicit_hits = extract_caption_emphasis_terms(
+        "装柜前核对402号单据，差额48箱立即拦截。",
+        explicit_terms=("402号", "48箱"),
+    )
+    assert [t for _, _, t, _ in explicit_hits] == ["402号", "48箱"]
+
+
+def test_r25_bright_templates_are_grid_free_and_high_luma(tmp_path: Path) -> None:
+    for theme_id in ("editorial_bright_magazine", "clean_white_infographic"):
+        theme = resolve_video_theme(theme_id)
+        assert theme.is_bright is True
+        assert "repeating-linear-gradient" not in theme.backdrop_css
+        assert "background-size" not in theme.backdrop_css
+
+        for idx, item in enumerate(HYPERFRAMES_TEMPLATES_CATALOG, start=1):
+            html_doc = build_hyperframes_composition_html(
+                HyperFramesBeatSpec(
+                    beat_id=f"beat-r25-{idx}",
+                    scene_index=idx,
+                    duration_sec=5.0,
+                    headline="少了整整两板货！",
+                    sub_caption="装柜前预核对",
+                    spoken_text="上个月发走的一条高柜，仓库对账才发现少了整整两板货。",
+                    source_evidence="402 号装箱单记录",
+                    template_id=item["template_id"],  # type: ignore[arg-type]
+                    theme_id=theme_id,  # type: ignore[arg-type]
+                ),
+                has_local_backdrop=True,
+            )
+            assert "kw-chip" not in html_doc
+            assert "cap-sentence" in html_doc
+            assert "cap-em" in html_doc
+            assert "repeating-linear-gradient" not in html_doc
+            assert "bgCtx.strokeStyle" not in html_doc
+
+    # Generated bright editorial plates are strictly high-luminance and grid-free
+    from PIL import Image, ImageStat
+
+    for plate_id in (
+        "bright_sunny_container_dock",
+        "bright_whiteboard_analytics_grid",
+        "bright_daylight_ledger_desk",
+        "bright_factory_packaging_daylight",
+    ):
+        plate_path = ensure_bright_backdrop_plate(tmp_path, plate_id)  # type: ignore[arg-type]
+        assert plate_path.is_file()
+        assert "bright_plates_v3" in plate_path.parts
+        with Image.open(plate_path) as im:
+            luma = ImageStat.Stat(im.convert("L")).mean[0]
+            assert luma >= 210.0, f"Plate {plate_id} luminance too low: {luma:.2f}"
+
+
+def test_r25_demo_ledger_402_06_arithmetic_consistency() -> None:
+    import re
+    from app.visual.capture_worker import DEMO_LEDGER_HTML
+
+    html_txt = DEMO_LEDGER_HTML.read_text(encoding="utf-8")
+    row_block = re.search(
+        r'id="discrepancy-row-402"[^>]*>(.*?)</div>',
+        html_txt,
+        re.DOTALL,
+    )
+    assert row_block is not None
+    block_html = row_block.group(1)
+    assert "148 箱" in block_html
+    assert "100 箱" in block_html
+    assert "差 48 箱" in block_html
+
+    # Verify all box rows sum strictly to KPI totals: 620 - 572 = 48
+    rows = re.findall(
+        r'<span class="mono">#402-\d+</span>\s*<span>[^<]+</span>\s*'
+        r'<span class="mono">(\d+)\s*箱</span>\s*'
+        r'<span class="mono">(\d+)\s*箱</span>',
+        html_txt,
+    )
+    assert len(rows) == 7
+    factory_sum = sum(int(f) for f, _ in rows)
+    port_sum = sum(int(p) for _, p in rows)
+    assert factory_sum == 620
+    assert port_sum == 572
+    assert factory_sum - port_sum == 48
