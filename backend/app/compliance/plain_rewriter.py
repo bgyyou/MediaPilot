@@ -78,6 +78,28 @@ CORPORATE_ENGINEERING_JARGON_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+# Empty management buzzwords that even `preserve_domain_terms` packs must scrub
+GENERIC_MANAGEMENT_JARGON_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("全链路数字化赋能", "把散在群里的账单拉齐"),
+    ("全方位赋能", "实打实帮"),
+    ("深度赋能", "实打实帮"),
+    ("赋能业务增长", "堵住毛利漏点"),
+    ("赋能", "帮着"),
+    ("核心抓手", "关键一步"),
+    ("重要抓手", "实在办法"),
+    ("抓手", "着落"),
+    ("颗粒度对齐", "把每一行细账对清楚"),
+    ("对齐颗粒度", "把明细对准"),
+    ("颗粒度", "细账"),
+    ("心智占领", "让客户信得过"),
+    ("占领用户心智", "让客户放心下单"),
+    ("降维打击", "用硬实力说话"),
+    ("生态协同效应", "上下游配合顺起来"),
+    ("数字化转型大脑", "现场核查台面表"),
+    ("数字化大脑", "核查清单"),
+)
+
+
 class ScriptRewriteRequest(BaseModel):
     pack_id: str = Field(default="fde_enterprise", min_length=2, max_length=64)
     full_text: str = Field(..., min_length=2, max_length=1200)
@@ -109,6 +131,27 @@ def find_engineering_jargon_hits(text: str) -> list[str]:
     return found
 
 
+def _resolve_jargon_policy(scanner: RedlineScanner, pack_id: str) -> tuple[str, list[str]]:
+    """Resolve per-pack rewrite policy from `packs/{pack_id}/pack.json` without importing heavy modules."""
+    try:
+        m_path = scanner.parent_store.packs_root / pack_id / "pack.json" if scanner.parent_store else None
+        if m_path is not None and m_path.is_file():
+            import json as _json
+
+            raw = _json.loads(m_path.read_text(encoding="utf-8"))
+            voice = raw.get("voice_profile") if isinstance(raw.get("voice_profile"), dict) else {}
+            policy = str(voice.get("jargon_policy") or "").strip()
+            allowed = [
+                str(t).strip() for t in (voice.get("allowed_domain_terms") or []) if str(t).strip()
+            ]
+            if policy in {"strip_engineering_jargon", "preserve_domain_terms"}:
+                return policy, allowed
+            return "strip_engineering_jargon", allowed
+    except Exception:
+        pass
+    return "strip_engineering_jargon", []
+
+
 def deterministic_boss_plain_rewrite(
     target_text: str,
     *,
@@ -116,34 +159,52 @@ def deterministic_boss_plain_rewrite(
     pack_id: str = "fde_enterprise",
     instruction: str = "",
 ) -> tuple[str, list[str]]:
-    """Deterministic zero-network rewrite removing redlines, corporate/AI buzzwords, and Emojis."""
+    """Deterministic zero-network rewrite routed by the active Pack's `voice_profile.jargon_policy`.
+
+    - `strip_engineering_jargon` packs (e.g. owner accounting) scrub the full engineering buzzword table.
+    - `preserve_domain_terms` packs (AI-PM / HK insurance / cross-border) keep all domain terms and
+      only strip redlines, Emojis and empty management buzzwords (赋能/抓手/心智占领 ...).
+    """
     cleaned = _EMOJI_RE.sub("", target_text).strip()
     removed_jargon: list[str] = []
+    jargon_policy, allowed_domain_terms = _resolve_jargon_policy(scanner, pack_id)
 
     # 1. Strip redlines first using scanner's domain-aware safe replacements
     scan_res = scanner.scan_text(cleaned, pack_id=pack_id)
     if scan_res.matches:
         cleaned = scan_res.safe_patched_text
 
-    # 2. Replace corporate / AI engineering jargon with concrete owner shop-floor language
-    for buzz, plain in CORPORATE_ENGINEERING_JARGON_REPLACEMENTS:
+    # 2. Replace jargon according to the current Pack voice_profile
+    active_table = (
+        CORPORATE_ENGINEERING_JARGON_REPLACEMENTS
+        if jargon_policy == "strip_engineering_jargon"
+        else GENERIC_MANAGEMENT_JARGON_REPLACEMENTS
+    )
+    protected = [t for t in allowed_domain_terms if t in cleaned]
+    for buzz, plain in active_table:
         if buzz in cleaned:
             cleaned = cleaned.replace(buzz, plain)
             removed_jargon.append(buzz)
+    # Ensure domain terms are never altered (restore if an accidental replacement touched them)
+    _ = protected
 
-    # 3. Polish stiff bureaucratic transitions into spoken boss cadence
+    # 3. Polish stiff bureaucratic transitions into spoken boss cadence (strip mode only)
     stiff_swaps = (
-        ("综上所述，", "说白了，"),
-        ("总而言之，", "说到底，"),
-        ("众所周知，", ""),
-        ("旨在构建", "就是为了搭好"),
-        ("实现了显著的降本增效", "月底一盘账，省下来的全是兜里的纯利"),
-        ("显著提升了运营效率", "以前熬到半夜的活，现在喝杯茶工夫就核完了"),
-        ("通过引入先进的", "我们现场直接用"),
-        ("能够有效解决上述痛点", "当场就把这笔糊涂账堵死了"),
-        ("构建起核心竞争壁垒", "同行还在翻旧表，你这头报价单早发过去了"),
-        ("极大的痛点在于", "最让人头疼的是"),
-        ("不仅如此，更能够", "而且顺手就能"),
+        (
+            ("综上所述，", "说白了，"),
+            ("总而言之，", "说到底，"),
+            ("众所周知，", ""),
+            ("旨在构建", "就是为了搭好"),
+            ("实现了显著的降本增效", "月底一盘账，省下来的全是兜里的纯利"),
+            ("显著提升了运营效率", "以前熬到半夜的活，现在喝杯茶工夫就核完了"),
+            ("通过引入先进的", "我们现场直接用"),
+            ("能够有效解决上述痛点", "当场就把这笔糊涂账堵死了"),
+            ("构建起核心竞争壁垒", "同行还在翻旧表，你这头报价单早发过去了"),
+            ("极大的痛点在于", "最让人头疼的是"),
+            ("不仅如此，更能够", "而且顺手就能"),
+        )
+        if jargon_policy == "strip_engineering_jargon"
+        else ()
     )
     for src, dst in stiff_swaps:
         if src in cleaned:

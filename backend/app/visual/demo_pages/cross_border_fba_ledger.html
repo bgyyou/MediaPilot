@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, initial-scale=1.0" />
+    <title>Cross-Border FBA Net-Profit Ledger · 脱敏演示看板</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 1080px; height: 1920px; overflow: hidden;
+        background: linear-gradient(165deg, #FFFFFF 0%, #F4F7FB 56%, #EDF2F9 100%);
+        color: #0F172A; font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      }
+      .wrap { padding: 96px 64px; }
+      .tag {
+        display: inline-block; padding: 10px 22px; border-radius: 999px;
+        background: #E9EFF8; color: #1D4ED8; font-size: 28px; font-weight: 700;
+      }
+      h1 { margin-top: 36px; font-size: 64px; line-height: 1.22; letter-spacing: -1px; }
+      .sub { margin-top: 18px; font-size: 30px; color: #475569; }
+      .cards { margin-top: 56px; display: grid; gap: 28px; }
+      .card {
+        background: #FFFFFF; border: 1px solid rgba(15, 23, 42, 0.14);
+        border-radius: 28px; padding: 34px 36px; box-shadow: 0 14px 32px rgba(15, 23, 42, 0.08);
+      }
+      .card-head { display: flex; justify-content: space-between; align-items: center; }
+      .card-title { font-size: 34px; font-weight: 800; }
+      .pill {
+        padding: 8px 18px; border-radius: 999px; font-size: 26px; font-weight: 700;
+        background: #FFE548; color: #141413;
+      }
+      .pill.red { background: #E53924; color: #FFFFFF; }
+      table { width: 100%; margin-top: 24px; border-collapse: collapse; font-size: 28px; }
+      th, td { text-align: left; padding: 14px 6px; border-bottom: 1px solid rgba(15, 23, 42, 0.10); }
+      th { color: #475569; font-weight: 600; }
+      .alert { color: #E53924; font-weight: 800; }
+      .ok { color: #1D4ED8; font-weight: 800; }
+      .footer {
+        margin-top: 48px; padding: 26px 32px; border-radius: 24px;
+        background: #0F172A; color: #F8FAFC; font-size: 26px; line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <span class="tag">海外仓净利实操 · 脱敏演示看板</span>
+      <h1>北美海外仓 SKU 净利红线核对</h1>
+      <p class="sub">头程免箱期 · 尾程分区计费 · 退货二次上架损耗</p>
+      <div class="cards">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">头程免箱期倒计时</div>
+            <span class="pill red">剩余 2 天预警</span>
+          </div>
+          <table>
+            <tr><th>提单号</th><th>到港日</th><th>免箱期截止</th><th>状态</th></tr>
+            <tr><td>DEMO-BL-001</td><td>D+0</td><td>D+7</td><td class="alert">未排入库预约</td></tr>
+            <tr><td>DEMO-BL-002</td><td>D+1</td><td>D+8</td><td class="ok">已预约次日提柜</td></tr>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">尾程分区超重账单</div>
+            <span class="pill">计费档临界点</span>
+          </div>
+          <table>
+            <tr><th>SKU</th><th>实际重量</th><th>计费档</th><th>单均成本</th></tr>
+            <tr><td>DEMO-SKU-A</td><td>1.48 kg</td><td>2 lb 档</td><td class="alert">高出 $2.10</td></tr>
+            <tr><td>DEMO-SKU-B</td><td>1.12 kg</td><td>2 lb 档</td><td class="ok">包材优化后达标</td></tr>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">SKU 净利红线</div>
+            <span class="pill">保本 ROAS</span>
+          </div>
+          <table>
+            <tr><th>项目</th><th>粗算口径</th><th>全成本口径</th></tr>
+            <tr><td>毛利率</td><td>35%</td><td class="alert">9.6%</td></tr>
+            <tr><td>广告空间</td><td>宽松</td><td class="ok">按红线控预算</td></tr>
+          </table>
+        </div>
+      </div>
+      <div class="footer">
+        合规提示：页面时效与商业推广属性必须如实披露，不虚构海外本地仓现货，不刷评操控排名。
+      </div>
+    </div>
+  </body>
+</html>

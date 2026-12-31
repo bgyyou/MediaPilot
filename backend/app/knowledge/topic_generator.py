@@ -182,12 +182,10 @@ class TopicSlateGenerator:
     def generate(self, req: TopicGenerateRequest) -> TopicGenerateResponse:
         t0 = time.perf_counter()
         manifest = self.pack_manager.get_pack(req.pack_id)
+        # Declarative per-pack seed topic (zero hardcoded pack_id branching)
         default_seed = (
-            "传统企业老板单据核对、非标报价排产与应收防漏真实算账"
-            if req.pack_id == "fde_enterprise"
-            else "驻场 FDE 脏数据状态机、黄金评测门禁与强意图交互拆解"
-            if req.pack_id == "fde_frontier_ai_pm"
-            else f"{manifest.display_name} 合规真实案例算账"
+            manifest.default_seed_topic.strip()
+            or f"{manifest.short_label or manifest.display_name} 真实案例算账"
         )
         effective_seed = (req.seed_topic or "").strip() or default_seed
 

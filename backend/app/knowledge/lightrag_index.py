@@ -1234,8 +1234,19 @@ class KnowledgeVaultIndex:
                 )
 
         # Sort by win_score-adjusted final_score and enforce strict Top-K <= 3
+        # Hard cross-pack isolation assertion: ZERO cross-pack fallback is ever permitted.
+        for h in candidates:
+            if h.pack_id != req.pack_id:
+                raise RuntimeError(
+                    f"Cross-pack leakage detected: query pack={req.pack_id} but hit {h.doc_id} belongs to {h.pack_id}"
+                )
         candidates.sort(key=lambda h: (-h.final_score, -h.raw_score, h.doc_id))
         top_hits = candidates[:top_k]
+        for hit in top_hits:
+            if hit.pack_id != req.pack_id:
+                raise RuntimeError(
+                    f"Cross-pack leakage detected in hydrated Top-K: {hit.pack_id} != {req.pack_id}"
+                )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         return KnowledgeQueryResponse(
@@ -1265,6 +1276,10 @@ class KnowledgeVaultIndex:
     ) -> HydratedKnowledgeHit:
         """Hydrate 100% untruncated Parent full text from `ParentStore` and apply `win_score` boost."""
         parent = self.parent_store.get_document(doc_id, pack_id=pack_id, category=category)
+        if parent.pack_id != pack_id:
+            raise RuntimeError(
+                f"Cross-pack hydration blocked: expected pack={pack_id}, got {parent.pack_id}"
+            )
         exact_ok = compute_full_text_sha256(parent.full_text) == parent.sha256
         # Gentle evolution ranking multiplier: higher `win_score` nudges proven high-converting references up
         evolution_mult = 1.0 + 0.05 * max(-0.8, min(4.0, parent.win_score - 1.0))
