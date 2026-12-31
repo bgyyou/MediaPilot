@@ -1227,6 +1227,15 @@ class VoiceCapsuleEngine:
         )
 
         seed_int = int(cas_key[:8], 16)
+        pre_aligner_fn = (
+            self.aligner.extract_acoustic_words
+            if (
+                resolved_tier == "prod_cloud"
+                and self.settings.allow_live_network_llm
+                and bool(self.settings.effective_bailian_api_key)
+            )
+            else None
+        )
         loudness = master_voice_wav(
             raw_bytes,
             wav_path,
@@ -1234,6 +1243,7 @@ class VoiceCapsuleEngine:
             pause_cues=pause_cues,
             input_ext=raw_ext,
             seed=seed_int,
+            pre_splice_word_aligner=pre_aligner_fn,
         )
 
         align_mode: Literal["live", "stub"] = (

@@ -232,3 +232,46 @@ def test_voice_capsule_rest_routes_and_http_byte_range_wav_streaming(
     assert len(partial_wav.content) == 512
     assert partial_wav.content == full_wav.content[:512]
     assert partial_wav.headers["content-range"].startswith("bytes 0-511/")
+
+
+def test_safe_replacement_suffix_overlap_deduplication_zero_double_words(
+    tmp_path: Path,
+) -> None:
+    """Stage 4 Commit 1 Carryover Fix: `[一键改稳妥]` must never produce `参考台面核对表核对表`."""
+    from app.compliance.plain_rewriter import deterministic_boss_plain_rewrite
+
+    store = ParentStore(tmp_path / "packs")
+    _ = DomainPackManager(store)
+    scanner = RedlineScanner(store)
+
+    # 1. Exact overlap: `私信领` -> `参考台面核对表` immediately before `核对表`
+    line1 = "怕装柜漏箱的老板，私信领核对表，今晚就能把三张单拉平。"
+    res1 = scanner.scan_text(line1, pack_id="fde_enterprise")
+    assert res1.clean is False
+    assert "参考台面核对表" in res1.safe_patched_text
+    assert "核对表核对表" not in res1.safe_patched_text
+    assert res1.safe_patched_text == "怕装柜漏箱的老板，参考台面核对表，今晚就能把三张单拉平。"
+    assert scanner.scan_text(res1.safe_patched_text, pack_id="fde_enterprise").clean is True
+
+    # 2. Compound overlaps across other builtin rules (`国家级标准`, `加我微信看公开案例`, `私信领表。`)
+    line2 = "按国家级标准核验，加我微信看公开案例，或者私信领表。"
+    res2 = scanner.scan_text(line2, pack_id="fde_enterprise")
+    assert "工业生产标准标准" not in res2.safe_patched_text
+    assert "工业生产标准" in res2.safe_patched_text
+    assert "看主页公开案例看公开案例" not in res2.safe_patched_text
+    assert "参考台面核对表表" not in res2.safe_patched_text
+    assert scanner.scan_text(res2.safe_patched_text, pack_id="fde_enterprise").clean is True
+
+    # 3. Guard against corrupting 2-char compound word when only 1 char matches (`薇信` -> `聊天记录` before `录屏`)
+    line3 = "别在薇信录屏里改数量。"
+    res3 = scanner.scan_text(line3, pack_id="fde_enterprise")
+    assert "录屏" in res3.safe_patched_text
+
+    # 4. Offline plain rewriter inherits zero-duplication patched output
+    rewritten, _ = deterministic_boss_plain_rewrite(
+        "这套系统100%零差错，私信领核对表！",
+        scanner=scanner,
+        pack_id="fde_enterprise",
+    )
+    assert "核对表核对表" not in rewritten
+    assert "参考台面核对表" in rewritten

@@ -318,3 +318,114 @@ def test_xeon_x5670_no_avx2_guard_and_cer_alignment(
     assert single.outcome.cache_hit is False
     assert single.outcome.audio_url.startswith("/api/v1/audio/cas/")
     assert len(single.outcome.alignment.words) > 0
+
+
+def test_word_timestamp_inline_pause_anchoring_vs_valley_fallback(tmp_path: Path) -> None:
+    """Stage 4 Commit 1 Carryover Fix: Anchor inline `[PAUSE 0.4S]` to exact word boundary adjacent
+    to punctuation when Paraformer/cloud word timestamps exist, keeping 20ms valley fallback when absent."""
+    from app.audio.loudness import (
+        TARGET_SAMPLE_RATE,
+        resolve_word_anchored_split_index,
+        splice_pauses_with_room_tone,
+    )
+    from app.schemas import WordTimestamp
+
+    # Script where character-ratio (11 / 46 = 0.239 -> ~0.96s on 4.0s clip) diverges sharply
+    # from actual acoustic comma boundary after "凌晨" at 2.32s..2.42s (due to fast English tokens later).
+    script = "以前装柜对账熬到凌晨，[PAUSE 0.4S] 现在用 AI Agent Automatic Checker 核对 SKU 细账。"
+    clean_text, pauses = parse_script_segments(script)
+    inline_p = next(p for p in pauses if p.position == "inline")
+    assert inline_p.clean_char_index is not None
+
+    sr = TARGET_SAMPLE_RATE
+    dur_s = 4.0
+    total_samples = int(dur_s * sr)
+    samples = array.array("h", [0] * total_samples)
+    for i in range(total_samples):
+        t = i / float(sr)
+        # Insert a realistic quiet inter-clause breath gap at [2.32s, 2.42s] AND a decoy dip at 0.95s
+        if 2.32 <= t <= 2.42 or 0.93 <= t <= 0.99:
+            amp = 45.0
+        else:
+            amp = 5200.0
+        samples[i] = int(round(amp * math.sin(2.0 * math.pi * 150.0 * t)))
+
+    paraformer_words = [
+        WordTimestamp(word="以前", start_s=0.04, end_s=0.44),
+        WordTimestamp(word="装柜", start_s=0.45, end_s=0.92),
+        WordTimestamp(word="对账", start_s=0.99, end_s=1.45),
+        WordTimestamp(word="熬到", start_s=1.46, end_s=1.88),
+        WordTimestamp(word="凌晨", start_s=1.89, end_s=2.32),
+        WordTimestamp(word="现在", start_s=2.42, end_s=2.72),
+        WordTimestamp(word="用", start_s=2.73, end_s=2.86),
+        WordTimestamp(word="AI Agent Automatic Checker", start_s=2.87, end_s=3.48),
+        WordTimestamp(word="核对", start_s=3.49, end_s=3.68),
+        WordTimestamp(word="SKU", start_s=3.69, end_s=3.84),
+        WordTimestamp(word="细账", start_s=3.85, end_s=3.98),
+    ]
+
+    # 1. With word timestamps: MUST anchor directly to the comma boundary between "凌晨" (2.32s) and "现在" (2.42s)!
+    anchored_idx = resolve_word_anchored_split_index(
+        samples,
+        inline_p,
+        clean_text=clean_text,
+        word_timestamps=paraformer_words,
+        sample_rate=sr,
+    )
+    anchored_sec = anchored_idx / float(sr)
+    assert 2.28 <= anchored_sec <= 2.46, (
+        f"Expected inline pause anchored to '凌晨，|现在' (~2.37s), got {anchored_sec:.3f}s"
+    )
+
+    # 2. Without word timestamps: MUST gracefully fall back to 20ms low-energy valley near char_ratio (~0.96s)
+    fallback_idx = resolve_word_anchored_split_index(
+        samples,
+        inline_p,
+        clean_text=clean_text,
+        word_timestamps=None,
+        sample_rate=sr,
+    )
+    fallback_sec = fallback_idx / float(sr)
+    assert 0.88 <= fallback_sec <= 1.05, (
+        f"Expected char-ratio valley fallback near decoy valley (~0.96s), got {fallback_sec:.3f}s"
+    )
+
+    # 3. Verify splice_pauses_with_room_tone places the 0.4s room-tone pause range at ~2.37s when words supplied
+    spliced, pause_ranges = splice_pauses_with_room_tone(
+        samples,
+        [inline_p],
+        sample_rate=sr,
+        clean_text=clean_text,
+        word_timestamps=paraformer_words,
+    )
+    assert len(pause_ranges) == 1
+    p_start_sec = pause_ranges[0][0] / float(sr)
+    p_dur_sec = (pause_ranges[0][1] - pause_ranges[0][0]) / float(sr)
+    assert 2.28 <= p_start_sec <= 2.46
+    assert abs(p_dur_sec - 0.40) <= 0.01
+    assert len(spliced) == total_samples + int(round(0.4 * sr))
+
+    # 4. End-to-end master_voice_wav with pre_splice_word_aligner callback
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+    out_wav = tmp_path / "word_anchored_mastered.wav"
+    called = {"count": 0}
+
+    def _fake_paraformer(_trimmed_path: Path) -> list[WordTimestamp]:
+        called["count"] += 1
+        return paraformer_words
+
+    rep = master_voice_wav(
+        buf.getvalue(),
+        out_wav,
+        spoken_text=script,
+        pre_splice_word_aligner=_fake_paraformer,
+    )
+    assert called["count"] == 1
+    assert out_wav.is_file()
+    assert -14.5 <= rep.integrated_lufs <= -13.5
+    assert rep.true_peak_dbfs <= -1.0

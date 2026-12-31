@@ -1145,10 +1145,46 @@ export default function mediapilotExtension(pi) {
 
           let patched = "";
           let cursor = 0;
-          const matches = accepted.map((h) => {
+          const isWordChar = (ch) => /[\u4e00-\u9fffA-Za-z0-9]/.test(ch);
+          const isCjkChar = (ch) => /[\u4e00-\u9fff]/.test(ch);
+          const dedupOverlap = (prefixChunk, rep, followingWindow) => {
+            let eff = String(rep || "");
+            if (!eff) return { eff, consumed: 0 };
+            if (prefixChunk) {
+              const maxP = Math.min(prefixChunk.length, eff.length - 1);
+              for (let p = maxP; p >= 2; p -= 1) {
+                const cand = eff.slice(0, p);
+                if (prefixChunk.endsWith(cand) && [...cand].every(isWordChar)) {
+                  eff = eff.slice(p);
+                  break;
+                }
+              }
+            }
+            if (!eff || !followingWindow) return { eff, consumed: 0 };
+            const maxK = Math.min(eff.length, followingWindow.length);
+            for (let k = maxK; k >= 1; k -= 1) {
+              const cand = followingWindow.slice(0, k);
+              if (!eff.endsWith(cand) || ![...cand].every(isWordChar)) continue;
+              if (k >= 2) {
+                if (/^[A-Za-z0-9]+$/.test(cand) && k < followingWindow.length && /[A-Za-z0-9]/.test(followingWindow[k])) {
+                  continue;
+                }
+                return { eff, consumed: k };
+              }
+              if (isCjkChar(cand) && !(followingWindow.length > 1 && isCjkChar(followingWindow[1]))) {
+                return { eff, consumed: 1 };
+              }
+            }
+            return { eff, consumed: 0 };
+          };
+          const matches = accepted.map((h, idx) => {
             const surface = targetText.slice(h.start, h.end);
-            patched += targetText.slice(cursor, h.start) + h.rule.replacement;
-            cursor = h.end;
+            const prefixChunk = targetText.slice(cursor, h.start);
+            const nextStart = idx + 1 < accepted.length ? accepted[idx + 1].start : targetText.length;
+            const followingWindow = targetText.slice(h.end, nextStart);
+            const { eff, consumed } = dedupOverlap(prefixChunk, h.rule.replacement, followingWindow);
+            patched += prefixChunk + eff;
+            cursor = h.end + consumed;
             return {
               matched_text: surface,
               start_char: h.start,
