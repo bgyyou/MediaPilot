@@ -682,10 +682,10 @@ def mix_voice_bgm_and_sfx_to_wav(
                 sample_rate=TARGET_SAMPLE_RATE,
             )
             if has_voice:
-                # True sidechain ducking: BGM stem sits at -16 LUFS; pre-trim by -11.0 dB (~-27 LUFS in gaps)
-                # and sidechain-duck by ~6.5-8.0 dB during speech so active speech bed lands at -33.5..-35.5 dBFS
-                # (strictly -19.5 dB to -21.5 dB below the -14.0 LUFS voiceover!).
-                pre_bed_db = max(-15.5, min(-8.5, bgm_ducked_bed_db + 8.5))
+                # True sidechain ducking: BGM stem sits at -16 LUFS; pre-trim by -8.0 dB (~-24 LUFS in gaps)
+                # and sidechain-duck during speech so active speech bed lands around -33..-37 dBFS
+                # (strictly -18 dB to -22 dB below the -14.0 LUFS voiceover!).
+                pre_bed_db = max(-14.0, min(-6.5, bgm_ducked_bed_db + 11.5))
                 fc_duck = (
                     f"[0:a]volume={pre_bed_db:.2f}dB[bgm_pre];"
                     f"[bgm_pre][1:a]sidechaincompress="

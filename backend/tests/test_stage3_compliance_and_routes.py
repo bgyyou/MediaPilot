@@ -114,9 +114,10 @@ def test_script_workshop_add_delete_reorder_pause_ripple_and_boss_plain_rewrite(
     assert find_engineering_jargon_hits(rw_body["rewritten_text"]) == []
     assert len(rw_body["jargon_terms_removed"]) >= 3
 
-    # 2. Inline breath-pause adjustment (0.4s -> 1.2s) immediately ripples duration & subsequent timecodes
+    # 2. Inline breath-pause adjustment (-> 1.2s) immediately ripples duration & subsequent timecodes
     before = client.get(f"/api/v1/episodes/{ep_id}").json()["episode"]["beats"]
     b1_dur_before = before[0]["duration_sec"]
+    b1_pause_before = sum(float(p["seconds"]) for p in before[0]["pause_cues"])
     b2_tc_before = before[1]["timecode"]
 
     pause_res = client.post(
@@ -125,7 +126,7 @@ def test_script_workshop_add_delete_reorder_pause_ripple_and_boss_plain_rewrite(
     )
     assert pause_res.status_code == 200
     after_pause = pause_res.json()["episode"]["beats"]
-    assert round(after_pause[0]["duration_sec"] - b1_dur_before, 1) == 0.8
+    assert round(after_pause[0]["duration_sec"] - b1_dur_before, 1) == round(1.2 - b1_pause_before, 1)
     assert after_pause[1]["timecode"] != b2_tc_before
 
     # 3. Add a new beat after beat-02 -> count 5 -> 6, scene_index 1..6
