@@ -35,8 +35,8 @@ def test_four_tier_domain_packs_seed_and_export_import_roundtrip(tmp_path: Path)
 
     assert ent.status == "active"
     assert pm.status == "active"
-    assert hki.status == "template_ready"
-    assert cb.status == "template_ready"
+    assert hki.status == "active"
+    assert cb.status == "active"
     assert hki.compliance_level == "strict_financial"
     assert cb.compliance_level == "cross_border_trade"
 
