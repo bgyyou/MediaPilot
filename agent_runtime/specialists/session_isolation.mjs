@@ -169,11 +169,30 @@ export function buildCompactSpecialistPointer({
   return { pointer, serialized, byteLen };
 }
 
+function resolvePythonBin() {
+  const configured = (process.env.MEDIAPILOT_PYTHON_BIN || "").trim();
+  if (configured) {
+    return configured;
+  }
+  const candidates =
+    process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  for (const cand of candidates) {
+    const probe = spawnSync(cand, ["--version"], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
+    if (probe.status === 0) {
+      return cand;
+    }
+  }
+  return candidates[0];
+}
+
 /**
  * Invoke Python `VisualAssetFactory` in a clean child process so heavy HTML/FFmpeg/CDP outputs stay on disk/CAS.
  */
 export function invokePythonVisualFactory(pyPayload, envOverrides = {}) {
-  const pyBin = (process.env.MEDIAPILOT_PYTHON_BIN || "python").trim();
+  const pyBin = resolvePythonBin();
   const inlinePy = [
     "import json, os, sys",
     "from pathlib import Path",
