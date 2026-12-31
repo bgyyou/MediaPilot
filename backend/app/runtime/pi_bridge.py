@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from app.visual.factory import VisualAssetFactory
 
 from pydantic import BaseModel, Field
 
@@ -222,6 +225,10 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         self._boot_prefix_sha256: str = self.director_session.director_prefix_sha256
         self._pending_confirms: dict[str, _PendingConfirmation] = {}
         self._turn_counter: int = 0
+        self.visual_factory: VisualAssetFactory | None = None
+
+    def attach_visual_factory(self, visual_factory: VisualAssetFactory) -> None:
+        self.visual_factory = visual_factory
 
     def close(self) -> None:
         self.intent_router.close()
@@ -394,41 +401,50 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         self,
         beat: Beat,
         focus: FocusContext,
+        utterance: str = "",
     ) -> list[IntentForkOption]:
         selected = (focus.selected_text or "").strip()
         idx_str = f"{beat.scene_index:02d}"
+        wants_two = any(tok in utterance for tok in ("两个", "2个", "两种", "两套", "二选一"))
 
-        if focus.active_stage == "visual":
-            return [
+        if focus.active_stage == "visual" or "画面" in utterance:
+            cards = [
                 IntentForkOption(
                     option_id="opt_visual_a",
-                    title="方案 A · 真机单据核对",
-                    preview_text=f"第 {idx_str} 镜切为拟人光标逐行比对真实单据差额。",
-                    visual_directive="拟人光标在三张脱敏单据间停顿 0.8s，朱砂红细线标出差额行。",
+                    title="方案 A · 三单对照电影动效",
+                    preview_text=f"第 {idx_str} 镜采用 3D 景深三方单据对照与差额动态跳数。",
+                    visual_directive="实景底图叠三方单据对照与差额动态计数，朱砂红细线标出差额行。",
                     variant_id=beat.variants[0].variant_id if beat.variants else None,
-                    thumbnail_url=_EDITORIAL_THUMBS[0],
+                    thumbnail_url=beat.visual_thumb_url or _EDITORIAL_THUMBS[0],
+                    source_kind="hyperframes_motion",
+                    template_id="ledger_comparison_split",
                 ),
                 IntentForkOption(
                     option_id="opt_visual_b",
-                    title="方案 B · 暗房账本对开",
-                    preview_text=f"第 {idx_str} 镜采用左右分屏单据对照，留足静默气口。",
-                    visual_directive="左右双联暗房纸面单据并排，底部仅留象牙白关键数字。",
+                    title="方案 B · 深夜走纸光影动效",
+                    preview_text=f"第 {idx_str} 镜采用景深走纸流水带与暖调光影扫掠，标红异常行。",
+                    visual_directive="暗房走纸核单流水带配光束扫掠转场，突出尾数不符。",
                     variant_id=(
                         beat.variants[1].variant_id
                         if len(beat.variants) > 1
                         else (beat.variants[0].variant_id if beat.variants else None)
                     ),
                     thumbnail_url=_EDITORIAL_THUMBS[1],
+                    source_kind="hyperframes_motion",
+                    template_id="depth_parallax_receipt_reveal",
                 ),
                 IntentForkOption(
                     option_id="opt_visual_c",
-                    title="方案 C · 大留白衬线金句",
-                    preview_text=f"第 {idx_str} 镜极简暖黑底叠衬线主标题，突出一句真话。",
-                    visual_directive="大面积暖黑留白配单行象牙白衬线标题，零多余装饰。",
+                    title="方案 C · 实景静帧镜头慢推",
+                    preview_text=f"第 {idx_str} 镜采用暖黑电影实景底图配缓慢推镜与衬线主标题。",
+                    visual_directive="大面积暖黑实景静帧配缓慢镜头推近与单行象牙白衬线标题。",
                     variant_id=beat.variants[-1].variant_id if beat.variants else None,
                     thumbnail_url=_EDITORIAL_THUMBS[2],
+                    source_kind="ai_image_still",
+                    template_id=None,
                 ),
             ]
+            return cards[:2] if wants_two else cards
 
         if focus.active_stage == "voice":
             return [
@@ -591,7 +607,7 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
                 )
             )
             pi_entry_id = turn_events[-1].pi_entry_id if turn_events else prev_rev.pi_entry_id
-            options = self._build_fork_options(target_beat, req.focus)
+            options = self._build_fork_options(target_beat, req.focus, req.utterance)
             return IntentResponse(
                 intent_id=intent_id,
                 episode_id=req.episode_id,
@@ -635,6 +651,20 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
                 est_sec = 24
                 op = "rebuild_episode_pacing"
                 msg = f"将按新指令重排整片 {len(affected)} 个镜头并更新预览，预计 {est_sec} 秒。"
+            elif any(k in req.utterance.lower() for k in ("生视频", "ai视频", "ai 视频", "实景视频")):
+                target_rev_num = None
+                affected = [target_beat.beat_id]
+                est_sec = 20
+                op = "render_ai_video"
+                msg = f"将为第 {target_beat.scene_index:02d} 镜生成动态镜头并局部重合成，预计 {est_sec} 秒。"
+            elif any(k in req.utterance for k in ("动效", "对比", "走纸", "重渲", "重新渲染")) and not any(
+                k in req.utterance for k in ("录屏", "真机", "重录")
+            ):
+                target_rev_num = None
+                affected = [target_beat.beat_id]
+                est_sec = 16
+                op = "render_hyperframes_motion"
+                msg = f"将为第 {target_beat.scene_index:02d} 镜合成电影动效画面并更新预览，预计 {est_sec} 秒。"
             else:
                 target_rev_num = None
                 affected = [target_beat.beat_id]
@@ -900,39 +930,89 @@ class DeterministicStubPiBridge(PiRuntimeBridge):
         else:
             beat_id = pending.beat_id or episode.beats[0].beat_id
             scene_idx = pending.scene_index or 1
-            summary = f"已完成第 {scene_idx:02d} 镜真机操作录制与局部合成"
-            draft_ep = episode.model_copy(
-                update={
-                    "beats": [
-                        b.model_copy(
-                            update={
-                                "source_kind": "computer_use_capture",
-                                "visual_directive": "真机实操录屏：拟人光标平滑移至差额行停顿 0.8 秒，9:16 聚焦裁切已完成。",
-                            }
-                        )
-                        if b.beat_id == beat_id
-                        else b
-                        for b in episode.beats
-                    ]
-                }
-            )
-            pi_entry_id = self._sync_pi_entry_for_commit(
-                req.episode_id,
-                f"REV {prev_rev.rev_number + 1:02d}",
-                prev_rev.branch_id,
-                summary,
-                draft_ep,
-            )
-            updated_ep, new_rev, all_revs = self.dag.update_beat(
-                req.episode_id,
-                beat_id,
-                BeatUpdateRequest(
-                    source_kind="computer_use_capture",
-                    visual_directive="真机实操录屏：拟人光标平滑移至差额行停顿 0.8 秒，9:16 聚焦裁切已完成。",
-                    note=summary,
-                ),
-                pi_entry_id=pi_entry_id,
-            )
+            if pending.operation == "render_hyperframes_motion":
+                target_kind: Literal["computer_use_capture", "hyperframes_motion", "ai_video_clip"] = "hyperframes_motion"
+                tpl_id: Literal["ledger_comparison_split", "depth_parallax_receipt_reveal", "kinetic_proof_verdict_slate"] = (
+                    "depth_parallax_receipt_reveal"
+                    if "走纸" in pending.utterance
+                    else (
+                        "kinetic_proof_verdict_slate"
+                        if any(k in pending.utterance for k in ("准星", "定格", "收口"))
+                        else "ledger_comparison_split"
+                    )
+                )
+                directive = "电影动效：实景底图叠 3D 景深单据对照与差额动态跳数，安全区大白话字幕已完成合成。"
+                summary = f"已完成第 {scene_idx:02d} 镜电影动效合成与预览更新"
+            elif pending.operation == "render_ai_video":
+                target_kind = "ai_video_clip"
+                tpl_id = "ledger_comparison_split"
+                directive = "AI 镜头：暖黑暗房影调动态片段已完成 9:16 竖屏 30fps 校准入库。"
+                summary = f"已完成第 {scene_idx:02d} 镜动态镜头合成与预览更新"
+            else:
+                target_kind = "computer_use_capture"
+                tpl_id = "ledger_comparison_split"
+                directive = "真机实操录屏：拟人光标平滑移至差额行停顿 0.8 秒，9:16 聚焦裁切已完成。"
+                summary = f"已完成第 {scene_idx:02d} 镜真机操作录制与局部合成"
+
+            if self.visual_factory is not None:
+                from app.visual.factory import BeatVisualRenderRequest
+
+                # Use fast deterministic mode under stub/offline settings; live render when live mode is active
+                render_res = self.visual_factory.render_beat_visual(
+                    req.episode_id,
+                    beat_id,
+                    BeatVisualRenderRequest(
+                        source_kind=target_kind,
+                        template_id=tpl_id if target_kind == "hyperframes_motion" else None,
+                        visual_directive=directive,
+                        mode="auto",
+                    ),
+                )
+                updated_ep = render_res.episode_detail.episode
+                new_rev = render_res.episode_detail.current_revision
+                pi_entry_id = self._sync_pi_entry_for_commit(
+                    req.episode_id,
+                    new_rev.rev_label,
+                    new_rev.branch_id,
+                    summary,
+                    updated_ep,
+                )
+                if pi_entry_id and new_rev.pi_entry_id != pi_entry_id:
+                    new_rev = self.dag.bind_pi_entry_id(req.episode_id, new_rev.rev_number, pi_entry_id)
+                _, all_revs = self.dag.get_episode(req.episode_id)
+            else:
+                draft_ep = episode.model_copy(
+                    update={
+                        "beats": [
+                            b.model_copy(
+                                update={
+                                    "source_kind": target_kind,
+                                    "visual_directive": directive,
+                                }
+                            )
+                            if b.beat_id == beat_id
+                            else b
+                            for b in episode.beats
+                        ]
+                    }
+                )
+                pi_entry_id = self._sync_pi_entry_for_commit(
+                    req.episode_id,
+                    f"REV {prev_rev.rev_number + 1:02d}",
+                    prev_rev.branch_id,
+                    summary,
+                    draft_ep,
+                )
+                updated_ep, new_rev, all_revs = self.dag.update_beat(
+                    req.episode_id,
+                    beat_id,
+                    BeatUpdateRequest(
+                        source_kind=target_kind,
+                        visual_directive=directive,
+                        note=summary,
+                    ),
+                    pi_entry_id=pi_entry_id,
+                )
 
         self.memory.append_flight_log(new_rev.rev_label, f"{req.episode_id} · [CONFIRMED] {summary}")
 

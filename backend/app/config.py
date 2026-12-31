@@ -12,6 +12,7 @@ Security invariant:
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Mapping
@@ -129,6 +130,7 @@ def _detect_web_dist(env: Mapping[str, str]) -> Path | None:
 class Settings:
     project_root: Path = PROJECT_ROOT
     data_dir: Path = field(default_factory=lambda: _resolve_relative("runtime_data"))
+    cache_dir_override: Path | None = None
     knowledge_dir_override: Path | None = None
     llm_provider: str = "gemini"
     llm_model: str = "gemini-3-flash-preview"
@@ -260,6 +262,8 @@ class Settings:
 
         raw_kb_dir = env.get("MEDIAPILOT_KNOWLEDGE_DIR", "").strip()
         kb_override = _resolve_relative(raw_kb_dir) if raw_kb_dir else None
+        raw_cache_dir = env.get("MEDIAPILOT_CACHE_DIR", "").strip()
+        cache_override = _resolve_relative(raw_cache_dir) if raw_cache_dir else None
 
         fish_cred = env.get("FISH_AUDIO_API_KEY", "").strip()
         raw_tts_prov = env.get("TTS_PROVIDER", "").strip()
@@ -281,6 +285,7 @@ class Settings:
         return cls(
             project_root=PROJECT_ROOT,
             data_dir=_resolve_relative(env.get("MEDIAPILOT_DATA_DIR", "runtime_data").strip() or "runtime_data"),
+            cache_dir_override=cache_override,
             knowledge_dir_override=kb_override,
             llm_provider=env.get("LLM_PROVIDER", "gemini").strip() or "gemini",
             llm_model=env.get("LLM_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview",
@@ -416,6 +421,24 @@ class Settings:
     @property
     def audio_cas_dir(self) -> Path:
         return self.cas_dir / "audio"
+
+    @property
+    def visual_cas_dir(self) -> Path:
+        return self.cas_dir / "visual"
+
+    @property
+    def visual_thumbs_dir(self) -> Path:
+        return self.cas_dir / "visual_thumbs"
+
+    @property
+    def scratch_cache_dir(self) -> Path:
+        """Off-repo scratch directory for HyperFrames frame renders and browser capture temp files."""
+        if self.cache_dir_override is not None:
+            return self.cache_dir_override
+        env_cache = os.environ.get("MEDIAPILOT_CACHE_DIR", "").strip()
+        if env_cache:
+            return _resolve_relative(env_cache)
+        return Path(tempfile.gettempdir()) / "mediapilot-cache"
 
     @property
     def voices_dir(self) -> Path:

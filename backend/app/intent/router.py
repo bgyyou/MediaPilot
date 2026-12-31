@@ -95,6 +95,12 @@ _TIER3_CAPTURE_OR_RENDER_KEYWORDS: tuple[str, ...] = (
     "重录",
     "重新录制",
     "录制真机",
+    "账单对比动效",
+    "动态账单对比",
+    "对比动效",
+    "走纸动效",
+    "电影动效",
+    "换成动效",
     "生视频",
     "ai视频",
     "ai 视频",
@@ -251,7 +257,7 @@ def build_fast_router_instruction() -> str:
         "- single_beat_rollback -> tier1_silent：仅把某一个镜头撤回/回退/改回上一版或第一版（如“把这一镜撤回上一版”、“第4镜回退到第一版，其他镜别动”）。\n"
         "- full_episode_rollback -> tier3_confirm：把整片/整条片子全部镜头回退/回滚到历史版本（scope=\"episode\", target_beat_id=null）。\n"
         "- tier2_creative_fork -> tier2_fork：明确索要 2~3 个备选方案/开头钩子/画面方案/不同语气或口吻供挑选（注：若用户说“不要给我三个方案了，直接改狠一点”，属于否定备选直接改稿，必须判为 tier1_micro_edit / tier1_silent！）。\n"
-        "- tier3_heavy_confirm -> tier3_confirm：启动真机录屏/重录实操画面（注：若说“不用真机录屏，只把台词里的某词改成某词”，属于改字，必须判为 tier1_micro_edit / tier1_silent！）、生成 AI 视频、重新渲染动效、全片重配或整条视频重排。\n"
+        "- tier3_heavy_confirm -> tier3_confirm：启动真机录屏/重录实操画面（注：若说“不用真机录屏，只把台词里的某词改成某词”，属于改字，必须判为 tier1_micro_edit / tier1_silent！）、生成 AI 视频、切换/重新渲染新电影动效（如“换成账单对比动效”、“走纸动效重渲”）、全片重配或整条视频重排。\n"
         "- tier1_micro_edit -> tier1_silent：其余所有单句或跨镜划词改大白话、改短、改狠、调语气、调气口停顿、切已有方案（如“切到方案 B”）或字面词语替换。"
     )
 

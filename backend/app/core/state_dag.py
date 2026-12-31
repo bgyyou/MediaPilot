@@ -837,6 +837,24 @@ class EpisodeDAGStore:
                 updates["true_peak_dbfs"] = round(float(patch.true_peak_dbfs), 2)
             if patch.word_timestamps is not None:
                 updates["word_timestamps"] = patch.word_timestamps
+            if patch.visual_sha256 is not None:
+                updates["visual_sha256"] = patch.visual_sha256.strip() or None
+            if patch.visual_url is not None:
+                updates["visual_url"] = patch.visual_url.strip() or None
+            if patch.visual_thumb_url is not None:
+                updates["visual_thumb_url"] = patch.visual_thumb_url.strip() or None
+            if patch.visual_provider is not None:
+                updates["visual_provider"] = patch.visual_provider.strip() or None
+            if patch.visual_template_id is not None:
+                updates["visual_template_id"] = patch.visual_template_id.strip() or None
+            if patch.visual_fps is not None:
+                updates["visual_fps"] = round(float(patch.visual_fps), 2)
+            if patch.visual_width is not None:
+                updates["visual_width"] = int(patch.visual_width)
+            if patch.visual_height is not None:
+                updates["visual_height"] = int(patch.visual_height)
+            if patch.visual_codec is not None:
+                updates["visual_codec"] = patch.visual_codec.strip() or None
             if patch.active_variant_id is not None:
                 valid_ids = {v.variant_id for v in beat.variants}
                 if patch.active_variant_id not in valid_ids:

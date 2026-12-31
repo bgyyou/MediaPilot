@@ -119,6 +119,15 @@ class Beat(BaseModel):
     measured_lufs: float | None = None
     true_peak_dbfs: float | None = None
     word_timestamps: list[WordTimestamp] = Field(default_factory=list)
+    visual_sha256: str | None = None
+    visual_url: str | None = None
+    visual_thumb_url: str | None = None
+    visual_provider: str | None = None
+    visual_template_id: str | None = None
+    visual_fps: float | None = None
+    visual_width: int | None = None
+    visual_height: int | None = None
+    visual_codec: str | None = None
 
 
 class EpisodeProposal(BaseModel):
@@ -231,6 +240,15 @@ class BeatUpdateRequest(BaseModel):
     measured_lufs: float | None = None
     true_peak_dbfs: float | None = None
     word_timestamps: list[WordTimestamp] | None = None
+    visual_sha256: str | None = Field(default=None, max_length=64)
+    visual_url: str | None = Field(default=None, max_length=240)
+    visual_thumb_url: str | None = Field(default=None, max_length=240)
+    visual_provider: str | None = Field(default=None, max_length=64)
+    visual_template_id: str | None = Field(default=None, max_length=80)
+    visual_fps: float | None = None
+    visual_width: int | None = None
+    visual_height: int | None = None
+    visual_codec: str | None = Field(default=None, max_length=32)
     note: str | None = Field(default=None, max_length=200)
 
 
@@ -322,6 +340,14 @@ class IntentForkOption(BaseModel):
     visual_directive: str | None = None
     variant_id: str | None = None
     thumbnail_url: str | None = None
+    source_kind: Literal[
+        "computer_use_capture",
+        "hyperframes_motion",
+        "ai_image_still",
+        "ai_video_clip",
+        "user_footage",
+    ] | None = None
+    template_id: str | None = None
 
 
 class IntentConfirmSpec(BaseModel):

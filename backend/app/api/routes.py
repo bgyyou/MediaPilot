@@ -70,6 +70,17 @@ from app.trends.adapters import (
     TrendFetchRequest,
     TrendItem,
 )
+from app.visual.factory import (
+    VISUAL_CHANNEL_LABELS_ZH,
+    BeatVisualRenderRequest,
+    BeatVisualRenderResponse,
+    UserFootageUploadRequest,
+    VisualAssetFactory,
+    VisualChannelInfo,
+    VisualForkProposeRequest,
+    VisualForkProposeResponse,
+    list_visual_channels,
+)
 from app.schemas import (
     BeatCreateRequest,
     BeatsReorderRequest,
@@ -129,6 +140,7 @@ class StudioState:
     redline_scanner: RedlineScanner
     plain_rewriter: BossPlainSpeechRewriter
     voice_engine: VoiceCapsuleEngine
+    visual_factory: VisualAssetFactory
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
     def emit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -945,6 +957,239 @@ def create_router(state: StudioState) -> APIRouter:
             status_code=200,
             media_type="audio/wav",
             headers={**base_headers, "Content-Length": str(file_size)},
+        )
+
+    # ---- Stage 4: 5-Channel Visual Asset Factory, HyperFrames Motion & 30fps Capture ----
+    @router.get("/visual/channels", response_model=list[VisualChannelInfo])
+    def get_visual_channels() -> list[VisualChannelInfo]:
+        return list_visual_channels()
+
+    @router.get("/visual/templates")
+    @router.get("/hyperframes/catalog")
+    def get_hyperframes_templates() -> list[dict[str, str]]:
+        return state.visual_factory.list_hyperframes_templates()
+
+    @router.get("/visual/episodes/{episode_id}")
+    def get_episode_visual_state(episode_id: str) -> dict[str, object]:
+        try:
+            episode, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        shots = [
+            {
+                "beat_id": b.beat_id,
+                "scene_index": b.scene_index,
+                "timecode": b.timecode,
+                "duration_sec": b.duration_sec,
+                "source_kind": b.source_kind,
+                "source_label_zh": VISUAL_CHANNEL_LABELS_ZH.get(b.source_kind, "电影动效"),
+                "visual_sha256": b.visual_sha256,
+                "visual_url": b.visual_url,
+                "visual_thumb_url": b.visual_thumb_url,
+                "visual_provider": b.visual_provider,
+                "visual_template_id": b.visual_template_id,
+                "visual_fps": b.visual_fps,
+                "visual_width": b.visual_width,
+                "visual_height": b.visual_height,
+                "visual_codec": b.visual_codec,
+            }
+            for b in episode.beats
+        ]
+        return {
+            "episode_id": episode_id,
+            "rev_label": revisions[-1].rev_label,
+            "channels": [c.model_dump(mode="json") for c in list_visual_channels()],
+            "shots": shots,
+        }
+
+    @router.post(
+        "/visual/episodes/{episode_id}/beats/{beat_id}/render",
+        response_model=BeatVisualRenderResponse,
+    )
+    @router.post(
+        "/episodes/{episode_id}/beats/{beat_id}/visual",
+        response_model=BeatVisualRenderResponse,
+    )
+    def render_or_switch_beat_visual(
+        episode_id: str,
+        beat_id: str,
+        req: BeatVisualRenderRequest,
+    ) -> BeatVisualRenderResponse:
+        try:
+            res = state.visual_factory.render_beat_visual(episode_id, beat_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    res.episode_detail.current_revision,
+                    res.episode_detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                res = res.model_copy(
+                    update={
+                        "episode_detail": EpisodeDetailResponse(
+                            episode=res.episode_detail.episode,
+                            current_revision=synced_rev,
+                            revisions=revs,
+                        )
+                    }
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        state.emit(
+            "beat_visual_rendered",
+            {
+                "episode_id": episode_id,
+                "beat_id": beat_id,
+                "source_kind": req.source_kind,
+                "cas_sha256": res.outcome.cas_sha256[:16],
+                "cache_hit": res.outcome.cache_hit,
+                "fps": res.outcome.fps,
+            },
+        )
+        return res
+
+    @router.post(
+        "/visual/episodes/{episode_id}/beats/{beat_id}/forks",
+        response_model=VisualForkProposeResponse,
+    )
+    def propose_beat_visual_forks(
+        episode_id: str,
+        beat_id: str,
+        req: VisualForkProposeRequest | None = None,
+    ) -> VisualForkProposeResponse:
+        try:
+            count = req.count if req is not None else 2
+            return state.visual_factory.propose_visual_forks(episode_id, beat_id, count=count)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post(
+        "/visual/episodes/{episode_id}/beats/{beat_id}/upload",
+        response_model=BeatVisualRenderResponse,
+    )
+    def upload_beat_user_footage(
+        episode_id: str,
+        beat_id: str,
+        req: UserFootageUploadRequest,
+    ) -> BeatVisualRenderResponse:
+        try:
+            res = state.visual_factory.upload_user_footage_for_beat(episode_id, beat_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    res.episode_detail.current_revision,
+                    res.episode_detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                res = res.model_copy(
+                    update={
+                        "episode_detail": EpisodeDetailResponse(
+                            episode=res.episode_detail.episode,
+                            current_revision=synced_rev,
+                            revisions=revs,
+                        )
+                    }
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        state.emit(
+            "beat_user_footage_uploaded",
+            {
+                "episode_id": episode_id,
+                "beat_id": beat_id,
+                "cas_sha256": res.outcome.cas_sha256[:16],
+                "fps": res.outcome.fps,
+            },
+        )
+        return res
+
+    @router.get("/visual/cas/{sha256}")
+    def stream_cas_visual_mp4(sha256: str, request: Request) -> Response:
+        """Serve content-addressed 1080x1920@30fps H.264 MP4 with HTTP Byte-Range scrubbing support."""
+        try:
+            mp4_path: Path = state.visual_factory.get_cas_video_path(sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        file_size = mp4_path.stat().st_size
+        range_header = request.headers.get("range")
+        base_headers = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=31536000, immutable",
+        }
+
+        if range_header and range_header.strip().lower().startswith("bytes="):
+            spec = range_header.strip()[6:].split(",", 1)[0].strip()
+            if "-" in spec:
+                raw_start, raw_end = spec.split("-", 1)
+                try:
+                    if raw_start == "":
+                        suffix_len = int(raw_end)
+                        start = max(0, file_size - suffix_len)
+                        end = file_size - 1
+                    else:
+                        start = int(raw_start)
+                        end = int(raw_end) if raw_end else (file_size - 1)
+                except ValueError as exc:
+                    raise HTTPException(status_code=416, detail="Invalid Range header") from exc
+
+                if start < 0 or start >= file_size or end < start:
+                    return Response(
+                        status_code=416,
+                        headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                    )
+                end = min(end, file_size - 1)
+                length = end - start + 1
+                with mp4_path.open("rb") as fh:
+                    fh.seek(start)
+                    chunk = fh.read(length)
+                return Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type="video/mp4",
+                    headers={
+                        **base_headers,
+                        "Content-Range": f"bytes {start}-{end}/{file_size}",
+                        "Content-Length": str(len(chunk)),
+                    },
+                )
+
+        return Response(
+            content=mp4_path.read_bytes(),
+            status_code=200,
+            media_type="video/mp4",
+            headers={**base_headers, "Content-Length": str(file_size)},
+        )
+
+    @router.get("/visual/cas/{sha256}/thumb")
+    def serve_cas_visual_thumbnail(sha256: str) -> Response:
+        """Serve content-addressed 540x960 WebP keyframe thumbnail for a shot visual clip."""
+        try:
+            thumb_path: Path = state.visual_factory.get_cas_thumb_path(sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        raw = thumb_path.read_bytes()
+        return Response(
+            content=raw,
+            status_code=200,
+            media_type="image/webp",
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "Content-Length": str(len(raw)),
+            },
         )
 
     # ---- Vault (Voice Personas, Style DNA, Traceable Case Library) ----
