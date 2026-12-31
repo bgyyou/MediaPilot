@@ -234,6 +234,30 @@ class BeatUpdateRequest(BaseModel):
     note: str | None = Field(default=None, max_length=200)
 
 
+class BeatCreateRequest(BaseModel):
+    after_beat_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Insert after this beat_id; '__start__' inserts at scene 01; None appends at tail.",
+    )
+    spoken_text: str = Field(..., min_length=1, max_length=600)
+    pause_cues: list[PauseCue] = Field(
+        default_factory=lambda: [PauseCue(kind="PAUSE", seconds=0.4, position="after")]
+    )
+    voice_mood: str = Field(default="平实算账", max_length=40)
+    visual_directive: str = Field(
+        default="暖黑留白配象牙白衬线主标题，聚焦真实业务单据细节。",
+        max_length=300,
+    )
+    source_evidence: str = Field(default="现场单据与台账核对记录", max_length=200)
+    note: str | None = Field(default=None, max_length=200)
+
+
+class BeatsReorderRequest(BaseModel):
+    beat_ids: list[str] = Field(..., min_length=1)
+    note: str | None = Field(default=None, max_length=200)
+
+
 class RollbackRequest(BaseModel):
     target_rev: int = Field(..., ge=1)
     beat_id: str | None = Field(

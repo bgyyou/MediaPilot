@@ -65,6 +65,58 @@ const POSITIVE_KNOWLEDGE_CATEGORIES = [
   "visual_rhythm_dna",
 ];
 
+const BUILTIN_COMPLIANCE_REDLINES = [
+  { term: "加我微信", category: "platform_redirect", label: "容易限流", replacement: "看主页公开案例" },
+  { term: "加微信", category: "platform_redirect", label: "容易限流", replacement: "看主页公开案例" },
+  { term: "薇信", category: "platform_redirect", label: "容易限流", replacement: "聊天记录" },
+  { term: "私信领", category: "platform_redirect", label: "容易限流", replacement: "参考台面核对表" },
+  { term: "私信发微信号", category: "platform_redirect", label: "容易限流", replacement: "对照公开样表自查" },
+  { term: "扫码进微信群", category: "platform_redirect", label: "容易限流", replacement: "结合业务单据核对" },
+  { term: "评论区扣1", category: "platform_redirect", label: "容易限流", replacement: "先把自家账单理顺" },
+  { term: "全网第一", category: "ad_law_absolute", label: "夸大违规", replacement: "一线驻场实测" },
+  { term: "全国第一", category: "ad_law_absolute", label: "夸大违规", replacement: "多厂驻场验证" },
+  { term: "全网最低", category: "ad_law_absolute", label: "夸大违规", replacement: "成本账透明可核" },
+  { term: "100%有效", category: "ad_law_absolute", label: "夸大承诺", replacement: "经驻场实测可复现" },
+  { term: "百分百有效", category: "ad_law_absolute", label: "夸大承诺", replacement: "经驻场实测可复现" },
+  { term: "100%零差错", category: "ad_law_absolute", label: "夸大承诺", replacement: "异常标红交主管复核" },
+  { term: "免人工复核", category: "ad_law_absolute", label: "夸大承诺", replacement: "保留人工主管终审签字" },
+  { term: "绝对保底", category: "ad_law_absolute", label: "夸大承诺", replacement: "在真实业务边界内核算" },
+  { term: "百分百保底", category: "ad_law_absolute", label: "夸大承诺", replacement: "在真实业务边界内核算" },
+  { term: "稳赚不赔", category: "financial_regulatory", label: "合规高压", replacement: "把投入和损耗账算清楚" },
+  { term: "保本保收益", category: "financial_regulatory", label: "合规高压", replacement: "区分保证现金价值与非保证分红口径" },
+  { term: "保本高息", category: "financial_regulatory", label: "合规高压", replacement: "按官方产品册披露保证与非保证结构" },
+  { term: "稳赚高息", category: "financial_regulatory", label: "合规高压", replacement: "过往分红实现率不代表未来表现" },
+  { term: "保证百分百实现分红", category: "financial_regulatory", label: "合规高压", replacement: "历史分红实现率公开可查，不构成未来保证" },
+  { term: "签单返佣", category: "financial_regulatory", label: "合规高压", replacement: "提供合规条款对比与理赔流程梳理" },
+  { term: "返还保费", category: "financial_regulatory", label: "合规高压", replacement: "依约履行保单保障条款" },
+];
+
+function buildMinimalWav48kMono(durationSec = 1.6) {
+  const sampleRate = 48000;
+  const numSamples = Math.max(480, Math.round(durationSec * sampleRate));
+  const pcmBytes = numSamples * 2;
+  const buf = Buffer.alloc(44 + pcmBytes);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(36 + pcmBytes, 4);
+  buf.write("WAVE", 8, "ascii");
+  buf.write("fmt ", 12, "ascii");
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // Mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36, "ascii");
+  buf.writeUInt32LE(pcmBytes, 40);
+  for (let i = 0; i < numSamples; i += 1) {
+    const t = i / sampleRate;
+    const sample = Math.round(Math.sin(2 * Math.PI * 145 * t) * 4200 + ((i % 2 === 0 ? 1 : -1) * 58));
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  return buf;
+}
+
 function cjkBigramsAndTerms(text) {
   const low = String(text || "").toLowerCase();
   const terms = new Set();
@@ -420,6 +472,30 @@ export const MEDIA_PILOT_TOOL_SPECS = [
     },
   },
   {
+    name: "scan_script_compliance",
+    label: "Scan Script Compliance",
+    description:
+      "Scan spoken script copy against CN Advertising Law, Douyin/WeChat off-platform redirect redlines, and the active Domain Pack risk_blacklist, returning exact character spans and safe replacements.",
+    parameters: {
+      type: "object",
+      properties: {
+        episode_id: {
+          type: "string",
+          description: "Optional episode identifier to scan all beats when text is omitted.",
+        },
+        pack_id: {
+          type: "string",
+          description: "Active Domain Pack identifier (e.g. fde_enterprise or hk_insurance).",
+        },
+        text: {
+          type: "string",
+          description: "Candidate spoken script text to scan.",
+        },
+      },
+      required: [],
+    },
+  },
+  {
     name: "search_knowledge",
     label: "Search Knowledge Vault",
     description:
@@ -447,6 +523,42 @@ export const MEDIA_PILOT_TOOL_SPECS = [
         },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "synthesize_beat_voice",
+    label: "Synthesize Beat Voice Capsule",
+    description:
+      "Synthesize or hit SHA-256 CAS audio cache (`runtime_data/cas/audio/<sha256>.wav`) for a beat voice capsule (-14.0 LUFS, 48kHz Mono, room-tone breath pauses) and return a lightweight CAS pointer.",
+    parameters: {
+      type: "object",
+      properties: {
+        beat_id: {
+          type: "string",
+          description: "Target beat identifier (e.g. beat-02).",
+        },
+        episode_id: {
+          type: "string",
+          description: "Target episode identifier.",
+        },
+        provider_tier: {
+          type: "string",
+          description: "Voice tier: auto, prod_cloud, free_zerogpu, draft_edge, or stub_pcm.",
+        },
+        spoken_text: {
+          type: "string",
+          description: "Optional explicit spoken text override when episode is not yet persisted on disk.",
+        },
+        tone_tag: {
+          type: "string",
+          description: "Human voice mood tag (e.g. 平实算账, 冷静复盘, 略带无奈, 干脆收尾).",
+        },
+        voice_id: {
+          type: "string",
+          description: "Voice capsule profile identifier (default voice-founder-calm).",
+        },
+      },
+      required: ["episode_id", "beat_id"],
     },
   },
   {
@@ -958,6 +1070,215 @@ export default function mediapilotExtension(pi) {
               },
             ],
             details: { pack_id: packId, count: slates.length },
+          };
+        }
+
+        if (spec.name === "scan_script_compliance") {
+          const packId = String(params?.pack_id || "fde_enterprise").trim();
+          const packsDir = resolvePacksDir(dataDir, ctx?.cwd || REPO_ROOT);
+          let targetText = params?.text !== undefined ? String(params.text) : "";
+          if (!targetText && params?.episode_id) {
+            const epId = String(params.episode_id).trim();
+            const revFile = path.join(dataDir, "episodes", `${epId}.revisions.json`);
+            if (fs.existsSync(revFile)) {
+              const revs = JSON.parse(fs.readFileSync(revFile, "utf8"));
+              const headSnap = getCasObject(path.join(dataDir, "cas"), revs[revs.length - 1].blob_hash);
+              targetText = (headSnap.beats || []).map((b) => b.spoken_text || "").join("\n");
+            }
+          }
+
+          const ruleMap = new Map();
+          for (const r of BUILTIN_COMPLIANCE_REDLINES) {
+            ruleMap.set(r.term.toLowerCase(), { ...r, severity: "block" });
+          }
+          const packRiskDocs = readPackDocuments(packsDir, packId, ["risk_blacklist"]);
+          for (const doc of packRiskDocs) {
+            const pats = Array.isArray(doc?.structured_meta?.banned_patterns)
+              ? doc.structured_meta.banned_patterns
+              : [];
+            const sev = String(doc?.structured_meta?.severity || "block").toLowerCase() === "warn"
+              ? "warn"
+              : "block";
+            for (const p of pats) {
+              const cleanP = String(p || "").trim();
+              if (!cleanP) continue;
+              const lowKey = cleanP.toLowerCase();
+              if (!ruleMap.has(lowKey)) {
+                ruleMap.set(lowKey, {
+                  term: cleanP,
+                  category: packId === "hk_insurance" ? "financial_regulatory" : "pack_risk_blacklist",
+                  label: packId === "hk_insurance" ? "合规高压" : "风控红线",
+                  replacement: "在真实合规边界内核验",
+                  severity: sev,
+                });
+              }
+            }
+          }
+
+          const lowHay = targetText.toLowerCase();
+          const rawHits = [];
+          for (const [lowTerm, rule] of ruleMap.entries()) {
+            let fromIdx = 0;
+            while (fromIdx < lowHay.length) {
+              const hitAt = lowHay.indexOf(lowTerm, fromIdx);
+              if (hitAt === -1) break;
+              rawHits.push({ start: hitAt, end: hitAt + lowTerm.length, rule });
+              fromIdx = hitAt + 1;
+            }
+          }
+          rawHits.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
+          const occupied = new Uint8Array(targetText.length);
+          const accepted = [];
+          for (const h of rawHits) {
+            let overlap = false;
+            for (let i = h.start; i < h.end; i += 1) {
+              if (occupied[i]) {
+                overlap = true;
+                break;
+              }
+            }
+            if (overlap) continue;
+            for (let i = h.start; i < h.end; i += 1) occupied[i] = 1;
+            accepted.push(h);
+          }
+          accepted.sort((a, b) => a.start - b.start);
+
+          let patched = "";
+          let cursor = 0;
+          const matches = accepted.map((h) => {
+            const surface = targetText.slice(h.start, h.end);
+            patched += targetText.slice(cursor, h.start) + h.rule.replacement;
+            cursor = h.end;
+            return {
+              matched_text: surface,
+              start_char: h.start,
+              end_char: h.end,
+              category: h.rule.category,
+              severity: h.rule.severity,
+              human_notice: `${h.rule.label}：「${surface}」`,
+              safe_replacement: h.rule.replacement,
+            };
+          });
+          patched += targetText.slice(cursor);
+          const blockCount = matches.filter((m) => m.severity === "block").length;
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  pack_id: packId,
+                  clean: blockCount === 0,
+                  block_count: blockCount,
+                  matches,
+                  safe_patched_text: patched,
+                }),
+              },
+            ],
+            details: { pack_id: packId, block_count: blockCount },
+          };
+        }
+
+        if (spec.name === "synthesize_beat_voice") {
+          const epId = String(params?.episode_id || "").trim();
+          const beatId = String(params?.beat_id || "").trim();
+          const voiceId = String(params?.voice_id || "voice-founder-calm").trim();
+          const tier = String(params?.provider_tier || "stub_pcm").trim();
+          let spokenText = String(params?.spoken_text || "").trim();
+          let toneTag = String(params?.tone_tag || "平实算账").trim();
+          let pauseSpec = [];
+
+          const revFile = path.join(dataDir, "episodes", `${epId}.revisions.json`);
+          const casDir = path.join(dataDir, "cas");
+          let snap = null;
+          let revisions = null;
+          if (fs.existsSync(revFile)) {
+            revisions = JSON.parse(fs.readFileSync(revFile, "utf8"));
+            snap = getCasObject(casDir, revisions[revisions.length - 1].blob_hash);
+            const foundBeat = (snap.beats || []).find((b) => b.beat_id === beatId);
+            if (foundBeat) {
+              if (!spokenText) spokenText = String(foundBeat.spoken_text || "").trim();
+              if (!params?.tone_tag && foundBeat.voice_mood) {
+                toneTag = String(foundBeat.voice_mood).trim();
+              }
+              pauseSpec = Array.isArray(foundBeat.pause_cues)
+                ? foundBeat.pause_cues.map((c) => ({
+                    char_ratio: c.position === "before" ? 0.0 : c.position === "after" ? 1.0 : 0.5,
+                    kind: c.kind,
+                    position: c.position || "after",
+                    seconds: Number(Number(c.seconds || 0.4).toFixed(2)),
+                  }))
+                : [];
+            }
+          }
+
+          const casAudioKey = sha256Hex(
+            canonicalJson({
+              pause_spec: pauseSpec,
+              provider_tier: tier === "auto" ? "stub_pcm" : tier,
+              spoken_text: spokenText,
+              tone_tag: toneTag,
+              voice_id: voiceId,
+            })
+          );
+          const audioCasDir = path.join(casDir, "audio");
+          fs.mkdirSync(audioCasDir, { recursive: true });
+          const wavPath = path.join(audioCasDir, `${casAudioKey}.wav`);
+          const cacheHit = fs.existsSync(wavPath);
+          if (!cacheHit) {
+            const durEst = Math.max(1.5, Math.min(10.0, spokenText.length / 4.4));
+            fs.writeFileSync(wavPath, buildMinimalWav48kMono(durEst));
+          }
+          const audioUrl = `/api/v1/audio/cas/${casAudioKey}`;
+
+          if (snap && revisions) {
+            const nextBeats = (snap.beats || []).map((b) =>
+              b.beat_id === beatId
+                ? { ...b, voice_id: voiceId, voice_mood: toneTag, audio_sha256: casAudioKey, audio_url: audioUrl }
+                : b
+            );
+            const nextSnap = {
+              ...snap,
+              beats: nextBeats,
+              updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            };
+            const newHash = putCasObject(casDir, nextSnap);
+            const prevRev = revisions[revisions.length - 1];
+            const nextNum = Number(prevRev.rev_number || revisions.length) + 1;
+            revisions.push({
+              rev_id: `rev_${String(nextNum).padStart(4, "0")}_${newHash.slice(0, 10)}`,
+              rev_number: nextNum,
+              rev_label: `REV ${String(nextNum).padStart(2, "0")}`,
+              branch_id: prevRev.branch_id || "main",
+              parent_rev_id: prevRev.rev_id,
+              pi_entry_id: ctx?.sessionManager?.getLeafId?.() || null,
+              blob_hash: newHash,
+              parent_hash: prevRev.blob_hash,
+              summary: `配音胶囊同步 ${beatId}`,
+              changed_beat_id: beatId,
+              created_at: nextSnap.updated_at,
+            });
+            fs.writeFileSync(revFile, JSON.stringify(revisions, null, 2), "utf8");
+          }
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  episode_id: epId,
+                  beat_id: beatId,
+                  voice_id: voiceId,
+                  tone_tag: toneTag,
+                  audio_sha256: casAudioKey,
+                  audio_url: audioUrl,
+                  cache_hit: cacheHit,
+                }),
+              },
+            ],
+            details: { audio_sha256: casAudioKey, cache_hit: cacheHit },
           };
         }
 

@@ -6,14 +6,34 @@ import asyncio
 import json
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agents.director import PilotDirector
 from app.agents.specialists import SPECIALIST_REGISTRY
+from app.audio.voice_engine import (
+    BeatSynthesisResponse,
+    BeatSynthesizeRequest,
+    EpisodeSynthesisResponse,
+    EpisodeSynthesizeAllRequest,
+    VoiceCapsuleEngine,
+    VoiceEnrollRequest,
+    VoiceProfile,
+)
+from app.compliance.plain_rewriter import (
+    BossPlainSpeechRewriter,
+    ScriptRewriteRequest,
+    ScriptRewriteResponse,
+)
+from app.compliance.redline_scanner import (
+    ComplianceScanRequest,
+    ComplianceScanResponse,
+    RedlineScanner,
+)
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
 from app.knowledge.domain_pack import (
@@ -51,6 +71,8 @@ from app.trends.adapters import (
     TrendItem,
 )
 from app.schemas import (
+    BeatCreateRequest,
+    BeatsReorderRequest,
     BeatUpdateRequest,
     DirectorTurnRequest,
     EpisodeDetailResponse,
@@ -104,6 +126,9 @@ class StudioState:
     vault_index: KnowledgeVaultIndex
     trend_registry: TrendAdapterRegistry
     topic_generator: TopicSlateGenerator
+    redline_scanner: RedlineScanner
+    plain_rewriter: BossPlainSpeechRewriter
+    voice_engine: VoiceCapsuleEngine
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
     def emit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -566,6 +591,66 @@ def create_router(state: StudioState) -> APIRouter:
         )
         return detail
 
+    @router.post("/episodes/{episode_id}/beats", response_model=EpisodeDetailResponse)
+    def add_episode_beat(
+        episode_id: str,
+        req: BeatCreateRequest,
+    ) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.add_beat(episode_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                rev = state.pi_bridge.sync_external_commit(episode_id, rev, episode)
+                _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log(rev.rev_label, f"{episode_id} · {rev.summary}")
+        state.emit(
+            "beat_added",
+            {"episode_id": episode_id, "beat_id": rev.changed_beat_id, "rev": rev.rev_label},
+        )
+        return EpisodeDetailResponse(episode=episode, current_revision=rev, revisions=revisions)
+
+    @router.delete("/episodes/{episode_id}/beats/{beat_id}", response_model=EpisodeDetailResponse)
+    def delete_episode_beat(episode_id: str, beat_id: str) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.delete_beat(episode_id, beat_id)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                rev = state.pi_bridge.sync_external_commit(episode_id, rev, episode)
+                _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log(rev.rev_label, f"{episode_id} · {rev.summary}")
+        state.emit(
+            "beat_deleted",
+            {"episode_id": episode_id, "beat_id": beat_id, "rev": rev.rev_label},
+        )
+        return EpisodeDetailResponse(episode=episode, current_revision=rev, revisions=revisions)
+
+    @router.post("/episodes/{episode_id}/beats-reorder", response_model=EpisodeDetailResponse)
+    def reorder_episode_beats(
+        episode_id: str,
+        req: BeatsReorderRequest,
+    ) -> EpisodeDetailResponse:
+        try:
+            episode, rev, revisions = state.dag.reorder_beats(episode_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                rev = state.pi_bridge.sync_external_commit(episode_id, rev, episode)
+                _, revisions = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.memory.append_flight_log(rev.rev_label, f"{episode_id} · {rev.summary}")
+        state.emit(
+            "beats_reordered",
+            {"episode_id": episode_id, "beat_ids": req.beat_ids, "rev": rev.rev_label},
+        )
+        return EpisodeDetailResponse(episode=episode, current_revision=rev, revisions=revisions)
+
     @router.post("/episodes/{episode_id}/beats/{beat_id}", response_model=EpisodeDetailResponse)
     def update_beat(
         episode_id: str,
@@ -657,10 +742,227 @@ def create_router(state: StudioState) -> APIRouter:
         )
         return artifact
 
+    # ---- Stage 3: Redline Compliance Scan, Boss Plain-Speech Rewrite & Voice Capsules ----
+    @router.post("/scripts/compliance-scan", response_model=ComplianceScanResponse)
+    def scan_script_compliance(req: ComplianceScanRequest) -> ComplianceScanResponse:
+        try:
+            if req.episode_id and req.text is None:
+                episode, _ = state.dag.get_episode(req.episode_id)
+                return state.redline_scanner.scan_beats(episode.beats, pack_id=req.pack_id)
+            return state.redline_scanner.scan_text(req.text or "", pack_id=req.pack_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/scripts/rewrite", response_model=ScriptRewriteResponse)
+    def rewrite_script_plain_speech(req: ScriptRewriteRequest) -> ScriptRewriteResponse:
+        try:
+            res = state.plain_rewriter.rewrite(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "script_rewritten",
+            {
+                "pack_id": res.pack_id,
+                "mode_used": res.mode_used,
+                "redlines_cleared": max(0, len(res.redlines_before) - len(res.redlines_after)),
+            },
+        )
+        return res
+
+    @router.get("/voices", response_model=list[VoiceProfile])
+    def list_voice_profiles() -> list[VoiceProfile]:
+        return state.voice_engine.list_voices()
+
+    @router.post("/voices/enroll", response_model=VoiceProfile)
+    def enroll_voice_profile(req: VoiceEnrollRequest) -> VoiceProfile:
+        try:
+            profile = state.voice_engine.enroll_voice(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        state.emit(
+            "voice_enrolled",
+            {
+                "voice_id": profile.voice_id,
+                "display_name": profile.display_name,
+                "provider": profile.provider,
+                "duration_sec": profile.sample_duration_sec,
+            },
+        )
+        return profile
+
+    @router.post(
+        "/episodes/{episode_id}/beats/{beat_id}/synthesize",
+        response_model=BeatSynthesisResponse,
+    )
+    def synthesize_episode_beat(
+        episode_id: str,
+        beat_id: str,
+        req: BeatSynthesizeRequest,
+    ) -> BeatSynthesisResponse:
+        try:
+            res = state.voice_engine.synthesize_beat(episode_id, beat_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    res.episode_detail.current_revision,
+                    res.episode_detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                res = res.model_copy(
+                    update={
+                        "episode_detail": EpisodeDetailResponse(
+                            episode=res.episode_detail.episode,
+                            current_revision=synced_rev,
+                            revisions=revs,
+                        )
+                    }
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        state.emit(
+            "beat_voice_synthesized",
+            {
+                "episode_id": episode_id,
+                "beat_id": beat_id,
+                "voice_id": req.voice_id,
+                "cache_hit": res.outcome.cache_hit,
+                "audio_sha256": res.outcome.audio_sha256[:16],
+                "lufs": res.outcome.loudness.integrated_lufs,
+            },
+        )
+        return res
+
+    @router.post(
+        "/episodes/{episode_id}/synthesize-all",
+        response_model=EpisodeSynthesisResponse,
+    )
+    def synthesize_all_episode_beats(
+        episode_id: str,
+        req: EpisodeSynthesizeAllRequest,
+    ) -> EpisodeSynthesisResponse:
+        try:
+            res = state.voice_engine.synthesize_episode(episode_id, req)
+            if state.pi_bridge.bridge_kind == "pi_rpc":
+                synced_rev = state.pi_bridge.sync_external_commit(
+                    episode_id,
+                    res.episode_detail.current_revision,
+                    res.episode_detail.episode,
+                )
+                _, revs = state.dag.get_episode(episode_id)
+                res = res.model_copy(
+                    update={
+                        "episode_detail": EpisodeDetailResponse(
+                            episode=res.episode_detail.episode,
+                            current_revision=synced_rev,
+                            revisions=revs,
+                        )
+                    }
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        state.emit(
+            "episode_voice_synthesized",
+            {
+                "episode_id": episode_id,
+                "voice_id": req.voice_id,
+                "cache_hits": res.cache_hits,
+                "synthesized_count": res.synthesized_count,
+                "total_duration_sec": res.total_duration_sec,
+            },
+        )
+        return res
+
+    @router.get("/audio/cas/{sha256}")
+    def stream_cas_audio_wav(sha256: str, request: Request) -> Response:
+        """Serve content-addressed 48kHz Mono WAV with HTTP Byte-Range support for HTML5 `<audio>`."""
+        try:
+            wav_path: Path = state.voice_engine.get_cas_wav_path(sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        file_size = wav_path.stat().st_size
+        range_header = request.headers.get("range")
+        base_headers = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=31536000, immutable",
+        }
+
+        if range_header and range_header.strip().lower().startswith("bytes="):
+            spec = range_header.strip()[6:].split(",", 1)[0].strip()
+            if "-" in spec:
+                raw_start, raw_end = spec.split("-", 1)
+                try:
+                    if raw_start == "":
+                        suffix_len = int(raw_end)
+                        start = max(0, file_size - suffix_len)
+                        end = file_size - 1
+                    else:
+                        start = int(raw_start)
+                        end = int(raw_end) if raw_end else (file_size - 1)
+                except ValueError as exc:
+                    raise HTTPException(status_code=416, detail="Invalid Range header") from exc
+
+                if start < 0 or start >= file_size or end < start:
+                    return Response(
+                        status_code=416,
+                        headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                    )
+                end = min(end, file_size - 1)
+                length = end - start + 1
+                with wav_path.open("rb") as fh:
+                    fh.seek(start)
+                    chunk = fh.read(length)
+                return Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type="audio/wav",
+                    headers={
+                        **base_headers,
+                        "Content-Range": f"bytes {start}-{end}/{file_size}",
+                        "Content-Length": str(len(chunk)),
+                    },
+                )
+
+        raw_all = wav_path.read_bytes()
+        return Response(
+            content=raw_all,
+            status_code=200,
+            media_type="audio/wav",
+            headers={**base_headers, "Content-Length": str(file_size)},
+        )
+
     # ---- Vault (Voice Personas, Style DNA, Traceable Case Library) ----
     @router.get("/vault", response_model=VaultResponse)
     def get_vault() -> VaultResponse:
-        return _build_vault(state.settings)
+        base_vault = _build_vault(state.settings)
+        live_personas = [
+            VaultVoicePersona(
+                persona_id=vp.voice_id,
+                name=vp.display_name,
+                cadence=vp.cadence_label,
+                provider=vp.provider,
+                sample_quote=vp.sample_quote,
+                lufs_profile="-14.0 LUFS · 48kHz MONO",
+            )
+            for vp in state.voice_engine.list_voices()
+        ]
+        return base_vault.model_copy(update={"voice_personas": live_personas or base_vault.voice_personas})
 
     # ---- Safe Runtime Diagnostics (Developer Drawer only; zero secrets exposed) ----
     @router.get("/runtime/status")
