@@ -10,11 +10,11 @@ Implements MediaPilot Stage 4 R2 High-Energy Motion Architecture:
        Headline slam + `#FFE548` marker sweep -> 3 realistic document cards flying in from alternating
        angles -> dynamic `-48 箱` counter -> heavy vermilion ink seal SLAM with 4px camera shake & burst.
      - `bright_bar_race_vs_split` (legacy alias `depth_parallax_receipt_reveal`):
-       High-contrast commercial whiteboard split -> `42 分钟` manual bar race + red X sketchout slash ->
-       `VS` pop -> `3 分钟` AI bar + hand-drawn SVG red marker circle (`stroke-dashoffset`) + `14× 提速` badge.
+       High-contrast commercial whiteboard split -> beat-derived manual duration bar race + red X sketchout slash ->
+       `VS` pop -> beat-derived automated duration bar + hand-drawn SVG red marker circle + auto-computed speedup badge.
      - `bright_roi_kinetic_punch` (legacy alias `kinetic_proof_verdict_slate`):
-       Moving 3D perspective blueprint grid + rhythmic beat-grid poster slams (`01 封柜之前` / `02 隐形损耗` /
-       `03 账平发船`) across 3 distinct motion axes + SVG scribble underline & camera push.
+       Moving 3D perspective blueprint grid + rhythmic beat-grid poster slams (beat-derived `STEP 01 / STEP 02 / VERDICT` copy)
+       across 3 distinct motion axes + SVG scribble underline & camera push.
   3. Selective Core Keyword/Number Dynamic Captions (`#caption-band` in Douyin safe zone):
      - Preserves natural, unbroken Chinese sentences in calm charcoal ink and highlights ONLY 1–2
        high-impact focus keywords/numbers per clause (`#FFE548` marker or `#E53924` vermilion pop).
@@ -82,7 +82,7 @@ HYPERFRAMES_TEMPLATES_CATALOG: tuple[dict[str, str], ...] = (
         "template_id": "bright_bar_race_vs_split",
         "title": "商业白板 · 效率爆速对比红圈",
         "blueprint_family": "bar-race-split + sketchout-slash + svg-hand-circle",
-        "description": "极简冷白柔光画布分屏：人工 42 分钟红叉划除 vs 自动核对 3 分钟柱状飙升 + SVG 手绘红圈与 14× 提速徽章。",
+        "description": "极简冷白柔光画布分屏：按当前 Beat 动态解析耗时与倍率，旧方式红叉划除 vs 新方式柱状飙升 + SVG 手绘红圈与倍率徽章。",
         "default_backdrop": "bright_whiteboard_analytics_grid",
     },
     {
@@ -415,6 +415,316 @@ def build_karaoke_caption_schedule(
     return schedule
 
 
+_FOREIGN_TRADE_KEYWORDS: tuple[str, ...] = (
+    "装柜",
+    "封柜",
+    "发船",
+    "高柜",
+    "柜",
+    "装箱单",
+    "货代",
+    "水单",
+    "码头",
+    "到港",
+    "外贸",
+    "批发",
+    "两板货",
+    "核单",
+    "划单",
+    "杂费",
+    "白干",
+    "白跑",
+)
+
+_CN_DIGITS: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_DURATION_MENTION_RE = re.compile(
+    r"(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千]+)\s*(小时|分钟|秒钟|秒)"
+)
+_UNIT_TO_MINUTES: dict[str, float] = {
+    "小时": 60.0,
+    "分钟": 1.0,
+    "秒钟": 1.0 / 60.0,
+    "秒": 1.0 / 60.0,
+}
+
+
+def _parse_count_token(token: str) -> float | None:
+    """Parse an Arabic or simple Chinese numeral token (e.g. `3`, `三`, `四十`) into a float."""
+    tok = token.strip()
+    if not tok:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+        return float(tok)
+    units = {"十": 10, "百": 100, "千": 1000}
+    if any(ch not in _CN_DIGITS and ch not in units for ch in tok):
+        return None
+    section = 0
+    num = 0
+    for ch in tok:
+        if ch in _CN_DIGITS:
+            num = _CN_DIGITS[ch]
+        else:
+            unit = units[ch]
+            if num == 0:
+                num = 1
+            section += num * unit
+            num = 0
+    return float(section + num)
+
+
+def _extract_duration_mentions(text: str) -> list[tuple[float, str, float]]:
+    """Return `(value, unit_label, minutes)` for every time span mentioned in `text`."""
+    found: list[tuple[float, str, float]] = []
+    for m in _DURATION_MENTION_RE.finditer(text or ""):
+        val = _parse_count_token(m.group(1))
+        if val is None:
+            continue
+        unit = m.group(2)
+        label = "秒" if unit == "秒钟" else unit
+        found.append((val, label, val * _UNIT_TO_MINUTES[unit]))
+    return found
+
+
+def _fmt_duration_mention(mention: tuple[float, str, float]) -> str:
+    val, unit, _minutes = mention
+    num_txt = str(int(val)) if float(val).is_integer() else f"{val:g}"
+    return f"{num_txt} {unit}"
+
+
+@dataclass(frozen=True)
+class HyperFramesBeatCopy:
+    """Per-beat dynamic on-screen copy resolved from the current Beat text (zero hardcoded 外贸 fallback)."""
+
+    is_foreign_trade: bool
+    is_ai_theme: bool
+    old_num: int | None
+    old_unit: str
+    new_num: int | None
+    new_unit: str
+    old_display: str
+    new_display: str
+    speedup_badge: str
+    old_card_label: str
+    new_card_label: str
+    old_note: str
+    new_note: str
+    step1_index: str
+    step1_prefix: str
+    step1_tag: str
+    step2_index: str
+    step2_prefix: str
+    step2_num: str
+    step2_suffix: str
+    step3_index: str
+    step3_prefix: str
+    step3_tag: str
+    stamp_top: str
+    stamp_main: str
+    doc_unit: str
+    doc_pill_1: str
+    doc_code_1: str
+    doc_title_1: str
+    doc_sub_1: str
+    doc_num_1: str
+    doc_pill_2: str
+    doc_code_2: str
+    doc_title_2: str
+    doc_sub_2: str
+    doc_num_2: str
+    doc_pill_3: str
+    doc_code_3: str
+    doc_title_3: str
+    doc_num_3: str
+
+
+def _is_foreign_trade_theme(text: str) -> bool:
+    return any(k in (text or "") for k in _FOREIGN_TRADE_KEYWORDS)
+
+
+def resolve_beat_template_copy(spec: HyperFramesBeatSpec, *, esc_evidence: str = "") -> HyperFramesBeatCopy:
+    """Resolve all template copy strictly from the current Beat.
+
+    Foreign-trade Beats (Stage 4 legacy: 装柜/水单/码头) keep the original editorial wording.
+    Every other Beat (e.g. AI Agent 3 小时 vs 3 分钟) gets dynamically computed comparison
+    numbers, speedup multiplier and three-step kinetic card copy — zero 外贸 leakage.
+    """
+    combined = " ".join(
+        p.strip()
+        for p in (spec.spoken_text, spec.headline, spec.sub_caption, spec.source_evidence)
+        if p and p.strip()
+    )
+    low = combined.lower()
+    is_foreign = _is_foreign_trade_theme(combined)
+    is_ai = (
+        any(k in low for k in ("ai", "agent", "智能体", "大模型"))
+        or any(k in combined for k in ("自动", "系统", "智能"))
+    )
+
+    if is_foreign:
+        old_display, new_display = "42 分钟", "3 分钟"
+        return HyperFramesBeatCopy(
+            is_foreign_trade=True,
+            is_ai_theme=is_ai,
+            old_num=42,
+            old_unit=" 分钟",
+            new_num=3,
+            new_unit=" 分钟",
+            old_display=old_display,
+            new_display=new_display,
+            speedup_badge="14× 效率提升",
+            old_card_label="过去 · 月底人工熬夜划单",
+            new_card_label="现在 · 装柜前自动对撞标红",
+            old_note="荧光笔逐行核对 3 张单，划漏一行白干半个月",
+            new_note=f"异常差额 100% 标红摆上台面 · {esc_evidence}",
+            step1_index="STEP 01 · 装柜动作",
+            step1_prefix="封柜之前，",
+            step1_tag="三单拉齐",
+            step2_index="STEP 02 · 利润防线",
+            step2_prefix="隐形差额",
+            step2_num="100%",
+            step2_suffix="摆上台面",
+            step3_index="VERDICT · 经营铁律",
+            step3_prefix="账平发船，",
+            step3_tag="一柜不白跑！",
+            stamp_top="装柜前自动核验拦截",
+            stamp_main="差 48 箱 · 少两板货",
+            doc_unit="箱",
+            doc_pill_1="单据 ① · 工厂手写总单",
+            doc_code_1="#402-A",
+            doc_title_1="不锈钢法兰与螺栓整柜",
+            doc_sub_1="出厂表头原始申报箱数",
+            doc_num_1="620",
+            doc_pill_2="单据 ② · 货代码头水单",
+            doc_code_2="盐田晚班",
+            doc_title_2="码头过磅实收进仓回执",
+            doc_sub_2="两板尾货转次日拼柜已扣减",
+            doc_num_2="572",
+            doc_pill_3="单据 ③ · 群聊口头改尾数",
+            doc_code_3="21:14 未同步",
+            doc_title_3="三张单据对撞检出缺口",
+            doc_num_3="-48",
+        )
+
+    mentions = _extract_duration_mentions(combined)
+    distinct_minutes = sorted({round(m[2], 4) for m in mentions if m[2] > 0})
+    old_mention: tuple[float, str, float] | None = None
+    new_mention: tuple[float, str, float] | None = None
+    if len(distinct_minutes) >= 2 and distinct_minutes[-1] > distinct_minutes[0]:
+        new_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[0])
+        old_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[-1])
+
+    old_display = _fmt_duration_mention(old_mention) if old_mention else "人工慢流程"
+    new_display = _fmt_duration_mention(new_mention) if new_mention else "自动快闭环"
+
+    speedup_badge = "效率跃升"
+    speedup_prefix = "效率"
+    if old_mention and new_mention and new_mention[2] > 0:
+        ratio = old_mention[2] / new_mention[2]
+        if ratio >= 1.5:
+            mult = int(round(ratio))
+            speedup_badge = f"{mult}× 效率提升"
+            speedup_prefix = f"{mult}× 效率提升"
+
+    if is_ai:
+        old_action = (
+            "人工熬夜录单"
+            if any(k in combined for k in ("采购", "录", "非标", "核对", "比对"))
+            else "人工重复处理"
+        )
+        new_action = "AI Agent 自动闭环"
+        doc_topic = "非标采购单" if any(k in combined for k in ("采购单", "非标", "审单")) else "业务单据"
+        step1_index = "STEP 01 · 智能解析"
+        step1_prefix = f"{doc_topic}，"
+        step1_tag = "AI 自动拆解"
+        step2_index = "STEP 02 · 异常拦截"
+        step2_prefix = "异常差价"
+        step2_suffix = "当场标红"
+        step3_index = "VERDICT · 效率结论"
+        step3_prefix = (
+            f"{old_display} 压到 {new_display}，"
+            if old_mention is not None and new_mention is not None
+            else "全流程自动闭环，"
+        )
+        step3_tag = f"{speedup_prefix}！" if "×" in speedup_badge else "效率稳稳提升！"
+    else:
+        old_action = "人工反复处理"
+        new_action = "自动流程闭环"
+        short_head = (spec.headline or spec.sub_caption or "关键动作").strip()[:10]
+        step1_index = "STEP 01 · 关键动作"
+        step1_prefix = f"{short_head}，" if short_head else "第一步，"
+        step1_tag = "一次拉齐"
+        step2_index = "STEP 02 · 核心指标"
+        step2_prefix = "关键差额"
+        step2_suffix = "摆上台面"
+        step3_index = "VERDICT · 效率结论"
+        step3_prefix = "全流程提效收口，"
+        step3_tag = f"{speedup_prefix}！" if "×" in speedup_badge else "效率稳稳提升！"
+
+    old_note = (
+        f"人工逐行核对非标采购单，熬夜硬扛 {old_display}"
+        if "采购单" in combined
+        else f"人工逐行核对与反复返工，耗时 {old_display}"
+    )
+    old_num_i = int(round(old_mention[0])) if old_mention is not None else None
+    new_num_i = int(round(new_mention[0])) if new_mention is not None else None
+
+    return HyperFramesBeatCopy(
+        is_foreign_trade=False,
+        is_ai_theme=is_ai,
+        old_num=old_num_i,
+        old_unit=f" {old_mention[1]}" if old_mention is not None else "",
+        new_num=new_num_i,
+        new_unit=f" {new_mention[1]}" if new_mention is not None else "",
+        old_display=old_display,
+        new_display=new_display,
+        speedup_badge=speedup_badge,
+        old_card_label=f"过去 · {old_action} {old_display}".strip(),
+        new_card_label=f"现在 · {new_action} {new_display}".strip(),
+        old_note=old_note,
+        new_note=f"异常差额 100% 标红摆上台面 · {esc_evidence}",
+        step1_index=step1_index,
+        step1_prefix=step1_prefix,
+        step1_tag=step1_tag,
+        step2_index=step2_index,
+        step2_prefix=step2_prefix,
+        step2_num="100%",
+        step2_suffix=step2_suffix,
+        step3_index=step3_index,
+        step3_prefix=step3_prefix,
+        step3_tag=step3_tag,
+        stamp_top="自动核验实时拦截",
+        stamp_main="差异当场标红拦截",
+        doc_unit="项",
+        doc_pill_1="单据 ① · 原始手写单",
+        doc_code_1="#A-01",
+        doc_title_1="原始录入单据明细",
+        doc_sub_1="人工填报原始记录",
+        doc_num_1="620",
+        doc_pill_2="单据 ② · 系统导出单",
+        doc_code_2="实时同步",
+        doc_title_2="系统核对明细回执",
+        doc_sub_2="差异项已自动扣减",
+        doc_num_2="572",
+        doc_pill_3="单据 ③ · 差异核对",
+        doc_code_3="实时比对",
+        doc_title_3="多源单据对撞检出差异",
+        doc_num_3="-48",
+    )
+
+
 def compute_template_sfx_timestamps(
     template_id: str | None,
     duration_sec: float,
@@ -475,6 +785,7 @@ def build_hyperframes_composition_html(
     esc_sub = html.escape(spec.sub_caption.strip()[:36] or "402 号装箱单与码头水单实时比对")
     esc_evidence = html.escape(spec.source_evidence.strip()[:36] or "402 号出厂单与码头水单记录")
     scene_str = f"{max(1, spec.scene_index):02d}"
+    beat_copy = resolve_beat_template_copy(spec, esc_evidence=esc_evidence)
 
     karaoke_sched = build_karaoke_caption_schedule(
         spec.spoken_text,
@@ -518,43 +829,43 @@ def build_hyperframes_composition_html(
         <div id="collage-arena" class="collage-arena" data-layout-allow-overflow>
           <div id="doc-card-1" class="doc-card doc-factory">
             <div class="doc-head">
-              <span class="doc-pill pill-ink">单据 ① · 工厂手写总单</span>
-              <span class="doc-code">#402-A</span>
+              <span class="doc-pill pill-ink">{html.escape(beat_copy.doc_pill_1)}</span>
+              <span class="doc-code">{html.escape(beat_copy.doc_code_1)}</span>
             </div>
             <div class="doc-body-row">
               <div>
-                <p class="doc-item-title">不锈钢法兰与螺栓整柜</p>
-                <p class="doc-item-sub">出厂表头原始申报箱数</p>
+                <p class="doc-item-title">{html.escape(beat_copy.doc_title_1)}</p>
+                <p class="doc-item-sub">{html.escape(beat_copy.doc_sub_1)}</p>
               </div>
-              <div class="doc-num-big">620<span class="doc-unit">箱</span></div>
+              <div class="doc-num-big">{html.escape(beat_copy.doc_num_1)}<span class="doc-unit">{html.escape(beat_copy.doc_unit)}</span></div>
             </div>
           </div>
 
           <div id="doc-card-2" class="doc-card doc-port">
             <div class="doc-head">
-              <span class="doc-pill pill-blue">单据 ② · 货代码头水单</span>
-              <span class="doc-code">盐田晚班</span>
+              <span class="doc-pill pill-blue">{html.escape(beat_copy.doc_pill_2)}</span>
+              <span class="doc-code">{html.escape(beat_copy.doc_code_2)}</span>
             </div>
             <div class="doc-body-row">
               <div>
-                <p class="doc-item-title">码头过磅实收进仓回执</p>
-                <p class="doc-item-sub">两板尾货转次日拼柜已扣减</p>
+                <p class="doc-item-title">{html.escape(beat_copy.doc_title_2)}</p>
+                <p class="doc-item-sub">{html.escape(beat_copy.doc_sub_2)}</p>
               </div>
-              <div class="doc-num-big text-blue">572<span class="doc-unit">箱</span></div>
+              <div class="doc-num-big text-blue">{html.escape(beat_copy.doc_num_2)}<span class="doc-unit">{html.escape(beat_copy.doc_unit)}</span></div>
             </div>
           </div>
 
           <div id="doc-card-3" class="doc-card doc-chat">
             <div class="doc-head">
-              <span class="doc-pill pill-yellow">单据 ③ · 群聊口头改尾数</span>
-              <span class="doc-code">21:14 未同步</span>
+              <span class="doc-pill pill-yellow">{html.escape(beat_copy.doc_pill_3)}</span>
+              <span class="doc-code">{html.escape(beat_copy.doc_code_3)}</span>
             </div>
             <div class="doc-body-row">
               <div>
-                <p class="doc-item-title">三张单据对撞检出缺口</p>
+                <p class="doc-item-title">{html.escape(beat_copy.doc_title_3)}</p>
                 <p class="doc-item-sub">依据：{esc_evidence}</p>
               </div>
-              <div id="slam-diff-num" class="doc-num-big text-red">-48<span class="doc-unit">箱</span></div>
+              <div id="slam-diff-num" class="doc-num-big text-red">{html.escape(beat_copy.doc_num_3)}<span class="doc-unit">{html.escape(beat_copy.doc_unit)}</span></div>
             </div>
           </div>
 
@@ -574,8 +885,8 @@ def build_hyperframes_composition_html(
                 <i style="--ang: 324deg; --len: 46px;"></i>
               </div>
               <div id="vermilion-stamp" class="vermilion-stamp" data-layout-allow-overflow>
-                <span class="stamp-top">装柜前自动核验拦截</span>
-                <span class="stamp-main">差 48 箱 · 少两板货</span>
+                <span class="stamp-top">{html.escape(beat_copy.stamp_top)}</span>
+                <span class="stamp-main">{html.escape(beat_copy.stamp_main)}</span>
               </div>
             </div>
           </div>
@@ -614,7 +925,7 @@ def build_hyperframes_composition_html(
             ease: "power3.out",
             onUpdate: () => {{
               if (diffEl) {{
-                diffEl.innerHTML = "-" + String(Math.round(diffCounter.v)) + '<span class="doc-unit">箱</span>';
+                diffEl.innerHTML = "-" + String(Math.round(diffCounter.v)) + '<span class="doc-unit">{html.escape(beat_copy.doc_unit)}</span>';
               }}
             }},
           }},
@@ -637,11 +948,26 @@ def build_hyperframes_composition_html(
         badge_t = round(min(dur - 0.55, 2.48), 2)
         drift_start = round(min(dur - 0.45, 2.65), 2)
         drift_dur = round(max(0.4, dur - drift_start), 2)
+        old_anim_js = ""
+        if beat_copy.old_num is not None and beat_copy.old_num > 0:
+            old_anim_js = (
+                "tl.fromTo(manualCounter, { v: 0 }, { v: %d, duration: 0.78, ease: 'power2.out', "
+                "onUpdate: () => { if (manualEl) manualEl.textContent = String(Math.round(manualCounter.v)) + '%s'; } }, 0.52);"
+                % (beat_copy.old_num, beat_copy.old_unit)
+            )
+        new_anim_js = ""
+        if beat_copy.new_num is not None and beat_copy.new_num > 0:
+            start_v = max(beat_copy.new_num + 22, 25)
+            new_anim_js = (
+                "tl.fromTo(aiCounter, { v: %d }, { v: %d, duration: 0.52, ease: 'power3.out', "
+                "onUpdate: () => { if (aiEl) aiEl.textContent = String(Math.max(%d, Math.round(aiCounter.v))) + '%s'; } }, 1.68);"
+                % (start_v, beat_copy.new_num, beat_copy.new_num, beat_copy.new_unit)
+            )
         midground_html = f"""
         <div id="vs-board" class="vs-board" data-layout-allow-overflow>
           <div id="old-way-card" class="vs-panel panel-old">
             <div class="panel-header">
-              <span class="doc-pill pill-muted">过去 · 月底人工熬夜划单</span>
+              <span class="doc-pill pill-muted">{html.escape(beat_copy.old_card_label)}</span>
               <span class="doc-code">01:14 AM</span>
             </div>
             <div class="race-row">
@@ -649,29 +975,29 @@ def build_hyperframes_composition_html(
                 <div id="bar-manual" class="race-fill fill-slate"></div>
               </div>
               <div class="sketchout-wrap">
-                <span id="manual-min-num" class="race-big-num">42 分钟</span>
+                <span id="manual-min-num" class="race-big-num">{html.escape(beat_copy.old_display)}</span>
                 <span class="sketchout-lines" id="old-sketchout">
                   <i class="sk-line sk-fwd"></i>
                   <i class="sk-line sk-bwd"></i>
                 </span>
               </div>
             </div>
-            <p class="panel-note">荧光笔逐行核对 3 张单，划漏一行白干半个月</p>
+            <p class="panel-note">{html.escape(beat_copy.old_note)}</p>
           </div>
 
           <div id="vs-medal" class="vs-medal">VS</div>
 
           <div id="new-way-card" class="vs-panel panel-new">
             <div class="panel-header">
-              <span class="doc-pill pill-blue">现在 · 装柜前自动对撞标红</span>
-              <span id="speedup-badge" class="speedup-badge">14× 效率飙升</span>
+              <span class="doc-pill pill-blue">{html.escape(beat_copy.new_card_label)}</span>
+              <span id="speedup-badge" class="speedup-badge">{html.escape(beat_copy.speedup_badge)}</span>
             </div>
             <div class="race-row">
               <div class="race-track track-bright">
                 <div id="bar-ai" class="race-fill fill-indigo"></div>
               </div>
               <div class="circle-target-wrap">
-                <span id="ai-min-num" class="race-big-num text-red">3 分钟</span>
+                <span id="ai-min-num" class="race-big-num text-red">{html.escape(beat_copy.new_display)}</span>
                 <svg class="hand-circle-svg" viewBox="0 0 260 110" data-layout-allow-overflow>
                   <path
                     id="hand-red-circle"
@@ -684,7 +1010,7 @@ def build_hyperframes_composition_html(
                 </svg>
               </div>
             </div>
-            <p class="panel-note">异常差额 100% 标红摆上台面 · {esc_evidence}</p>
+            <p class="panel-note">{html.escape(beat_copy.new_note)}</p>
           </div>
         </div>
         """
@@ -715,48 +1041,24 @@ def build_hyperframes_composition_html(
         tl.fromTo("#hero-title-box", {{ x: -660, opacity: 0 }}, {{ x: 0, opacity: 1, duration: 0.36, ease: "power4.out" }}, 0.04);
         tl.fromTo("#hero-hl-bar", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.40, ease: "power2.out" }}, 0.22);
 
-        // Phase 1: Old 42-min manual workflow races up then gets crossed out in red
+        // Phase 1: Old manual workflow races up then gets crossed out in red
         tl.fromTo("#old-way-card", {{ x: -740, rotation: -4, opacity: 0 }}, {{ x: 0, rotation: 0, opacity: 1, duration: 0.44, ease: "expo.out" }}, 0.42);
         tl.fromTo("#bar-manual", {{ scaleX: 0.04 }}, {{ scaleX: 0.94, duration: 0.78, ease: "power2.out" }}, 0.52);
-        tl.fromTo(
-          manualCounter,
-          {{ v: 0 }},
-          {{
-            v: 42,
-            duration: 0.78,
-            ease: "power2.out",
-            onUpdate: () => {{
-              if (manualEl) manualEl.textContent = String(Math.round(manualCounter.v)) + " 分钟";
-            }},
-          }},
-          0.52
-        );
+        {old_anim_js}
         tl.fromTo("#old-sketchout .sk-fwd", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.22, ease: "power2.out" }}, 1.28);
         tl.fromTo("#old-sketchout .sk-bwd", {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.22, ease: "power2.out" }}, 1.38);
 
-        // Phase 2: VS medal + New 3-min automated check + hand-drawn SVG red circle + 14x badge
+        // Phase 2: VS medal + automated result + hand-drawn SVG red circle + speedup badge
         tl.fromTo("#vs-medal", {{ scale: 0, rotation: -45, opacity: 0 }}, {{ scale: 1, rotation: 0, opacity: 1, duration: 0.34, ease: "back.out(1.9)" }}, 1.44);
         tl.fromTo("#new-way-card", {{ x: 740, rotation: 4, opacity: 0 }}, {{ x: 0, rotation: 0, opacity: 1, duration: 0.46, ease: "expo.out" }}, 1.56);
         tl.fromTo("#bar-ai", {{ scaleX: 0.85 }}, {{ scaleX: 0.14, duration: 0.52, ease: "power3.out" }}, 1.68);
-        tl.fromTo(
-          aiCounter,
-          {{ v: 25 }},
-          {{
-            v: 3,
-            duration: 0.52,
-            ease: "power3.out",
-            onUpdate: () => {{
-              if (aiEl) aiEl.textContent = String(Math.max(3, Math.round(aiCounter.v))) + " 分钟";
-            }},
-          }},
-          1.68
-        );
+        {new_anim_js}
         if (circlePath) {{
           tl.fromTo(circlePath, {{ strokeDashoffset: circleLen }}, {{ strokeDashoffset: 0, duration: 0.56, ease: "power2.inOut" }}, {circle_t});
         }}
         tl.fromTo("#speedup-badge", {{ scale: 0, opacity: 0 }}, {{ scale: 1, opacity: 1, duration: 0.36, ease: "back.out(1.8)" }}, {badge_t});
 
-        // Multi-phase virtual camera focus transfer (top card -> bottom 3-min hero -> continuous push)
+        // Multi-phase virtual camera focus transfer (top card -> bottom hero -> continuous push)
         tl.fromTo("#camera-world", {{ scale: 1.0, y: 0 }}, {{ scale: 1.03, y: 14, duration: 0.85, ease: "sine.inOut" }}, 0.55);
         tl.to("#camera-world", {{ scale: 1.06, y: -22, duration: 0.72, ease: "power2.inOut" }}, 1.65);
         tl.to("#camera-world", {{ scale: 1.088, y: -28, duration: {drift_dur}, ease: "none" }}, {drift_start});
@@ -773,25 +1075,25 @@ def build_hyperframes_composition_html(
         </div>
         <div id="kinetic-stack" class="kinetic-stack" data-layout-allow-overflow>
           <div id="k-card-1" class="k-poster k-poster-1">
-            <span class="k-index">STEP 01 · 装柜动作</span>
+            <span class="k-index">{html.escape(beat_copy.step1_index)}</span>
             <div class="k-big-line">
-              <span>封柜之前，</span><span class="k-yellow-tag">三单拉齐</span>
+              <span>{html.escape(beat_copy.step1_prefix)}</span><span class="k-yellow-tag">{html.escape(beat_copy.step1_tag)}</span>
             </div>
           </div>
 
           <div id="k-card-2" class="k-poster k-poster-2">
-            <span class="k-index text-blue">STEP 02 · 利润防线</span>
+            <span class="k-index text-blue">{html.escape(beat_copy.step2_index)}</span>
             <div class="k-big-line">
-              <span>隐形差额</span>
-              <span id="roi-pct-num" class="k-blue-num">100%</span>
-              <span>摆上台面</span>
+              <span>{html.escape(beat_copy.step2_prefix)}</span>
+              <span id="roi-pct-num" class="k-blue-num">{html.escape(beat_copy.step2_num)}</span>
+              <span>{html.escape(beat_copy.step2_suffix)}</span>
             </div>
           </div>
 
           <div id="k-card-3" class="k-poster k-poster-3">
-            <span class="k-index text-red">VERDICT · 经营铁律</span>
+            <span class="k-index text-red">{html.escape(beat_copy.step3_index)}</span>
             <div class="k-big-line k-verdict-line">
-              <span>账平发船，</span><span class="k-red-tag">一柜不白跑！</span>
+              <span>{html.escape(beat_copy.step3_prefix)}</span><span class="k-red-tag">{html.escape(beat_copy.step3_tag)}</span>
               <svg class="scribble-svg" viewBox="0 0 620 26" preserveAspectRatio="none">
                 <path
                   id="verdict-scribble"

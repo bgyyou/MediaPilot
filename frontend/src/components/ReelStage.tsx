@@ -166,7 +166,7 @@ export function ReelStage({
   return (
     <section
       data-testid="reel-stage"
-      className="mx-auto w-full max-w-[1240px] px-4 pb-28 pt-4 sm:px-8 sm:pt-5"
+      className="mx-auto w-full max-w-[1240px] px-4 pb-32 pt-4 sm:px-8 sm:pt-5 md:pb-24"
     >
       <div className="grid grid-cols-1 gap-7 lg:grid-cols-12 lg:items-start">
         {/* Left 6 Columns: 9:16 Delivery Monitor + Cut-Point Timeline */}

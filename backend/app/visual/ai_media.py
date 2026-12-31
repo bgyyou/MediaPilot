@@ -104,6 +104,7 @@ class AIMediaOutcome:
     model: str = ""
     prompt_summary: str = ""
     fallback_used: bool = True
+    scene_template: str = ""
 
 
 def _load_cjk_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -123,45 +124,184 @@ def build_a24_editorial_still_prompt(
     *,
     is_bright: bool = True,
     spoken_text: str = "",
+    exclude_scene_keys: Sequence[str] = (),
 ) -> str:
     """Build a semantic editorial commercial photograph prompt anchored to the beat's spoken text."""
-    combined = " ".join(p.strip() for p in (spoken_text, visual_directive, framing_label) if p and p.strip())
+    _scene_key, scene_desc, is_night = resolve_editorial_scene_template(
+        visual_directive,
+        framing_label,
+        spoken_text=spoken_text,
+        exclude_scene_keys=exclude_scene_keys,
+    )
+    return _compose_editorial_still_prompt(scene_desc, is_night=is_night, is_bright=is_bright)
+
+
+_NIGHT_LIGHTING_KEYWORDS: tuple[str, ...] = ("晚上", "熬夜", "半夜", "加班", "深夜", "凌晨", "夜里", "通宵")
+
+_NIGHT_LIGHTING_CONSTRAINT: str = (
+    "Strict NIGHTTIME indoor lighting: deep blue night sky visible outside the window, warm local desk lamp "
+    "illumination as the key light, soft warm ambient fill so the interior remains clearly visible, "
+    "absolutely NO bright daylight, NO sunny window, NO midday sunlight, NO daytime exposure"
+)
+
+_PROFIT_SCENE_KEYWORDS: tuple[str, ...] = (
+    "利润",
+    "经营",
+    "省出",
+    "效率",
+    "团队",
+    "老板",
+    "算账",
+    "月省",
+    "回报",
+    "复盘",
+    "收尾",
+    "收口",
+)
+_FACTORY_SCENE_KEYWORDS: tuple[str, ...] = ("工厂", "车间", "工人", "打样", "产线")
+_WAREHOUSE_SCENE_KEYWORDS: tuple[str, ...] = ("仓库", "装柜", "高柜", "码头", "装箱单", "货代")
+_AI_SCENE_KEYWORDS: tuple[str, ...] = ("ai", "agent", "自动", "系统", "异常", "工单", "工作台")
+
+_SCENE_TEMPLATE_DESCS: dict[str, str] = {
+    "night_paper_order_desk": (
+        "Modern Chinese enterprise office desk at night with stacked paper purchase order forms, folders, "
+        "a pen and a sleek open laptop, lit by a warm local desk lamp, large window revealing a deep blue "
+        "night city skyline, candid realistic commercial documentary scene"
+    ),
+    "night_team_office_wide": (
+        "Quiet modern office interior at night, wide shot of two procurement and finance colleagues working "
+        "overtime at tidy desks under warm desk lamps, deep blue night skyline through the window, "
+        "candid realistic commercial documentary scene"
+    ),
+    "profit_review_dashboard": (
+        "Bright modern founder studio office and tidy corporate business review room, a large clean wall "
+        "digital dashboard screen showing abstract minimal blue and white charts (unreadable blurred details), "
+        "a relaxed smiling team of two colleagues wrapping up work beside a clean desk with a closed laptop "
+        "and lush green plant by morning window blinds, ZERO paper stacks, calm prosperous commercial "
+        "editorial photography"
+    ),
+    "factory_floor_inspection": (
+        "Clean bright modern manufacturing factory floor with engineers and workers inspecting "
+        "quality samples and neatly arranged industrial parts alongside a digital tablet, "
+        "realistic commercial magazine photography"
+    ),
+    "warehouse_logistics_bay": (
+        "Sunlit modern logistics warehouse bay with neatly palletized export shipping cartons "
+        "and a clean tablet inspection station, crisp realistic commercial photography"
+    ),
+    "ai_ops_control_desk": (
+        "Sleek bright modern operations control office desk with a frameless aluminum monitor "
+        "showing abstract minimal blue and white geometric charts (unreadable blurred details), "
+        "sunlight pouring through window blinds, crisp editorial business photography"
+    ),
+    "modern_bright_workspace": "Modern bright commercial workspace editorial scene",
+}
+
+# Ordered dedup fallback chain per primary scene template: two stills in the same episode can
+# never land on the same scene template (adjacent or non-adjacent).
+_SCENE_DEDUP_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "night_paper_order_desk": (
+        "night_paper_order_desk",
+        "night_team_office_wide",
+        "ai_ops_control_desk",
+        "profit_review_dashboard",
+    ),
+    "night_team_office_wide": (
+        "night_team_office_wide",
+        "night_paper_order_desk",
+        "ai_ops_control_desk",
+        "profit_review_dashboard",
+    ),
+    "profit_review_dashboard": (
+        "profit_review_dashboard",
+        "ai_ops_control_desk",
+        "warehouse_logistics_bay",
+        "modern_bright_workspace",
+    ),
+    "factory_floor_inspection": (
+        "factory_floor_inspection",
+        "warehouse_logistics_bay",
+        "ai_ops_control_desk",
+        "modern_bright_workspace",
+    ),
+    "warehouse_logistics_bay": (
+        "warehouse_logistics_bay",
+        "factory_floor_inspection",
+        "ai_ops_control_desk",
+        "modern_bright_workspace",
+    ),
+    "ai_ops_control_desk": (
+        "ai_ops_control_desk",
+        "profit_review_dashboard",
+        "warehouse_logistics_bay",
+        "modern_bright_workspace",
+    ),
+    "modern_bright_workspace": (
+        "modern_bright_workspace",
+        "ai_ops_control_desk",
+        "warehouse_logistics_bay",
+        "factory_floor_inspection",
+    ),
+}
+
+
+def resolve_editorial_scene_template(
+    visual_directive: str,
+    framing_label: str = "",
+    *,
+    spoken_text: str = "",
+    exclude_scene_keys: Sequence[str] = (),
+) -> tuple[str, str, bool]:
+    """Route the current Beat to a concrete scene template with night/day + dedup constraints.
+
+    Returns `(scene_template_key, scene_desc, is_night)`.
+    Priority: profit/business review > night overtime > factory > warehouse > AI ops > generic.
+    """
+    combined = " ".join(
+        p.strip() for p in (spoken_text, visual_directive, framing_label) if p and p.strip()
+    )
     low = combined.lower()
+    is_night = any(k in combined for k in _NIGHT_LIGHTING_KEYWORDS)
 
-    # Semantic scene translation so Wanx generates concrete, domain-accurate photography
-    if any(k in combined for k in ("熬夜", "深夜", "凌晨", "采购单", "录单", "手工", "纸质单")):
-        scene_desc = (
-            "Modern Chinese enterprise office desk with stacked paper purchase order forms, folders, "
-            "a pen and a sleek open laptop under soft architectural desk-lamp lighting, candid realistic "
-            "commercial documentary scene"
-        )
-    elif any(k in combined for k in ("工厂", "车间", "工人", "打样", "产线")):
-        scene_desc = (
-            "Clean bright modern manufacturing factory floor with engineers and workers inspecting "
-            "quality samples and neatly arranged industrial parts alongside a digital tablet, "
-            "realistic commercial magazine photography"
-        )
-    elif any(k in combined for k in ("仓库", "装柜", "高柜", "码头", "装箱单", "货代")):
-        scene_desc = (
-            "Sunlit modern logistics warehouse bay with neatly palletized export shipping cartons "
-            "and a clean tablet inspection station, crisp realistic commercial photography"
-        )
-    elif any(k in combined for k in ("老板", "利润", "省出", "收口", "算账", "月省", "回报")):
-        scene_desc = (
-            "Bright sunlit minimalist founder studio office with warm oak desk, clean ceramic coffee cup, "
-            "neatly closed laptop and lush green plant by floor-to-ceiling window blinds, calm "
-            "prosperous commercial editorial photography"
-        )
-    elif any(k in low for k in ("ai", "agent", "自动", "系统", "异常", "工单", "工作台")):
-        scene_desc = (
-            "Sleek bright modern operations control office desk with a frameless aluminum monitor "
-            "showing abstract minimal blue and white geometric charts (unreadable blurred details), "
-            "sunlight pouring through window blinds, crisp editorial business photography"
-        )
+    if any(k in combined for k in _PROFIT_SCENE_KEYWORDS):
+        primary = "profit_review_dashboard"
+    elif is_night:
+        if any(k in combined for k in ("单", "采购", "录", "纸质", "核对", "账")):
+            primary = "night_paper_order_desk"
+        else:
+            primary = "night_team_office_wide"
+    elif any(k in combined for k in _FACTORY_SCENE_KEYWORDS):
+        primary = "factory_floor_inspection"
+    elif any(k in combined for k in _WAREHOUSE_SCENE_KEYWORDS):
+        primary = "warehouse_logistics_bay"
+    elif any(k in low for k in _AI_SCENE_KEYWORDS):
+        primary = "ai_ops_control_desk"
     else:
-        hint = _PAUSE_CLEAN_RE.sub("", visual_directive or framing_label or "modern bright workspace").strip()
-        scene_desc = f"Modern bright commercial workspace editorial scene inspired by: {hint[:120]}"
+        primary = "modern_bright_workspace"
 
+    excluded = {str(k).strip() for k in exclude_scene_keys if str(k).strip()}
+    chosen = primary
+    for cand in _SCENE_DEDUP_FALLBACKS[primary]:
+        if cand not in excluded:
+            chosen = cand
+            break
+    desc = _SCENE_TEMPLATE_DESCS[chosen]
+    if chosen == "modern_bright_workspace":
+        hint = _PAUSE_CLEAN_RE.sub("", visual_directive or framing_label or "modern bright workspace").strip()
+        desc = f"{desc} inspired by: {hint[:120]}"
+    return chosen, desc, is_night
+
+
+def _compose_editorial_still_prompt(scene_desc: str, *, is_night: bool, is_bright: bool) -> str:
+    if is_night:
+        return (
+            "Cinematic realistic commercial documentary photograph, vertical 9:16 portrait composition, "
+            "moody yet well-exposed night interior scene. "
+            f"{scene_desc}. {_NIGHT_LIGHTING_CONSTRAINT}. "
+            "Clean balanced composition, shallow depth of field, rich realistic textures, "
+            "strictly ZERO text, ZERO Chinese characters, ZERO English letters, ZERO numbers, "
+            "ZERO logos, ZERO watermarks."
+        )
     if is_bright:
         return (
             f"High-key bright sunlit commercial magazine photograph, vertical 9:16 portrait composition. "
@@ -462,6 +602,7 @@ class GeminiImageStillEngine:
         self.scratch_dir = scratch_dir
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
         self._discovered_models: list[str] | None = None
+        self._scene_history: dict[str, list[str]] = {}
 
     def _resolve_dashscope_key(self) -> str:
         # Prefer explicit DASHSCOPE_API_KEY env var if set, else Settings.effective_bailian_api_key
@@ -657,6 +798,8 @@ class GeminiImageStillEngine:
         scene_index: int = 1,
         theme_id: VideoThemeId = "editorial_bright_magazine",
         mode: Literal["auto", "live", "stub"] = "auto",
+        exclude_scene_keys: Sequence[str] = (),
+        scene_scope_id: str = "",
     ) -> AIMediaOutcome:
         t0 = time.perf_counter()
         theme = resolve_video_theme(theme_id)
@@ -669,11 +812,22 @@ class GeminiImageStillEngine:
         zoom_dir: Literal["in", "out"] = "out" if (scene_index % 2 == 0) else "in"
         discovered: list[str] = []
         live_status = "offline_or_stub"
+        scope_history = self._scene_history.get(scene_scope_id, []) if scene_scope_id else []
+        effective_excludes = list(dict.fromkeys([*exclude_scene_keys, *scope_history]))
+        scene_template_key, _scene_desc, _is_night = resolve_editorial_scene_template(
+            visual_directive,
+            framing_label,
+            spoken_text=spoken_text,
+            exclude_scene_keys=effective_excludes,
+        )
+        if scene_scope_id:
+            self._scene_history.setdefault(scene_scope_id, []).append(scene_template_key)
         prompt = build_a24_editorial_still_prompt(
             visual_directive,
             framing_label,
             is_bright=theme.is_bright,
             spoken_text=spoken_text,
+            exclude_scene_keys=effective_excludes,
         )
 
         if use_live:
@@ -709,6 +863,7 @@ class GeminiImageStillEngine:
                         model=model_used,
                         prompt_summary=_summarize_prompt(spoken_text, visual_directive, model_used),
                         fallback_used=False,
+                        scene_template=scene_template_key,
                     )
                 except Exception as exc:
                     live_status = f"wanx_err:{exc}"
@@ -747,6 +902,7 @@ class GeminiImageStillEngine:
                         model=model_used,
                         prompt_summary=_summarize_prompt(spoken_text, visual_directive, model_used),
                         fallback_used=True,
+                        scene_template=scene_template_key,
                     )
                 except Exception as exc:
                     live_status = f"{live_status}|gemini_err:{exc}"
@@ -797,6 +953,7 @@ class GeminiImageStillEngine:
             model=chosen_plate.name,
             prompt_summary=_summarize_prompt(spoken_text, visual_directive, chosen_plate.name),
             fallback_used=True,
+            scene_template=scene_template_key,
         )
 
 

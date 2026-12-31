@@ -11,6 +11,7 @@ Normalizes all 5 visual channels into content-addressed `1080×1920 @ 30fps H.26
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import re
@@ -47,7 +48,11 @@ from app.schemas import (
     VideoThemeId,
     utc_now_iso,
 )
-from app.visual.ai_media import BudgetGuardedAIVideoEngine, GeminiImageStillEngine
+from app.visual.ai_media import (
+    BudgetGuardedAIVideoEngine,
+    GeminiImageStillEngine,
+    resolve_editorial_scene_template,
+)
 from app.visual.capture_worker import (
     DEMO_LEDGER_HTML,
     CaptureWaypointPlan,
@@ -301,52 +306,60 @@ def probe_mp4_stream_metrics(
     min_2s_motion = 0.0
 
     if inspect_black_and_motion and ffmpeg_bin:
-        # 1. Black frame audit (`blackdetect=d=0.08:pix_th=0.04` catches >= 2-3 consecutive pure black frames)
-        bd_proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-nostats",
-                "-hide_banner",
-                "-i",
-                str(mp4_path),
-                "-vf",
-                "blackdetect=d=0.08:pix_th=0.04",
-                "-an",
-                "-f",
-                "null",
-                "-",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=45,
-            check=False,
-        )
+        # 1 + 2 run in parallel: black-frame audit and 10fps 90x160 gray sampling are independent reads.
+        def _run_blackdetect() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostats",
+                    "-hide_banner",
+                    "-i",
+                    str(mp4_path),
+                    "-vf",
+                    "blackdetect=d=0.08:pix_th=0.04",
+                    "-an",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                check=False,
+            )
+
+        sample_fps = 10
+
+        def _run_gray_sample() -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostats",
+                    "-hide_banner",
+                    "-i",
+                    str(mp4_path),
+                    "-vf",
+                    f"fps={sample_fps},scale=90:160,format=gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            bd_future = pool.submit(_run_blackdetect)
+            gray_future = pool.submit(_run_gray_sample)
+            bd_proc = bd_future.result()
+            gray_proc = gray_future.result()
         bd_hits = [float(x) for x in _BLACKDETECT_RE.findall(bd_proc.stderr)]
         black_segs = len(bd_hits)
         black_dur = round(sum(bd_hits), 3)
 
-        # 2. Sampled 10fps 90x160 gray rawvideo: measures mean_luma, early 0..0.6s entrance burst,
-        #    overall motion score, and minimum sliding 2.0s window motion (zero dead-zone check!).
-        sample_fps = 10
-        gray_proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-nostats",
-                "-hide_banner",
-                "-i",
-                str(mp4_path),
-                "-vf",
-                f"fps={sample_fps},scale=90:160,format=gray",
-                "-f",
-                "rawvideo",
-                "-",
-            ],
-            capture_output=True,
-            timeout=45,
-            check=False,
-        )
         frame_bytes = 90 * 160
         raw_gray = gray_proc.stdout
         num_sampled = len(raw_gray) // frame_bytes
@@ -636,6 +649,53 @@ class VisualAssetFactory:
         self.ai_video_engine = BudgetGuardedAIVideoEngine(settings, scratch_dir=self.scratch_dir / "ai_video")
         self.user_footage_normalizer = UserFootageNormalizer(scratch_dir=self.scratch_dir / "user_footage")
 
+    def _resolve_episode_sibling_scene_exclusions(
+        self,
+        beat: Beat | None,
+        episode_id: str | None = None,
+    ) -> list[str]:
+        """Collect scene-template keys already used by sibling `ai_image_still` beats in the same episode."""
+        if beat is None:
+            return []
+        episodes: list[Any] = []
+        try:
+            if episode_id:
+                target_ep, _revs = self.dag_store.get_episode(episode_id)
+                episodes = [target_ep]
+            else:
+                episodes = self.dag_store.list_episodes()
+        except Exception:
+            return []
+        for ep in episodes:
+            target_key = None
+            for b in ep.beats:
+                if b.beat_id == beat.beat_id and b.scene_index == beat.scene_index:
+                    target_key = (b.beat_id, b.scene_index)
+                    break
+            if target_key is None:
+                continue
+            # Greedy deterministic assignment in beat order so no two `ai_image_still` beats collide.
+            assigned: list[tuple[tuple[str, int], str]] = []
+            for other in ep.beats:
+                if (other.source_kind or "") != "ai_image_still":
+                    continue
+                used = [k for _ident, k in assigned]
+                key, _desc, _is_night = resolve_editorial_scene_template(
+                    other.visual_directive,
+                    other.framing_label,
+                    spoken_text=other.spoken_text,
+                    exclude_scene_keys=used,
+                )
+                assigned.append(((other.beat_id, other.scene_index), key))
+            excluded: list[str] = []
+            for ident, key in assigned:
+                if ident == target_key:
+                    continue
+                if key not in excluded:
+                    excluded.append(key)
+            return excluded
+        return []
+
     def _resolve_audio_wav_path(self, audio_sha256: str | None) -> Path | None:
         if not audio_sha256:
             return None
@@ -673,6 +733,7 @@ class VisualAssetFactory:
         *,
         spec: VisualSourceSpec,
         beat: Beat | None = None,
+        episode_id: str | None = None,
         uploaded_footage_bytes: bytes | None = None,
         uploaded_filename: str = "upload.mp4",
         force_rerender: bool = False,
@@ -721,6 +782,11 @@ class VisualAssetFactory:
             if uploaded_footage_bytes
             else None
         )
+        still_scene_excludes = (
+            self._resolve_episode_sibling_scene_exclusions(beat, episode_id=episode_id)
+            if spec.source_kind == "ai_image_still"
+            else []
+        )
         recipe_key = compute_visual_recipe_key(
             {
                 "audio_wav_sha256": spec.audio_wav_sha256 or (beat.audio_sha256 if beat else None),
@@ -732,6 +798,7 @@ class VisualAssetFactory:
                 "inject_pii": spec.inject_synthetic_pii_for_audit,
                 "mode": eff_mode,
                 "scene_index": scene_idx,
+                "scene_dedup_excludes": still_scene_excludes,
                 "source_kind": spec.source_kind,
                 "spoken_text": spoken_text if spec.source_kind in {"hyperframes_motion", "ai_image_still"} else None,
                 "template_id": template_id,
@@ -840,6 +907,7 @@ class VisualAssetFactory:
                     scene_index=scene_idx,
                     theme_id=eff_theme.theme_id,
                     mode=eff_mode,
+                    exclude_scene_keys=still_scene_excludes,
                 )
                 provider_used = img_out.provider_used
                 sfx_raw_tuples = [("whoosh", 0.08)]
@@ -856,6 +924,8 @@ class VisualAssetFactory:
                     "model": img_out.model or img_out.model_used,
                     "model_used": img_out.model_used,
                     "prompt_summary": img_out.prompt_summary,
+                    "scene_template": img_out.scene_template,
+                    "scene_dedup_excludes": still_scene_excludes,
                     "fallback_used": img_out.fallback_used,
                     "used_live_genai": img_out.used_live_genai,
                     "still_cas_sha256": still_cas_sha,
@@ -1027,6 +1097,7 @@ class VisualAssetFactory:
         outcome = self.build_visual_asset_to_cas(
             spec=spec,
             beat=working_beat,
+            episode_id=episode_id,
             force_rerender=req.force_rerender,
         )
 
@@ -1092,6 +1163,7 @@ class VisualAssetFactory:
         outcome = self.build_visual_asset_to_cas(
             spec=spec,
             beat=beat,
+            episode_id=episode_id,
             uploaded_footage_bytes=raw_bytes,
             uploaded_filename=clean_name,
             force_rerender=False,

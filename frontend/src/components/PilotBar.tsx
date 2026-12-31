@@ -46,6 +46,31 @@ const PLACEHOLDERS: Record<StageName, string> = {
   reel: '停在任意一秒直接微调，比如“把这句改短一半”或“重录这一镜真机操作”...',
 };
 
+// Concise mobile placeholders so the hint text is never clipped by the right-side send button.
+const MOBILE_PLACEHOLDERS: Record<StageName, string> = {
+  topics: '说业务痛点或下指令...',
+  script: '说一句怎么改...',
+  voice: '调语气或停顿...',
+  visual: '说一句想换的画面...',
+  reel: '说一句怎么改这一镜...',
+};
+
+function useCompactViewport(): boolean {
+  const [compact, setCompact] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setCompact(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return compact;
+}
+
 export function PilotBar({
   activeStage,
   activeProposalIndex,
@@ -72,6 +97,7 @@ export function PilotBar({
   const [hoverUndo, setHoverUndo] = useState<boolean>(false);
   const [correctionFocused, setCorrectionFocused] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const compactViewport = useCompactViewport();
 
   useEffect(() => {
     if (focusInputSignal > 0) {
@@ -121,7 +147,12 @@ export function PilotBar({
       ? `已选中 ${selectedLen} 字`
       : activeStage === 'topics'
         ? `选题 ${activeProposalIndex}`
-        : `第 ${String(focusedSceneIndex).padStart(2, '0')} 镜 · ${formatMmSs(focus.playback_sec ?? 0)}`;
+        : compactViewport
+          ? `第 ${String(focusedSceneIndex).padStart(2, '0')} 镜`
+          : `第 ${String(focusedSceneIndex).padStart(2, '0')} 镜 · ${formatMmSs(focus.playback_sec ?? 0)}`;
+  const placeholderText = compactViewport
+    ? MOBILE_PLACEHOLDERS[activeStage]
+    : PLACEHOLDERS[activeStage];
 
   return (
     <div
@@ -299,20 +330,20 @@ export function PilotBar({
         {/* Floating Pilot Bar Input Row */}
         <form
           onSubmit={handleSubmit}
-          className="flex items-center gap-2 rounded-[2px] border border-[rgba(244,241,234,0.22)] bg-slatefilm px-2.5 py-2"
+          className="flex items-center gap-1.5 rounded-[2px] border border-[rgba(244,241,234,0.22)] bg-slatefilm px-2 py-2 sm:gap-2 sm:px-2.5"
         >
           {/* Implicit Visual Focus Badge */}
           <div
             data-testid="pilot-focus-badge"
-            className="flex shrink-0 items-center gap-1.5 rounded-[2px] border border-[rgba(244,241,234,0.14)] bg-slatehover px-2.5 py-1 text-xs text-ivory"
+            className="flex max-w-[112px] shrink-0 items-center gap-1.5 overflow-hidden rounded-[2px] border border-[rgba(244,241,234,0.14)] bg-slatehover px-2 py-1 text-xs text-ivory sm:max-w-none sm:px-2.5"
           >
-            <span className="timecode-mono">{focusLabel}</span>
+            <span className="timecode-mono truncate">{focusLabel}</span>
             {selectedLen > 0 && (
               <button
                 type="button"
                 aria-label="清除划词焦点"
                 onClick={onClearSelectedText}
-                className="text-telemetry hover:text-ivory"
+                className="shrink-0 text-telemetry hover:text-ivory"
               >
                 <X className="h-3 w-3" strokeWidth={1.5} />
               </button>
@@ -325,15 +356,15 @@ export function PilotBar({
             type="text"
             value={utterance}
             onChange={(e) => setUtterance(e.target.value)}
-            placeholder={PLACEHOLDERS[activeStage]}
-            className="min-w-0 flex-1 bg-transparent px-1.5 py-1 text-xs text-ivory placeholder:text-telemetry focus:outline-none sm:text-[13px]"
+            placeholder={placeholderText}
+            className="min-w-0 flex-1 truncate bg-transparent px-1 py-1 text-xs text-ivory placeholder:text-telemetry focus:outline-none sm:px-1.5 sm:text-[13px]"
           />
 
           <button
             type="submit"
             data-testid="pilot-bar-submit"
             disabled={busy || !utterance.trim()}
-            className="hairline-interactive inline-flex shrink-0 items-center gap-1.5 rounded-[2px] bg-slatehover px-3 py-1.5 text-xs text-ivory disabled:opacity-40"
+            className="hairline-interactive inline-flex shrink-0 items-center gap-1 rounded-[2px] bg-slatehover px-2.5 py-1.5 text-xs text-ivory disabled:opacity-40 sm:gap-1.5 sm:px-3"
           >
             {busy && <span className="inline-block h-1.5 w-1.5 rounded-full bg-vermilion" />}
             <span>发送</span>

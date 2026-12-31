@@ -14,6 +14,7 @@ Guarantees:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import shutil
@@ -49,6 +50,7 @@ from app.schemas import (
 )
 from app.visual.factory import (
     VisualAssetFactory,
+    VideoProbeMetrics,
     VisualSourceSpec,
     probe_mp4_stream_metrics,
 )
@@ -56,6 +58,7 @@ from app.visual.factory import (
 SEGMENT_CACHE_BUCKET = "segment_cache"
 EXPORTS_BUCKET = "exports"
 EXPORT_SHEETS_BUCKET = "export_sheets"
+EXPORT_STITCH_CACHE_BUCKET = "export_stitch_cache"
 _SEGMENT_NORMALIZER_VERSION = "v1_1080x1920_30cfr_h264_aac48k"
 
 
@@ -223,8 +226,9 @@ def _build_export_contact_sheet(
     dest_png.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mp-sheet-") as td:
         tmp = Path(td)
-        frame_paths: list[Path] = []
-        for idx, ts in enumerate(sample_times):
+
+        def _extract_frame(pair: tuple[int, float]) -> tuple[int, Path]:
+            idx, ts = pair
             fp = tmp / f"frame_{idx:02d}.png"
             subprocess.run(
                 [
@@ -246,7 +250,16 @@ def _build_export_contact_sheet(
                 check=True,
                 timeout=30,
             )
-            frame_paths.append(fp)
+            return idx, fp
+
+        workers = max(1, min(4, len(sample_times)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                extracted = list(pool.map(_extract_frame, list(enumerate(sample_times))))
+        else:
+            extracted = [_extract_frame((idx, ts)) for idx, ts in enumerate(sample_times)]
+        extracted.sort(key=lambda item: item[0])
+        frame_paths: list[Path] = [fp for _idx, fp in extracted]
 
         from PIL import Image, ImageDraw
 
@@ -462,6 +475,7 @@ class SegmentStitcher:
             outcome = self.visual_factory.build_visual_asset_to_cas(
                 spec=spec,
                 beat=beat,
+                episode_id=episode.episode_id,
                 force_rerender=force_rerender,
             )
             src_mp4 = self.visual_factory.get_cas_video_path(outcome.cas_sha256)
@@ -506,6 +520,42 @@ class SegmentStitcher:
             return stored_seg, seg_hash, False, actual_dur, updated_beat
         finally:
             tmp_seg.unlink(missing_ok=True)
+
+    def _ensure_segment_pcm_wav(self, seg_path: Path, seg_hash: str, ffmpeg_bin: str) -> Path:
+        """Return a cached 48kHz mono PCM WAV for an already-normalized segment (decoded once, reused forever)."""
+        if self.cas.has_blob(seg_hash, bucket=SEGMENT_CACHE_BUCKET, ext=".wav"):
+            return self.cas.get_blob_path(seg_hash, bucket=SEGMENT_CACHE_BUCKET, ext=".wav")
+        tmp_wav = self.scratch_dir / f"pcm_{seg_hash[:12]}_{uuid.uuid4().hex[:6]}.wav"
+        try:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostats",
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(seg_path),
+                    "-vn",
+                    "-ar",
+                    str(TARGET_SAMPLE_RATE),
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(tmp_wav),
+                ],
+                capture_output=True,
+                check=True,
+                timeout=45,
+            )
+            return self.cas.put_keyed_file(
+                seg_hash,
+                tmp_wav,
+                bucket=SEGMENT_CACHE_BUCKET,
+                ext=".wav",
+            )
+        finally:
+            tmp_wav.unlink(missing_ok=True)
 
     def export_episode(
         self,
@@ -562,153 +612,197 @@ class SegmentStitcher:
             cursor += actual_dur
 
         run_id = uuid.uuid4().hex[:10]
-        with tempfile.TemporaryDirectory(prefix=f"mp-export-{run_id}-", dir=str(self.scratch_dir)) as td:
-            tmp = Path(td)
-            concat_list = tmp / "concat.txt"
-            lines = [f"file '{p.resolve().as_posix()}'" for p in segment_paths]
-            concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        stitch_key = hashlib.sha256(
+            json.dumps(
+                [[rec.seg_hash, rec.duration_sec] for rec in segment_records],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        video_sha = ""
+        sheet_sha = ""
+        metrics: VideoProbeMetrics | None = None
+        final_lufs = -120.0
+        final_tp = -120.0
+        stitched_cache = self.cas.get_sidecar_meta(stitch_key, bucket=EXPORT_STITCH_CACHE_BUCKET)
+        if stitched_cache:
+            c_video_sha = str(stitched_cache.get("video_sha256") or "")
+            c_sheet_sha = str(stitched_cache.get("contact_sheet_sha256") or "")
+            if (
+                c_video_sha
+                and c_sheet_sha
+                and self.cas.has_blob(c_video_sha, bucket=EXPORTS_BUCKET, ext=".mp4")
+                and self.cas.has_blob(c_sheet_sha, bucket=EXPORT_SHEETS_BUCKET, ext=".png")
+                and stitched_cache.get("metrics")
+            ):
+                video_sha = c_video_sha
+                sheet_sha = c_sheet_sha
+                metrics = VideoProbeMetrics.model_validate(stitched_cache["metrics"])
+                final_lufs = float(stitched_cache.get("lufs", -120.0))
+                final_tp = float(stitched_cache.get("true_peak_dbfs", -120.0))
+                stored_mp4 = self.get_export_mp4_path(video_sha)
 
-            concat_v = tmp / "concat_video.mp4"
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-nostats",
-                    "-hide_banner",
-                    "-y",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_list),
-                    "-c:v",
-                    "copy",
-                    "-an",
-                    str(concat_v),
-                ],
-                capture_output=True,
-                check=True,
-                timeout=90,
-            )
+        if metrics is None:
+            with tempfile.TemporaryDirectory(prefix=f"mp-export-{run_id}-", dir=str(self.scratch_dir)) as td:
+                tmp = Path(td)
+                concat_list = tmp / "concat.txt"
+                lines = [f"file '{p.resolve().as_posix()}'" for p in segment_paths]
+                concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-            # Continuous PCM audio concat prevents AAC frame-boundary clicks & cumulative drift!
-            n_segs = len(segment_paths)
-            raw_audio = tmp / "concat_audio.wav"
-            norm_audio = tmp / "mastered_audio.wav"
-            inputs: list[str] = []
-            a_pads: list[str] = []
-            for idx, p in enumerate(segment_paths):
-                inputs.extend(["-i", str(p)])
-                a_pads.append(f"[{idx}:a:0]")
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-nostats",
-                    "-hide_banner",
-                    "-y",
-                    *inputs,
-                    "-filter_complex",
-                    f"{''.join(a_pads)}concat=n={n_segs}:v=0:a=1[aout]",
-                    "-map",
-                    "[aout]",
-                    "-ar",
-                    str(TARGET_SAMPLE_RATE),
-                    "-ac",
-                    "1",
-                    "-c:a",
-                    "pcm_s16le",
-                    str(raw_audio),
-                ],
-                capture_output=True,
-                check=True,
-                timeout=90,
-            )
+                # `-c:v copy` lossless stream-copy video concat: zero re-encoding of untouched cached segments!
+                concat_v = tmp / "concat_video.mp4"
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-nostats",
+                        "-hide_banner",
+                        "-y",
+                        "-f",
+                        "concat",
+                        "-safe",
+                        "0",
+                        "-i",
+                        str(concat_list),
+                        "-c:v",
+                        "copy",
+                        "-an",
+                        str(concat_v),
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=90,
+                )
 
-            # Check if raw audio is virtually silent (e.g., all segments had no voice/BGM yet)
-            try:
-                pre_rep = measure_ebur128(raw_audio, ffmpeg_bin=ffmpeg_bin)
-                pre_lufs = pre_rep.integrated_lufs
-            except RuntimeError:
-                pre_lufs = -120.0
-            if pre_lufs > -60.0:
-                _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, raw_audio, norm_audio)
-                cur_a = norm_audio
-                rep = measure_ebur128(cur_a, ffmpeg_bin=ffmpeg_bin)
-                for trim_i in range(4):
-                    err = TARGET_LUFS - rep.integrated_lufs
-                    tp_over = rep.true_peak_dbfs > -1.05
-                    if abs(err) <= 0.30 and not tp_over:
-                        break
-                    delta = max(-9.0, min(9.0, err))
-                    if tp_over and abs(err) <= 0.30:
-                        delta = min(0.0, -1.18 - rep.true_peak_dbfs)
-                    nxt = tmp / f"trim_{trim_i}.wav"
-                    _apply_closed_loop_speech_gain(ffmpeg_bin, cur_a, delta, nxt)
-                    cur_a = nxt
+                # Continuous PCM audio concat from cached per-segment WAVs (no repeated AAC decode!)
+                n_segs = len(segment_paths)
+                raw_audio = tmp / "concat_audio.wav"
+                norm_audio = tmp / "mastered_audio.wav"
+                inputs: list[str] = []
+                a_pads: list[str] = []
+                for idx, (p, rec) in enumerate(zip(segment_paths, segment_records)):
+                    pcm_wav = self._ensure_segment_pcm_wav(p, rec.seg_hash, ffmpeg_bin)
+                    inputs.extend(["-i", str(pcm_wav)])
+                    a_pads.append(f"[{idx}:a:0]")
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-nostats",
+                        "-hide_banner",
+                        "-y",
+                        *inputs,
+                        "-filter_complex",
+                        f"{''.join(a_pads)}concat=n={n_segs}:v=0:a=1[aout]",
+                        "-map",
+                        "[aout]",
+                        "-ar",
+                        str(TARGET_SAMPLE_RATE),
+                        "-ac",
+                        "1",
+                        "-c:a",
+                        "pcm_s16le",
+                        str(raw_audio),
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=90,
+                )
+
+                # Check if raw audio is virtually silent (e.g., all segments had no voice/BGM yet)
+                try:
+                    pre_rep = measure_ebur128(raw_audio, ffmpeg_bin=ffmpeg_bin)
+                    pre_lufs = pre_rep.integrated_lufs
+                except RuntimeError:
+                    pre_lufs = -120.0
+                if pre_lufs > -60.0:
+                    _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, raw_audio, norm_audio)
+                    cur_a = norm_audio
                     rep = measure_ebur128(cur_a, ffmpeg_bin=ffmpeg_bin)
-            else:
-                cur_a = raw_audio
+                    for trim_i in range(4):
+                        err = TARGET_LUFS - rep.integrated_lufs
+                        tp_over = rep.true_peak_dbfs > -1.05
+                        if abs(err) <= 0.30 and not tp_over:
+                            break
+                        delta = max(-9.0, min(9.0, err))
+                        if tp_over and abs(err) <= 0.30:
+                            delta = min(0.0, -1.18 - rep.true_peak_dbfs)
+                        nxt = tmp / f"trim_{trim_i}.wav"
+                        _apply_closed_loop_speech_gain(ffmpeg_bin, cur_a, delta, nxt)
+                        cur_a = nxt
+                        rep = measure_ebur128(cur_a, ffmpeg_bin=ffmpeg_bin)
+                else:
+                    cur_a = raw_audio
 
-            final_mp4 = tmp / "final_export.mp4"
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-nostats",
-                    "-hide_banner",
-                    "-y",
-                    "-i",
-                    str(concat_v),
-                    "-i",
-                    str(cur_a),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "1:a:0",
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-ar",
-                    str(TARGET_SAMPLE_RATE),
-                    "-ac",
-                    "1",
-                    "-movflags",
-                    "+faststart",
-                    str(final_mp4),
-                ],
-                capture_output=True,
-                check=True,
-                timeout=90,
-            )
+                final_mp4 = tmp / "final_export.mp4"
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-nostats",
+                        "-hide_banner",
+                        "-y",
+                        "-i",
+                        str(concat_v),
+                        "-i",
+                        str(cur_a),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        str(TARGET_SAMPLE_RATE),
+                        "-ac",
+                        "1",
+                        "-movflags",
+                        "+faststart",
+                        str(final_mp4),
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=90,
+                )
 
-            video_sha, stored_mp4, _ = self.cas.put_file(
-                final_mp4,
-                bucket=EXPORTS_BUCKET,
-                ext=".mp4",
-            )
-            sheet_tmp = tmp / "contact_sheet.png"
-            _build_export_contact_sheet(
-                stored_mp4,
-                sheet_tmp,
-                segments=segment_records,
-                ffmpeg_bin=ffmpeg_bin,
-            )
-            sheet_sha, _, _ = self.cas.put_file(
-                sheet_tmp,
-                bucket=EXPORT_SHEETS_BUCKET,
-                ext=".png",
-            )
-            self.cas.put_keyed_file(
-                video_sha,
-                sheet_tmp,
-                bucket=EXPORT_SHEETS_BUCKET,
-                ext=".png",
-            )
+                video_sha, stored_mp4, _ = self.cas.put_file(
+                    final_mp4,
+                    bucket=EXPORTS_BUCKET,
+                    ext=".mp4",
+                )
+                sheet_tmp = tmp / "contact_sheet.png"
+                _build_export_contact_sheet(
+                    stored_mp4,
+                    sheet_tmp,
+                    segments=segment_records,
+                    ffmpeg_bin=ffmpeg_bin,
+                )
+                sheet_sha, _, _ = self.cas.put_file(
+                    sheet_tmp,
+                    bucket=EXPORT_SHEETS_BUCKET,
+                    ext=".png",
+                )
+                self.cas.put_keyed_file(
+                    video_sha,
+                    sheet_tmp,
+                    bucket=EXPORT_SHEETS_BUCKET,
+                    ext=".png",
+                )
 
-        metrics = probe_mp4_stream_metrics(stored_mp4, inspect_black_and_motion=True)
-        final_lufs, final_tp, _ = measure_mp4_audio_loudness(stored_mp4, self.scratch_dir)
+            metrics = probe_mp4_stream_metrics(stored_mp4, inspect_black_and_motion=True)
+            final_lufs, final_tp, _ = measure_mp4_audio_loudness(stored_mp4, self.scratch_dir)
+            self.cas.put_sidecar_meta(
+                stitch_key,
+                {
+                    "video_sha256": video_sha,
+                    "contact_sheet_sha256": sheet_sha,
+                    "metrics": metrics.model_dump(mode="json"),
+                    "lufs": round(final_lufs, 2),
+                    "true_peak_dbfs": round(final_tp, 2),
+                },
+                bucket=EXPORT_STITCH_CACHE_BUCKET,
+            )
 
         export_url = f"/api/v1/exports/cas/{video_sha}"
         sheet_url = f"/api/v1/exports/cas/{video_sha}/contact-sheet"
@@ -872,6 +966,7 @@ class SegmentStitcher:
         vis_out = self.visual_factory.build_visual_asset_to_cas(
             spec=spec,
             beat=updated_beat,
+            episode_id=episode_id,
             force_rerender=False,
         )
         updated_beat = updated_beat.model_copy(
