@@ -1,0 +1,839 @@
+"""FFmpeg broadcast loudness mastering (-14.0 LUFS, 48kHz Mono) & natural room-tone breath pauses.
+
+Implements Helium H-04 empirical audio rules:
+  1. Pre-compression (`acompressor=threshold=-18dB:ratio=3:attack=5:release=60`) + 2-pass FFmpeg
+     `loudnorm=I=-14:TP=-1.0:LRA=7` + closed-loop `ebur128=peak=true` verification so every clip
+     lands reliably inside `-14.0 ± 0.5 LUFS` and `True Peak <= -1.0 dBFS` at `48kHz Mono`.
+  2. Natural acoustic studio room-tone generator (~ `-55.0 dBFS` warm filtered pink noise, zero AVX
+     dependency) spliced into `PAUSE 0.4S` / `SILENCE 0.9S` breath markers with 15ms raised-cosine
+     crossfades — strictly eliminating 0-level dead digital silence dropouts.
+"""
+
+from __future__ import annotations
+
+import array
+import json
+import math
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Sequence
+
+from pydantic import BaseModel, Field
+
+from app.schemas import PauseCue
+
+TARGET_SAMPLE_RATE = 48000
+TARGET_CHANNELS = 1
+TARGET_LUFS = -14.0
+LUFS_TOLERANCE = 0.5
+TARGET_TRUE_PEAK_DBFS = -1.0
+TARGET_LRA_LU = 7.0
+ROOM_TONE_TARGET_DBFS = -55.0
+
+_INLINE_PAUSE_MARKER_RE = re.compile(
+    r"(?:[\[\(（【]\s*)?(PAUSE|SILENCE)\s+(\d+(?:\.\d+)?)\s*S(?:\s*[\]\)）】])?",
+    re.IGNORECASE,
+)
+
+_CLAUSE_PUNCT_CHARS = frozenset("，,；;：:—…、。！？!?")
+
+_EBUR128_I_RE = re.compile(r"\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS")
+_EBUR128_LRA_RE = re.compile(r"\bLRA:\s*(-?\d+(?:\.\d+)?)\s*LU")
+_EBUR128_PEAK_RE = re.compile(r"\bPeak:\s*(-?\d+(?:\.\d+)?)\s*dBFS")
+_LOUDNORM_JSON_RE = re.compile(r"\{\s*\"input_i\"\s*:[\s\S]*?\}", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class PlannedPause:
+    kind: Literal["PAUSE", "SILENCE"]
+    seconds: float
+    position: Literal["before", "inline", "after"]
+    char_ratio: float
+
+
+class LoudnessReport(BaseModel):
+    integrated_lufs: float
+    true_peak_dbfs: float
+    lra_lu: float
+    duration_sec: float = Field(..., gt=0.0)
+    sample_rate_hz: int = TARGET_SAMPLE_RATE
+    channels: int = TARGET_CHANNELS
+    room_tone_dbfs: float = ROOM_TONE_TARGET_DBFS
+    pause_total_sec: float = 0.0
+    within_target_gate: bool = True
+
+
+def strip_inline_pause_markers(spoken_text: str) -> str:
+    """Remove inline `PAUSE 0.4S` / `SILENCE 0.9S` markers so TTS never reads them aloud."""
+    cleaned = _INLINE_PAUSE_MARKER_RE.sub(" ", spoken_text)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    # Clean stray space before Chinese punctuation caused by marker removal
+    cleaned = re.sub(r"\s+([，。！？；：、])", r"\1", cleaned)
+    return cleaned
+
+
+def _find_mid_clause_ratio(clean_text: str) -> float:
+    if len(clean_text) < 6:
+        return 0.5
+    mid = len(clean_text) * 0.5
+    best_idx: int | None = None
+    best_dist = float("inf")
+    for idx, ch in enumerate(clean_text[:-2]):
+        if ch in _CLAUSE_PUNCT_CHARS and 2 <= idx <= len(clean_text) - 3:
+            dist = abs((idx + 1) - mid)
+            if dist < best_dist:
+                best_dist = dist
+                best_idx = idx + 1
+    if best_idx is not None:
+        return round(min(0.92, max(0.08, best_idx / len(clean_text))), 4)
+    return 0.5
+
+
+def parse_script_segments(
+    spoken_text: str,
+    pause_cues: Sequence[PauseCue] | None = None,
+) -> tuple[str, list[PlannedPause]]:
+    """Parse both inline `PAUSE 0.4S`/`SILENCE 0.9S` markers and structured `PauseCue`s.
+
+    Returns `(clean_spoken_text_for_tts, ordered_planned_pauses)`.
+    """
+    raw = spoken_text.strip()
+    cues = list(pause_cues or [])
+
+    inline_found: list[tuple[Literal["PAUSE", "SILENCE"], float, int]] = []
+    out_chars: list[str] = []
+    cursor = 0
+    for m in _INLINE_PAUSE_MARKER_RE.finditer(raw):
+        before_piece = raw[cursor : m.start()]
+        out_chars.append(before_piece)
+        kind_up: Literal["PAUSE", "SILENCE"] = (
+            "SILENCE" if m.group(1).upper() == "SILENCE" else "PAUSE"
+        )
+        secs = round(min(5.0, max(0.1, float(m.group(2)))), 2)
+        cur_clean_len = len("".join(out_chars).strip())
+        inline_found.append((kind_up, secs, cur_clean_len))
+        cursor = m.end()
+    out_chars.append(raw[cursor:])
+
+    clean_text = re.sub(r"\s{2,}", " ", "".join(out_chars)).strip()
+    clean_text = re.sub(r"\s+([，。！？；：、])", r"\1", clean_text)
+    total_len = max(1, len(clean_text))
+
+    planned: list[PlannedPause] = []
+    if inline_found:
+        for kind_up, secs, char_pos in inline_found:
+            if char_pos <= 0:
+                pos: Literal["before", "inline", "after"] = "before"
+                ratio = 0.0
+            elif char_pos >= len(clean_text) - 1:
+                pos = "after"
+                ratio = 1.0
+            else:
+                pos = "inline"
+                ratio = round(min(0.95, max(0.05, char_pos / total_len)), 4)
+            planned.append(
+                PlannedPause(kind=kind_up, seconds=secs, position=pos, char_ratio=ratio)
+            )
+        has_before = any(p.position == "before" for p in planned)
+        has_after = any(p.position == "after" for p in planned)
+        for c in cues:
+            if c.position == "before" and not has_before:
+                planned.insert(
+                    0,
+                    PlannedPause(
+                        kind=c.kind,
+                        seconds=round(float(c.seconds), 2),
+                        position="before",
+                        char_ratio=0.0,
+                    ),
+                )
+                has_before = True
+            elif c.position == "after" and not has_after:
+                planned.append(
+                    PlannedPause(
+                        kind=c.kind,
+                        seconds=round(float(c.seconds), 2),
+                        position="after",
+                        char_ratio=1.0,
+                    )
+                )
+                has_after = True
+    else:
+        inline_cues = [c for c in cues if c.position == "inline"]
+        before_cues = [c for c in cues if c.position == "before"]
+        after_cues = [c for c in cues if c.position == "after"]
+
+        for c in before_cues:
+            planned.append(
+                PlannedPause(
+                    kind=c.kind,
+                    seconds=round(float(c.seconds), 2),
+                    position="before",
+                    char_ratio=0.0,
+                )
+            )
+        for idx, c in enumerate(inline_cues):
+            ratio = (
+                _find_mid_clause_ratio(clean_text)
+                if len(inline_cues) == 1
+                else round((idx + 1) / (len(inline_cues) + 1), 4)
+            )
+            planned.append(
+                PlannedPause(
+                    kind=c.kind,
+                    seconds=round(float(c.seconds), 2),
+                    position="inline",
+                    char_ratio=ratio,
+                )
+            )
+        for c in after_cues:
+            planned.append(
+                PlannedPause(
+                    kind=c.kind,
+                    seconds=round(float(c.seconds), 2),
+                    position="after",
+                    char_ratio=1.0,
+                )
+            )
+
+    return clean_text, planned
+
+
+def canonical_pause_spec(
+    spoken_text: str,
+    pause_cues: Sequence[PauseCue] | None = None,
+) -> list[dict[str, Any]]:
+    """Canonical JSON-serializable pause specification for SHA-256 CAS audio cache keys."""
+    _, planned = parse_script_segments(spoken_text, pause_cues)
+    return [
+        {
+            "kind": p.kind,
+            "seconds": round(p.seconds, 2),
+            "position": p.position,
+            "char_ratio": round(p.char_ratio, 3),
+        }
+        for p in planned
+    ]
+
+
+def generate_room_tone_pcm16(
+    num_samples: int,
+    *,
+    target_dbfs: float = ROOM_TONE_TARGET_DBFS,
+    seed: int = 20261231,
+) -> array.array[int]:
+    """Generate warm studio condenser-booth pink room tone at ~ `-55.0 dBFS` (zero AVX, zero dead 0s)."""
+    if num_samples <= 0:
+        return array.array("h")
+
+    rng = random.Random(seed)
+    raw_floats: list[float] = [0.0] * num_samples
+
+    # Paul Kellet 3-stage pink noise + warm 1-pole acoustic low-pass roll-off (~1.8kHz @ 48kHz)
+    b0 = 0.0
+    b1 = 0.0
+    b2 = 0.0
+    lp = 0.0
+    alpha = 0.22
+    sum_sq = 0.0
+
+    for i in range(num_samples):
+        white = rng.uniform(-1.0, 1.0)
+        b0 = 0.99765 * b0 + white * 0.0990460
+        b1 = 0.96300 * b1 + white * 0.2965164
+        b2 = 0.57000 * b2 + white * 1.0526913
+        pink = b0 + b1 + b2 + white * 0.1848
+        lp = lp + alpha * (pink - lp)
+        raw_floats[i] = lp
+        sum_sq += lp * lp
+
+    rms = math.sqrt(sum_sq / max(1, num_samples)) or 1e-6
+    target_rms_amp = 32767.0 * (10.0 ** (target_dbfs / 20.0))
+    scale = target_rms_amp / rms
+    peak_cap = int(min(32760.0, target_rms_amp * 4.5))
+
+    out = array.array("h", [0] * num_samples)
+    for i, val in enumerate(raw_floats):
+        s = int(round(val * scale))
+        if s == 0:
+            # Guarantee non-zero dithered room tone floor (zero dead digital 0-level runs)
+            s = 1 if (i % 2 == 0) else -1
+        elif s > peak_cap:
+            s = peak_cap
+        elif s < -peak_cap:
+            s = -peak_cap
+        out[i] = s
+    return out
+
+
+def compute_pcm16_rms_dbfs(
+    samples: Sequence[int],
+    start: int = 0,
+    end: int | None = None,
+) -> float:
+    """Compute RMS level in dBFS for a slice of 16-bit PCM samples."""
+    stop = len(samples) if end is None else min(len(samples), end)
+    count = stop - start
+    if count <= 0:
+        return -120.0
+    total_sq = 0.0
+    for idx in range(start, stop):
+        v = float(samples[idx])
+        total_sq += v * v
+    rms = math.sqrt(total_sq / count) / 32767.0
+    if rms <= 1e-9:
+        return -120.0
+    return round(20.0 * math.log10(rms), 2)
+
+
+def _read_wav_pcm16_mono(wav_path: Path) -> tuple[array.array[int], int]:
+    with wave.open(str(wav_path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+    if ch != 1 or sw != 2:
+        raise ValueError(f"Expected 16-bit mono WAV, got channels={ch} sampwidth={sw}")
+    samples = array.array("h")
+    samples.frombytes(raw)
+    return samples, sr
+
+
+def _write_wav_pcm16_mono(
+    wav_path: Path,
+    samples: array.array[int],
+    sample_rate: int = TARGET_SAMPLE_RATE,
+) -> None:
+    wav_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(samples.tobytes())
+
+
+def _trim_edge_digital_silence(
+    samples: array.array[int],
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    thresh_amp: int = 36,
+    pad_ms: int = 24,
+) -> array.array[int]:
+    """Trim artificial leading/trailing dead padding added by TTS codecs so pause timing is exact."""
+    n = len(samples)
+    if n == 0:
+        return samples
+    first = 0
+    while first < n and abs(samples[first]) <= thresh_amp:
+        first += 1
+    if first >= n:
+        return samples
+    last = n - 1
+    while last > first and abs(samples[last]) <= thresh_amp:
+        last -= 1
+    pad = int(round((pad_ms / 1000.0) * sample_rate))
+    start = max(0, first - pad)
+    stop = min(n, last + 1 + pad)
+    return array.array("h", samples[start:stop])
+
+
+def _find_natural_valley_index(
+    samples: array.array[int],
+    target_idx: int,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+) -> int:
+    """Locate the lowest-RMS 20ms breath valley within ±0.38s of `target_idx`."""
+    n = len(samples)
+    win = max(64, int(0.020 * sample_rate))
+    if n <= win * 3:
+        return max(0, min(n, target_idx))
+    radius = int(0.38 * sample_rate)
+    lo = max(win, target_idx - radius)
+    hi = min(n - win * 2, target_idx + radius)
+    if lo >= hi:
+        return max(0, min(n, target_idx))
+
+    step = max(32, win // 4)
+    best_pos = target_idx
+    best_sq = float("inf")
+    for pos in range(lo, hi + 1, step):
+        sq = 0.0
+        for j in range(pos, pos + win, 4):
+            v = float(samples[j])
+            sq += v * v
+        if sq < best_sq:
+            best_sq = sq
+            best_pos = pos + (win // 2)
+    return best_pos
+
+
+def _apply_cosine_edge_fades(
+    chunk: array.array[int],
+    fade_samples: int,
+    *,
+    fade_in: bool = True,
+    fade_out: bool = True,
+) -> array.array[int]:
+    n = len(chunk)
+    f = min(fade_samples, n // 3)
+    if f <= 1:
+        return chunk
+    out = array.array("h", chunk)
+    if fade_in:
+        for i in range(f):
+            gain = 0.5 * (1.0 - math.cos(math.pi * i / f))
+            out[i] = int(round(out[i] * gain))
+    if fade_out:
+        for i in range(f):
+            gain = 0.5 * (1.0 - math.cos(math.pi * i / f))
+            idx = n - 1 - i
+            out[idx] = int(round(out[idx] * gain))
+    return out
+
+
+def splice_pauses_with_room_tone(
+    speech_samples: array.array[int],
+    pauses: Sequence[PlannedPause],
+    *,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    room_tone_dbfs: float = ROOM_TONE_TARGET_DBFS,
+    seed: int = 20261231,
+) -> tuple[array.array[int], list[tuple[int, int]]]:
+    """Splice `-55 dBFS` warm pink room-tone breath pauses into normalized speech PCM16.
+
+    Returns `(assembled_samples, pause_sample_ranges)` where each range is `(start_idx, end_idx)`.
+    """
+    fade_len = int(round(0.015 * sample_rate))  # 15ms click-free cosine taper
+    before_pauses = [p for p in pauses if p.position == "before"]
+    inline_pauses = sorted(
+        [p for p in pauses if p.position == "inline"],
+        key=lambda x: x.char_ratio,
+    )
+    after_pauses = [p for p in pauses if p.position == "after"]
+
+    # Determine split points across speech_samples for inline pauses
+    split_indices: list[int] = []
+    last_idx = 0
+    n_speech = len(speech_samples)
+    for p in inline_pauses:
+        approx = int(round(n_speech * p.char_ratio))
+        valley = _find_natural_valley_index(speech_samples, approx, sample_rate=sample_rate)
+        valley = max(last_idx + min(fade_len * 2, n_speech // 8), min(n_speech, valley))
+        split_indices.append(valley)
+        last_idx = valley
+
+    speech_chunks: list[array.array[int]] = []
+    prev = 0
+    for idx in split_indices:
+        speech_chunks.append(array.array("h", speech_samples[prev:idx]))
+        prev = idx
+    speech_chunks.append(array.array("h", speech_samples[prev:]))
+
+    # Add subtle continuous room-tone bed (-61 dBFS) beneath speech chunks so noise floor never drops to 0
+    assembled = array.array("h")
+    pause_ranges: list[tuple[int, int]] = []
+    rng_counter = seed
+
+    def _append_pause(seconds: float) -> None:
+        nonlocal rng_counter
+        rng_counter += 17
+        plen = max(1, int(round(seconds * sample_rate)))
+        rt = generate_room_tone_pcm16(plen, target_dbfs=room_tone_dbfs, seed=rng_counter)
+        start_i = len(assembled)
+        assembled.extend(rt)
+        pause_ranges.append((start_i, len(assembled)))
+
+    def _append_speech_chunk(chunk: array.array[int]) -> None:
+        nonlocal rng_counter
+        if len(chunk) == 0:
+            return
+        rng_counter += 31
+        faded = _apply_cosine_edge_fades(chunk, fade_len, fade_in=True, fade_out=True)
+        bed = generate_room_tone_pcm16(len(faded), target_dbfs=room_tone_dbfs - 6.0, seed=rng_counter)
+        mixed = array.array("h", [0] * len(faded))
+        for i in range(len(faded)):
+            v = int(faded[i]) + int(bed[i])
+            if v > 32767:
+                v = 32767
+            elif v < -32768:
+                v = -32768
+            mixed[i] = v
+        assembled.extend(mixed)
+
+    for p in before_pauses:
+        _append_pause(p.seconds)
+
+    for c_idx, chunk in enumerate(speech_chunks):
+        _append_speech_chunk(chunk)
+        if c_idx < len(inline_pauses):
+            _append_pause(inline_pauses[c_idx].seconds)
+
+    for p in after_pauses:
+        _append_pause(p.seconds)
+
+    return assembled, pause_ranges
+
+
+def measure_ebur128(wav_path: Path, *, ffmpeg_bin: str | None = None) -> LoudnessReport:
+    """Run FFmpeg `ebur128=peak=true` to measure exact Integrated LUFS, True Peak dBFS, LRA, and duration."""
+    resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
+    samples, sr = _read_wav_pcm16_mono(wav_path)
+    duration_sec = round(len(samples) / float(max(1, sr)), 3)
+
+    if not resolved_ffmpeg:
+        # Fallback estimator ONLY if ffmpeg binary is completely absent on host
+        rms_db = compute_pcm16_rms_dbfs(samples)
+        peak_amp = max((abs(int(x)) for x in samples), default=1)
+        tp_db = round(20.0 * math.log10(max(1e-6, peak_amp / 32767.0)), 2)
+        est_lufs = round(rms_db - 0.69, 2)
+        ok = (abs(est_lufs - TARGET_LUFS) <= LUFS_TOLERANCE) and (tp_db <= TARGET_TRUE_PEAK_DBFS)
+        return LoudnessReport(
+            integrated_lufs=est_lufs,
+            true_peak_dbfs=tp_db,
+            lra_lu=4.0,
+            duration_sec=max(0.05, duration_sec),
+            sample_rate_hz=sr,
+            channels=1,
+            within_target_gate=ok,
+        )
+
+    proc = subprocess.run(
+        [
+            resolved_ffmpeg,
+            "-nostats",
+            "-hide_banner",
+            "-i",
+            str(wav_path),
+            "-af",
+            "ebur128=peak=true",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45,
+        check=False,
+    )
+    stderr = proc.stderr
+
+    i_matches = _EBUR128_I_RE.findall(stderr)
+    lra_matches = _EBUR128_LRA_RE.findall(stderr)
+    peak_matches = _EBUR128_PEAK_RE.findall(stderr)
+
+    if not i_matches or not peak_matches:
+        raise RuntimeError(
+            f"FFmpeg ebur128 measurement failed on {wav_path.name}: {stderr[-400:]}"
+        )
+
+    integrated_lufs = round(float(i_matches[-1]), 2)
+    lra_lu = round(float(lra_matches[-1]), 2) if lra_matches else 4.0
+    true_peak_dbfs = round(float(peak_matches[-1]), 2)
+    ok = (abs(integrated_lufs - TARGET_LUFS) <= LUFS_TOLERANCE) and (
+        true_peak_dbfs <= TARGET_TRUE_PEAK_DBFS
+    )
+    return LoudnessReport(
+        integrated_lufs=integrated_lufs,
+        true_peak_dbfs=true_peak_dbfs,
+        lra_lu=lra_lu,
+        duration_sec=max(0.05, duration_sec),
+        sample_rate_hz=sr,
+        channels=1,
+        within_target_gate=ok,
+    )
+
+
+def _run_ffmpeg_2pass_loudnorm_on_speech(
+    ffmpeg_bin: str,
+    in_wav: Path,
+    out_wav: Path,
+) -> None:
+    """Execute Helium H-04 pre-compressor + 2-pass `loudnorm=I=-14:TP=-1.0:LRA=7` -> 48kHz Mono."""
+    pre_chain = "highpass=f=65,acompressor=threshold=-18dB:ratio=3:attack=5:release=60"
+    pass1 = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-nostats",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(in_wav),
+            "-af",
+            f"{pre_chain},loudnorm=I=-14:TP=-1.15:LRA=7:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45,
+        check=False,
+    )
+    json_match = _LOUDNORM_JSON_RE.findall(pass1.stderr)
+    if json_match:
+        stats = json.loads(json_match[-1])
+        in_i = stats.get("input_i", "-24.0")
+        in_tp = stats.get("input_tp", "-3.0")
+        in_lra = stats.get("input_lra", "5.0")
+        in_thresh = stats.get("input_thresh", "-34.0")
+        offset = stats.get("target_offset", "0.0")
+        # Guard against -inf on ultra-short clips
+        if "inf" not in str(in_i).lower() and "nan" not in str(in_i).lower():
+            ln_filter = (
+                f"{pre_chain},"
+                f"loudnorm=I=-14:TP=-1.15:LRA=7:"
+                f"measured_I={in_i}:measured_TP={in_tp}:measured_LRA={in_lra}:"
+                f"measured_thresh={in_thresh}:offset={offset}:linear=true"
+            )
+        else:
+            ln_filter = f"{pre_chain},loudnorm=I=-14:TP=-1.15:LRA=7"
+    else:
+        ln_filter = f"{pre_chain},loudnorm=I=-14:TP=-1.15:LRA=7"
+
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-nostats",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(in_wav),
+            "-af",
+            ln_filter,
+            "-ar",
+            str(TARGET_SAMPLE_RATE),
+            "-ac",
+            str(TARGET_CHANNELS),
+            "-c:a",
+            "pcm_s16le",
+            str(out_wav),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=45,
+    )
+
+
+def _apply_closed_loop_speech_gain(
+    ffmpeg_bin: str,
+    speech_wav: Path,
+    delta_db: float,
+    out_wav: Path,
+) -> None:
+    """Apply precision linear gain trim + brickwall true-peak ceiling (-1.16 dBFS = 0.875)."""
+    # Limit linear 0.875 corresponds to -1.16 dBFS; 4x oversampling prevents inter-sample true-peak overshoot.
+    af = (
+        f"volume={delta_db:.3f}dB,"
+        f"aresample={TARGET_SAMPLE_RATE * 4},"
+        f"alimiter=limit=0.875:level=false:asc=false:attack=3:release=40,"
+        f"aresample={TARGET_SAMPLE_RATE}"
+    )
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-nostats",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(speech_wav),
+            "-af",
+            af,
+            "-ar",
+            str(TARGET_SAMPLE_RATE),
+            "-ac",
+            str(TARGET_CHANNELS),
+            "-c:a",
+            "pcm_s16le",
+            str(out_wav),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=45,
+    )
+
+
+def master_voice_wav(
+    raw_audio_bytes: bytes,
+    output_wav_path: Path,
+    *,
+    spoken_text: str = "",
+    pause_cues: Sequence[PauseCue] | None = None,
+    input_ext: str = ".wav",
+    seed: int = 20261231,
+) -> LoudnessReport:
+    """Normalize raw synthesized speech to `-14.0 ± 0.5 LUFS` (`TP <= -1.0 dBFS`, 48kHz Mono)
+    and insert natural `-55.0 dBFS` room-tone pauses for `PAUSE`/`SILENCE` annotations."""
+    if not raw_audio_bytes:
+        raise ValueError("raw_audio_bytes must not be empty")
+
+    _, planned_pauses = parse_script_segments(spoken_text, pause_cues)
+    pause_total = round(sum(p.seconds for p in planned_pauses), 3)
+    ffmpeg_bin = shutil.which("ffmpeg")
+
+    with tempfile.TemporaryDirectory(prefix="mp-loudness-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        ext = input_ext if input_ext.startswith(".") else f".{input_ext}"
+        raw_in = tmp / f"raw_input{ext}"
+        raw_in.write_bytes(raw_audio_bytes)
+
+        decoded_48k = tmp / "decoded_48k.wav"
+        trimmed_48k = tmp / "trimmed_48k.wav"
+        norm_speech = tmp / "norm_speech.wav"
+
+        if ffmpeg_bin:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostats",
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(raw_in),
+                    "-ar",
+                    str(TARGET_SAMPLE_RATE),
+                    "-ac",
+                    str(TARGET_CHANNELS),
+                    "-c:a",
+                    "pcm_s16le",
+                    str(decoded_48k),
+                ],
+                capture_output=True,
+                check=True,
+                timeout=45,
+            )
+            raw_samples, _ = _read_wav_pcm16_mono(decoded_48k)
+            trimmed_samples = _trim_edge_digital_silence(raw_samples, sample_rate=TARGET_SAMPLE_RATE)
+            _write_wav_pcm16_mono(trimmed_48k, trimmed_samples, sample_rate=TARGET_SAMPLE_RATE)
+
+            _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, trimmed_48k, norm_speech)
+            speech_samples, _ = _read_wav_pcm16_mono(norm_speech)
+        else:
+            # Pure-Python fallback ONLY if ffmpeg is absent
+            raw_samples, in_sr = _read_wav_pcm16_mono(raw_in)
+            if in_sr != TARGET_SAMPLE_RATE:
+                ratio = TARGET_SAMPLE_RATE / float(in_sr)
+                new_len = max(1, int(round(len(raw_samples) * ratio)))
+                resampled = array.array("h", [0] * new_len)
+                for i in range(new_len):
+                    src_i = min(len(raw_samples) - 1, int(i / ratio))
+                    resampled[i] = raw_samples[src_i]
+                raw_samples = resampled
+            trimmed_samples = _trim_edge_digital_silence(raw_samples, sample_rate=TARGET_SAMPLE_RATE)
+            cur_rms = compute_pcm16_rms_dbfs(trimmed_samples)
+            gain_lin = 10.0 ** ((-14.0 - (cur_rms - 0.69)) / 20.0)
+            limit_amp = int(32767.0 * 0.875)
+            speech_samples = array.array(
+                "h",
+                [
+                    max(-limit_amp, min(limit_amp, int(round(s * gain_lin))))
+                    for s in trimmed_samples
+                ],
+            )
+
+        assembled, pause_ranges = splice_pauses_with_room_tone(
+            speech_samples,
+            planned_pauses,
+            sample_rate=TARGET_SAMPLE_RATE,
+            room_tone_dbfs=ROOM_TONE_TARGET_DBFS,
+            seed=seed,
+        )
+        _write_wav_pcm16_mono(output_wav_path, assembled, sample_rate=TARGET_SAMPLE_RATE)
+        report = measure_ebur128(output_wav_path, ffmpeg_bin=ffmpeg_bin)
+
+        # Closed-loop trim (up to 3 fast passes) guaranteeing -14.0 ± 0.35 LUFS & TP <= -1.02 dBFS
+        cur_speech_wav = norm_speech
+        for trim_iter in range(3):
+            lufs_err = TARGET_LUFS - report.integrated_lufs
+            tp_violation = report.true_peak_dbfs > -1.02
+            if abs(lufs_err) <= 0.32 and not tp_violation:
+                break
+            if not ffmpeg_bin:
+                break
+            delta_db = max(-9.0, min(9.0, lufs_err))
+            if tp_violation and abs(lufs_err) <= 0.32:
+                delta_db = min(0.0, -1.12 - report.true_peak_dbfs)
+            trimmed_out = tmp / f"speech_trim_{trim_iter}.wav"
+            _apply_closed_loop_speech_gain(ffmpeg_bin, cur_speech_wav, delta_db, trimmed_out)
+            cur_speech_wav = trimmed_out
+            speech_samples, _ = _read_wav_pcm16_mono(cur_speech_wav)
+            assembled, pause_ranges = splice_pauses_with_room_tone(
+                speech_samples,
+                planned_pauses,
+                sample_rate=TARGET_SAMPLE_RATE,
+                room_tone_dbfs=ROOM_TONE_TARGET_DBFS,
+                seed=seed,
+            )
+            _write_wav_pcm16_mono(output_wav_path, assembled, sample_rate=TARGET_SAMPLE_RATE)
+            report = measure_ebur128(output_wav_path, ffmpeg_bin=ffmpeg_bin)
+
+    measured_rt_db = ROOM_TONE_TARGET_DBFS
+    if pause_ranges:
+        p_samples: list[int] = []
+        for s_idx, e_idx in pause_ranges:
+            p_samples.extend(assembled[s_idx:e_idx])
+        if p_samples:
+            measured_rt_db = compute_pcm16_rms_dbfs(p_samples)
+
+    return report.model_copy(
+        update={
+            "room_tone_dbfs": measured_rt_db,
+            "pause_total_sec": pause_total,
+            "within_target_gate": (
+                abs(report.integrated_lufs - TARGET_LUFS) <= LUFS_TOLERANCE
+                and report.true_peak_dbfs <= TARGET_TRUE_PEAK_DBFS
+            ),
+        }
+    )
+
+
+def concatenate_episode_wavs(
+    beat_wav_paths: Sequence[Path],
+    output_wav_path: Path,
+    *,
+    inter_beat_room_tone_sec: float = 0.08,
+    seed: int = 20261231,
+) -> LoudnessReport:
+    """Concatenate per-beat mastered 48kHz Mono WAVs with smooth room-tone micro-bridges."""
+    if not beat_wav_paths:
+        raise ValueError("beat_wav_paths must not be empty")
+
+    combined = array.array("h")
+    bridge_len = max(0, int(round(inter_beat_room_tone_sec * TARGET_SAMPLE_RATE)))
+    fade_len = int(round(0.010 * TARGET_SAMPLE_RATE))
+
+    for idx, path in enumerate(beat_wav_paths):
+        samples, sr = _read_wav_pcm16_mono(path)
+        if sr != TARGET_SAMPLE_RATE:
+            raise ValueError(f"Expected {TARGET_SAMPLE_RATE}Hz WAV, found {sr}Hz in {path.name}")
+        faded = _apply_cosine_edge_fades(samples, fade_len, fade_in=(idx > 0), fade_out=True)
+        combined.extend(faded)
+        if idx < len(beat_wav_paths) - 1 and bridge_len > 0:
+            combined.extend(
+                generate_room_tone_pcm16(
+                    bridge_len,
+                    target_dbfs=ROOM_TONE_TARGET_DBFS,
+                    seed=seed + idx * 13,
+                )
+            )
+
+    _write_wav_pcm16_mono(output_wav_path, combined, sample_rate=TARGET_SAMPLE_RATE)
+    report = measure_ebur128(output_wav_path)
+    return report.model_copy(
+        update={
+            "room_tone_dbfs": ROOM_TONE_TARGET_DBFS,
+            "within_target_gate": (
+                abs(report.integrated_lufs - TARGET_LUFS) <= LUFS_TOLERANCE
+                and report.true_peak_dbfs <= TARGET_TRUE_PEAK_DBFS
+            ),
+        }
+    )

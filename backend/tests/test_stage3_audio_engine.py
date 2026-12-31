@@ -1,0 +1,320 @@
+"""Unit tests for Stage 3 Commit 1: 3-Tier Voice Capsule Engine, -14 LUFS Mastering, Room Tone, Alignment & CAS."""
+
+from __future__ import annotations
+
+import array
+import base64
+import io
+import math
+import wave
+from pathlib import Path
+
+import pytest
+
+from app.audio.alignment import (
+    AudioAligner,
+    align_deterministic,
+    check_proper_nouns,
+    compute_cer,
+    cpu_supports_avx2,
+)
+from app.audio.loudness import (
+    compute_pcm16_rms_dbfs,
+    concatenate_episode_wavs,
+    generate_room_tone_pcm16,
+    master_voice_wav,
+    measure_ebur128,
+    parse_script_segments,
+    strip_inline_pause_markers,
+)
+from app.audio.voice_engine import (
+    BeatSynthesizeRequest,
+    EpisodeSynthesizeAllRequest,
+    VoiceCapsuleEngine,
+    VoiceEnrollRequest,
+    compute_voice_cas_key,
+    synthesize_stub_speech_wav_bytes,
+    validate_zerogpu_reference,
+)
+from app.config import Settings
+from app.core.state_dag import EpisodeDAGStore
+from app.schemas import BeatUpdateRequest, PauseCue
+
+
+def _make_quiet_raw_wav(duration_sec: float = 3.2, sample_rate: int = 24000, amp: float = 1900.0) -> bytes:
+    """Create a quiet (~-25 LUFS) speech-like harmonic WAV to test pre-compressor + 2-pass loudnorm."""
+    total = int(round(duration_sec * sample_rate))
+    samples = array.array("h", [0] * total)
+    for i in range(total):
+        t = i / float(sample_rate)
+        env = 0.35 + 0.65 * abs(math.sin(2.0 * math.pi * 2.8 * t))
+        sig = (
+            0.6 * math.sin(2.0 * math.pi * 142.0 * t)
+            + 0.28 * math.sin(2.0 * math.pi * 284.0 * t)
+            + 0.12 * math.sin(2.0 * math.pi * 426.0 * t)
+        )
+        samples[i] = int(round(sig * env * amp))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(samples.tobytes())
+    return buf.getvalue()
+
+
+def test_loudness_mastering_hits_minus14_lufs_and_room_tone_has_zero_digital_silence(
+    tmp_path: Path,
+) -> None:
+    # 1. Verify pink room tone sits around -55 dBFS and contains zero dead-digital-0 runs
+    rt = generate_room_tone_pcm16(48000, target_dbfs=-55.0, seed=42)
+    assert len(rt) == 48000
+    rt_dbfs = compute_pcm16_rms_dbfs(rt)
+    assert -57.0 <= rt_dbfs <= -53.0
+    assert all(sample != 0 for sample in rt), "Room tone must never contain dead 0-amplitude digital silence"
+
+    # 2. Verify inline PAUSE / SILENCE marker parsing & stripping
+    inline_script = "以前装柜对账熬到凌晨，[PAUSE 0.4S] 现在用 AI Agent 核对 SKU，三分钟就把 ROI 算清。[SILENCE 0.9S]"
+    clean, pauses = parse_script_segments(inline_script)
+    assert "PAUSE" not in clean and "SILENCE" not in clean
+    assert strip_inline_pause_markers(inline_script) == clean
+    assert len(pauses) == 2
+    assert pauses[0].kind == "PAUSE" and pauses[0].seconds == 0.4 and pauses[0].position == "inline"
+    assert pauses[1].kind == "SILENCE" and pauses[1].seconds == 0.9 and pauses[1].position == "after"
+
+    # 3. Master quiet (-25 LUFS) raw clip -> verify -14.0 ± 0.5 LUFS, TP <= -1.0 dBFS, 48kHz Mono
+    quiet_raw = _make_quiet_raw_wav(duration_sec=3.4, sample_rate=24000, amp=1900.0)
+    out_wav = tmp_path / "mastered_48k.wav"
+    report = master_voice_wav(
+        quiet_raw,
+        out_wav,
+        spoken_text=inline_script,
+    )
+    assert out_wav.is_file()
+    assert report.sample_rate_hz == 48000
+    assert report.channels == 1
+    assert -14.5 <= report.integrated_lufs <= -13.5, f"LUFS out of broadcast gate: {report}"
+    assert report.true_peak_dbfs <= -1.0, f"True Peak exceeded -1.0 dBFS: {report}"
+    assert report.within_target_gate is True
+    assert abs(report.pause_total_sec - 1.3) < 0.02
+    assert -58.0 <= report.room_tone_dbfs <= -52.0
+
+    # Double-verify with independent ebur128 call & tail pause sample check
+    verified = measure_ebur128(out_wav)
+    assert -14.5 <= verified.integrated_lufs <= -13.5
+    assert verified.true_peak_dbfs <= -1.0
+
+    with wave.open(str(out_wav), "rb") as wf:
+        assert wf.getframerate() == 48000
+        assert wf.getnchannels() == 1
+        pcm = array.array("h")
+        pcm.frombytes(wf.readframes(wf.getnframes()))
+
+    # Trailing 0.8s inside the 0.9s SILENCE tail must be non-zero ~-55 dBFS room tone
+    tail_slice = pcm[-int(0.8 * 48000) : -int(0.05 * 48000)]
+    tail_rms = compute_pcm16_rms_dbfs(tail_slice)
+    assert -58.5 <= tail_rms <= -51.5
+    assert sum(1 for x in tail_slice if x == 0) == 0
+
+
+def test_cas_audio_cache_100pct_hit_on_unchanged_beats_and_ripple_timecode(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(
+        data_dir=tmp_path / "runtime_data",
+        offline_mode=True,
+        allow_live_network_llm=False,
+    )
+    dag = EpisodeDAGStore(settings.cas_dir, settings.episodes_dir)
+    engine = VoiceCapsuleEngine(settings=settings, dag_store=dag)
+
+    ep_id = "ep-sample-ledger-01"
+    # First full-episode synthesis: 5 beats synthesized, 0 cache hits
+    first_run = engine.synthesize_episode(
+        ep_id,
+        EpisodeSynthesizeAllRequest(voice_id="voice-founder-calm", provider_tier="stub_pcm"),
+    )
+    assert first_run.total_beats == 5
+    assert first_run.synthesized_count == 5
+    assert first_run.cache_hits == 0
+    assert engine.synthesis_call_count == 5
+
+    for out in first_run.outcomes:
+        wav_file = settings.audio_cas_dir / f"{out.audio_sha256}.wav"
+        assert wav_file.is_file()
+        assert -14.5 <= out.loudness.integrated_lufs <= -13.5
+        assert out.loudness.true_peak_dbfs <= -1.0
+
+    beat3_tc_before = first_run.episode_detail.episode.beats[2].timecode
+    beat2_hash_before = first_run.episode_detail.episode.beats[1].audio_sha256
+    beat1_hash_before = first_run.episode_detail.episode.beats[0].audio_sha256
+
+    # Modify Beat 2 text (make it noticeably longer so duration & subsequent timecodes ripple!)
+    dag.update_beat(
+        ep_id,
+        "beat-02",
+        BeatUpdateRequest(
+            spoken_text="不是货丢了，是工厂手写装箱单、货代水单、微信里临时改过的两箱尾数和报关草单，四张纸凑在一起从来就没对上过账。",
+            pause_cues=[
+                PauseCue(kind="PAUSE", seconds=0.4, position="inline"),
+                PauseCue(kind="SILENCE", seconds=0.9, position="after"),
+            ],
+        ),
+    )
+
+    # Re-synthesize episode: ONLY Beat 2 synthesizes; Beats 1, 3, 4, 5 MUST hit CAS cache 100%!
+    second_run = engine.synthesize_episode(
+        ep_id,
+        EpisodeSynthesizeAllRequest(voice_id="voice-founder-calm", provider_tier="stub_pcm"),
+    )
+    assert second_run.total_beats == 5
+    assert second_run.cache_hits == 4
+    assert second_run.synthesized_count == 1
+    assert engine.synthesis_call_count == 6  # Strictly +1 provider synthesis call!
+
+    by_id = {o.beat_id: o for o in second_run.outcomes}
+    assert by_id["beat-01"].cache_hit is True
+    assert by_id["beat-02"].cache_hit is False
+    assert by_id["beat-03"].cache_hit is True
+    assert by_id["beat-04"].cache_hit is True
+    assert by_id["beat-05"].cache_hit is True
+
+    assert by_id["beat-01"].audio_sha256 == beat1_hash_before
+    assert by_id["beat-02"].audio_sha256 != beat2_hash_before
+
+    # Verify timecodes rippled accurately across subsequent beats
+    beats_after = second_run.episode_detail.episode.beats
+    assert beats_after[2].timecode != beat3_tc_before
+
+    # Verify episode concatenation produces clean -14 LUFS full track
+    concat_wav = tmp_path / "full_preview.wav"
+    beat_wavs = [settings.audio_cas_dir / f"{b.audio_sha256}.wav" for b in beats_after]
+    concat_report = concatenate_episode_wavs(beat_wavs, concat_wav)
+    assert concat_wav.is_file()
+    assert -14.5 <= concat_report.integrated_lufs <= -13.5
+    assert concat_report.true_peak_dbfs <= -1.0
+
+
+def test_zerogpu_guardrails_and_voice_enrollment_bounds(tmp_path: Path) -> None:
+    ref_ok = tmp_path / "ref_5s.wav"
+    ref_ok.write_bytes(
+        synthesize_stub_speech_wav_bytes(
+            "做外贸和批发，利润本来就薄，少算清一笔杂费这一柜就白跑。",
+            sample_rate=24000,
+        )
+    )
+    dur = validate_zerogpu_reference(
+        ref_ok,
+        "做外贸和批发，利润本来就薄，少算清一笔杂费这一柜就白跑。",
+        stream=False,
+        timeout_sec=30.0,
+    )
+    assert 3.0 <= dur <= 10.0
+
+    # Helium H-04 trap 1: string "False" must be rejected!
+    with pytest.raises(TypeError):
+        validate_zerogpu_reference(
+            ref_ok,
+            "做外贸和批发，利润本来就薄。",
+            stream="False",  # type: ignore[arg-type]
+        )
+
+    # Helium H-04 trap 2: timeout > 30s rejected
+    with pytest.raises(ValueError):
+        validate_zerogpu_reference(ref_ok, "做外贸和批发，利润本来就薄。", timeout_sec=45.0)
+
+    # Helium H-04 trap 3: < 3s or > 15s enrollment clip rejected
+    too_short = _make_quiet_raw_wav(duration_sec=1.5)
+    settings = Settings(
+        data_dir=tmp_path / "runtime_data",
+        offline_mode=True,
+        allow_live_network_llm=False,
+    )
+    dag = EpisodeDAGStore(settings.cas_dir, settings.episodes_dir)
+    engine = VoiceCapsuleEngine(settings=settings, dag_store=dag)
+
+    with pytest.raises(ValueError, match="3 至 15 秒"):
+        engine.enroll_voice(
+            VoiceEnrollRequest(
+                display_name="过短干声",
+                ref_text="测试过短样本",
+                audio_base64=base64.b64encode(too_short).decode("ascii"),
+            )
+        )
+
+    valid_6s = _make_quiet_raw_wav(duration_sec=6.2)
+    enrolled = engine.enroll_voice(
+        VoiceEnrollRequest(
+            display_name="周厂长 · 车间原声",
+            ref_text="每天三成优质询盘，其实都死在报价员翻老表格那三个小时里。",
+            audio_base64="data:audio/wav;base64," + base64.b64encode(valid_6s).decode("ascii"),
+            gender="male",
+        )
+    )
+    assert enrolled.is_cloned is True
+    assert enrolled.has_local_sample is True
+    assert (settings.voices_dir / "samples" / f"{enrolled.voice_id}.wav").is_file()
+    assert any(v.voice_id == enrolled.voice_id for v in engine.list_voices())
+
+
+def test_xeon_x5670_no_avx2_guard_and_cer_alignment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MEDIAPILOT_FORCE_NO_AVX2", "1")
+    assert cpu_supports_avx2() is False
+
+    settings = Settings(
+        data_dir=tmp_path / "runtime_data",
+        offline_mode=True,
+        allow_live_network_llm=False,
+    )
+    aligner = AudioAligner(settings)
+    wav_path = tmp_path / "sample.wav"
+    wav_path.write_bytes(_make_quiet_raw_wav(duration_sec=4.0))
+
+    with pytest.raises(RuntimeError, match="AVX2"):
+        aligner.transcribe_and_align(wav_path, mode="local_whisper")
+
+    # Deterministic pause-aware word alignment & CER check
+    ref = "以前装柜对账熬到凌晨，[PAUSE 0.4S] 现在用 AI Agent 核对 SKU，三分钟就把 ROI 算得明明白白。"
+    hyp = "以前装柜对账熬到凌晨，现在用AI agent核对SKU，3分钟就把ROI算得明明白白。"
+    cer, dist, ref_len = compute_cer(ref, hyp)
+    assert dist == 0 and cer == 0.0 and ref_len > 25
+
+    hits = check_proper_nouns(hyp, ["AI Agent", "ROI", "SKU", "装柜对账"])
+    assert all(hits.values())
+
+    words = align_deterministic(ref, duration_sec=6.5)
+    assert len(words) >= 8
+    assert words[0].start_s == 0.0
+    assert words[-1].end_s <= 6.5
+
+    # CAS key determinism
+    k1 = compute_voice_cas_key(
+        spoken_text="测试台词",
+        voice_id="voice-founder-calm",
+        tone_tag="平实算账",
+        pause_spec=[{"kind": "PAUSE", "seconds": 0.4}],
+        provider_tier="prod_cloud",
+    )
+    k2 = compute_voice_cas_key(
+        spoken_text="测试台词",
+        voice_id="voice-founder-calm",
+        tone_tag="平实算账",
+        pause_spec=[{"seconds": 0.4, "kind": "PAUSE"}],
+        provider_tier="prod_cloud",
+    )
+    assert k1 == k2 and len(k1) == 64
+
+    # Single-beat synthesize endpoint integration
+    dag = EpisodeDAGStore(settings.cas_dir, settings.episodes_dir)
+    engine = VoiceCapsuleEngine(settings=settings, dag_store=dag, aligner=aligner)
+    single = engine.synthesize_beat(
+        "ep-sample-ledger-01",
+        "beat-01",
+        BeatSynthesizeRequest(voice_id="voice-founder-calm", provider_tier="stub_pcm"),
+    )
+    assert single.outcome.cache_hit is False
+    assert single.outcome.audio_url.startswith("/api/v1/audio/cas/")
+    assert len(single.outcome.alignment.words) > 0

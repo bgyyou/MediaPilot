@@ -794,6 +794,24 @@ class EpisodeDAGStore:
                 updates["source_kind"] = patch.source_kind
             if patch.voice_mood is not None:
                 updates["voice_mood"] = patch.voice_mood.strip()
+            if patch.duration_sec is not None:
+                updates["duration_sec"] = round(float(patch.duration_sec), 2)
+            if patch.voice_id is not None:
+                updates["voice_id"] = patch.voice_id.strip() or None
+            if patch.audio_sha256 is not None:
+                updates["audio_sha256"] = patch.audio_sha256.strip() or None
+            if patch.audio_url is not None:
+                updates["audio_url"] = patch.audio_url.strip() or None
+            if patch.audio_provider is not None:
+                updates["audio_provider"] = patch.audio_provider.strip() or None
+            if patch.audio_tier is not None:
+                updates["audio_tier"] = patch.audio_tier.strip() or None
+            if patch.measured_lufs is not None:
+                updates["measured_lufs"] = round(float(patch.measured_lufs), 2)
+            if patch.true_peak_dbfs is not None:
+                updates["true_peak_dbfs"] = round(float(patch.true_peak_dbfs), 2)
+            if patch.word_timestamps is not None:
+                updates["word_timestamps"] = patch.word_timestamps
             if patch.active_variant_id is not None:
                 valid_ids = {v.variant_id for v in beat.variants}
                 if patch.active_variant_id not in valid_ids:
