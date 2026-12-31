@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=540, height=960, initial-scale=1.0" />
+    <title>AI Agent 自动审单与异常分派工作台</title>
+    <style>
+      :root {
+        --bg: #F6F8FC;
+        --card: #FFFFFF;
+        --head: #EEF3FA;
+        --ink: #0F172A;
+        --sub: #475569;
+        --muted: #64748B;
+        --border: #CBD5E1;
+        --blue: #1D4ED8;
+        --blue-soft: #DBEAFE;
+        --red: #DC2626;
+        --red-soft: #FEE2E2;
+        --yellow: #FFE548;
+        --green: #15803D;
+        --green-soft: #DCFCE7;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 540px;
+        height: 960px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .shell {
+        display: flex;
+        flex-direction: column;
+        width: 540px;
+        height: 960px;
+        padding: 24px 22px 20px;
+        gap: 13px;
+        background:
+          radial-gradient(circle at 88% 8%, rgba(29, 78, 216, 0.09), transparent 42%),
+          radial-gradient(circle at 10% 92%, rgba(255, 229, 72, 0.16), transparent 42%),
+          var(--bg);
+      }
+
+      .masthead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: var(--card);
+        border: 1.5px solid var(--ink);
+        border-radius: 6px;
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.08);
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .pulse-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--blue);
+      }
+
+      .brand-title {
+        font-size: 15px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+      }
+
+      .batch-pill {
+        padding: 3px 8px;
+        background: var(--blue-soft);
+        color: var(--blue);
+        border-radius: 4px;
+        font-family: Consolas, monospace;
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .hero-card {
+        padding: 12px 14px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+
+      .hero-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .hero-card h1 {
+        font-size: 20px;
+        font-weight: 800;
+        line-height: 1.25;
+      }
+
+      .agent-badge {
+        padding: 3px 9px;
+        background: var(--yellow);
+        border: 1.5px solid var(--ink);
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 800;
+      }
+
+      .meta-grid {
+        margin-top: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px 10px;
+        font-size: 11px;
+        color: var(--sub);
+      }
+
+      .redact-chip {
+        display: inline-block;
+        padding: 1px 6px;
+        border: 1px solid var(--border);
+        background: var(--head);
+        border-radius: 3px;
+        font-family: Consolas, monospace;
+        font-size: 10.5px;
+        font-style: normal;
+        color: var(--sub);
+      }
+
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .search-input {
+        flex: 1;
+        height: 40px;
+        padding: 0 13px;
+        background: var(--card);
+        border: 2px solid #94A3B8;
+        border-radius: 6px;
+        color: var(--ink);
+        font-size: 13px;
+        font-weight: 600;
+        outline: none;
+      }
+
+      .search-input:focus {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.14);
+      }
+
+      .action-btn {
+        height: 40px;
+        padding: 0 14px;
+        background: var(--blue);
+        color: #FFFFFF;
+        border: 1.5px solid var(--ink);
+        border-radius: 6px;
+        font-size: 12.5px;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 3px 3px 0 rgba(15, 23, 42, 0.16);
+      }
+
+      .action-btn.active {
+        background: var(--red);
+      }
+
+      .kpi-row {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 9px;
+      }
+
+      .kpi-box {
+        padding: 10px 12px;
+        background: var(--card);
+        border: 1.5px solid var(--border);
+        border-radius: 6px;
+      }
+
+      .kpi-box.alert {
+        background: #FFF5F5;
+        border: 2px solid var(--red);
+      }
+
+      .kpi-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--sub);
+      }
+
+      .kpi-value {
+        margin-top: 4px;
+        font-family: Consolas, monospace;
+        font-size: 19px;
+        font-weight: 800;
+      }
+
+      .kpi-value.hot {
+        color: var(--red);
+      }
+
+      .queue-panel {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--card);
+        border: 1.5px solid var(--ink);
+        border-radius: 6px;
+        overflow: hidden;
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.07);
+      }
+
+      .queue-head {
+        display: grid;
+        grid-template-columns: 74px 1fr 70px 84px;
+        padding: 10px 12px;
+        background: var(--head);
+        border-bottom: 1.5px solid var(--border);
+        font-size: 11px;
+        font-weight: 800;
+      }
+
+      .queue-body {
+        flex: 1;
+        overflow-y: auto;
+      }
+
+      .queue-row {
+        display: grid;
+        grid-template-columns: 74px 1fr 70px 84px;
+        align-items: center;
+        padding: 10px 12px;
+        border-bottom: 1px solid #E2E8F0;
+        font-size: 12px;
+        color: var(--ink);
+      }
+
+      .queue-row .mono {
+        font-family: Consolas, monospace;
+        font-weight: 700;
+      }
+
+      .queue-row.anomaly {
+        background: #FFF1F2;
+      }
+
+      .queue-row.anomaly.locked {
+        background: #FEE2E2;
+        border-top: 2px solid var(--red);
+        border-bottom: 2px solid var(--red);
+        border-left: 6px solid var(--red);
+        padding-left: 8px;
+        font-weight: 800;
+      }
+
+      .tag-ok {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 4px;
+        background: var(--green-soft);
+        color: var(--green);
+        font-size: 10.5px;
+        font-weight: 700;
+        text-align: center;
+      }
+
+      .tag-err {
+        display: inline-block;
+        padding: 3px 7px;
+        border-radius: 4px;
+        background: var(--red);
+        color: #FFFFFF;
+        font-size: 10.5px;
+        font-weight: 800;
+        text-align: center;
+      }
+
+      .proof-card {
+        padding: 13px 15px;
+        background: var(--card);
+        border: 2px solid var(--ink);
+        border-radius: 6px;
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.10);
+      }
+
+      .proof-card.focused {
+        background: #FFFBEB;
+        border-color: var(--red);
+      }
+
+      .proof-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--sub);
+      }
+
+      .proof-pill {
+        padding: 2px 8px;
+        border-radius: 4px;
+        background: var(--yellow);
+        color: var(--ink);
+        font-weight: 800;
+      }
+
+      .proof-main {
+        margin-top: 7px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .proof-headline {
+        font-size: 17.5px;
+        font-weight: 900;
+        color: var(--red);
+      }
+
+      .proof-cta {
+        padding: 3px 9px;
+        background: var(--ink);
+        color: #FFFFFF;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .proof-note {
+        margin-top: 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 1.45;
+      }
+
+      .footer {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 6px;
+        padding-top: 3px;
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <div class="brand-row">
+          <span class="pulse-dot"></span>
+          <span class="brand-title">AI Agent 自动审单与异常分派工作台</span>
+        </div>
+        <span class="batch-pill">批次 #PO-903</span>
+      </header>
+
+      <section class="hero-card">
+        <div class="hero-top">
+          <h1>非标采购单解析与跨系统闭环</h1>
+          <span class="agent-badge">3 分钟自动审完</span>
+        </div>
+        <div class="meta-grid">
+          <span>供应商：<em class="redact-chip" data-redact="vendor_id">VND-HZ-77401</em></span>
+          <span>合同号：<em class="redact-chip" data-redact="contract_ref">CTR-2026-8812</em></span>
+          <span>收款账户：<em class="redact-chip" data-redact="bank_acct">BANK-6228-9941</em></span>
+          <span>税号：<em class="redact-chip" data-redact="tax_code">TAX-9131-0028</em></span>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <input
+          id="order-filter-input"
+          class="search-input"
+          type="text"
+          value=""
+          placeholder="输入指令筛查异常单，如：PO-903 错漏核查"
+          autocomplete="off"
+        />
+        <button id="verify-diff-btn" class="action-btn" type="button">
+          分派异常工单
+        </button>
+      </section>
+
+      <section class="kpi-row">
+        <div class="kpi-box">
+          <p class="kpi-label">自动识别非标 PDF</p>
+          <p class="kpi-value">128 份</p>
+        </div>
+        <div class="kpi-box">
+          <p class="kpi-label">直接入库闭环</p>
+          <p class="kpi-value">126 份</p>
+        </div>
+        <div class="kpi-box alert">
+          <p class="kpi-label">标红错漏待拍板</p>
+          <p class="kpi-value hot">2 处</p>
+        </div>
+      </section>
+
+      <section class="queue-panel">
+        <div class="queue-head">
+          <span>采购单号</span>
+          <span>解析摘要与异常比对</span>
+          <span>金额校验</span>
+          <span>Agent 状态</span>
+        </div>
+        <div class="queue-body" id="ledger-scroll-table">
+          <div class="queue-row">
+            <span class="mono">#PO-901</span>
+            <span>精密导轨批量采购 PDF</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+          <div class="queue-row">
+            <span class="mono">#PO-902</span>
+            <span>密封圈框架协议补充单</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+          <div class="queue-row anomaly" id="discrepancy-row-402">
+            <span class="mono">#PO-903</span>
+            <span>非标手写单价与系统差 12%</span>
+            <span class="mono">超阈值</span>
+            <span class="tag-err">待主管批</span>
+          </div>
+          <div class="queue-row">
+            <span class="mono">#PO-904</span>
+            <span>伺服电机备件加急单</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+          <div class="queue-row">
+            <span class="mono">#PO-905</span>
+            <span>包材托盘季度补货单</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+          <div class="queue-row">
+            <span class="mono">#PO-906</span>
+            <span>不锈钢螺栓常规采购单</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+          <div class="queue-row">
+            <span class="mono">#PO-907</span>
+            <span>耐高温胶带月度补单</span>
+            <span class="mono">一致</span>
+            <span class="tag-ok">已入库</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="proof-card" id="proof-metric-card">
+        <div class="proof-top">
+          <span>审单耗时：2 分 51 秒（原人工录单 3 小时）</span>
+          <span class="proof-pill" id="proof-state-label">自动闭环运行中</span>
+        </div>
+        <div class="proof-main">
+          <p class="proof-headline">已识别 #PO-903 价格错漏并生成工单</p>
+          <span class="proof-cta">交主管一键签批</span>
+        </div>
+        <p class="proof-note">
+          AI Agent 自动比对合同阶梯价与非标 PDF 扫描件，异常行标红推送 ERP 审批流。
+        </p>
+      </section>
+
+      <footer class="footer">
+        <span>审核人：<span data-redact="reviewer_email">approver-ops@example.com</span></span>
+        <span>联系：<span data-redact="reviewer_phone">TEL-138-0000-0000</span></span>
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        const btn = document.getElementById("verify-diff-btn");
+        const input = document.getElementById("order-filter-input");
+        const table = document.getElementById("ledger-scroll-table");
+        const anomaly = document.getElementById("discrepancy-row-402");
+        const proof = document.getElementById("proof-metric-card");
+        const pill = document.getElementById("proof-state-label");
+
+        if (btn) {
+          btn.addEventListener("click", function () {
+            btn.classList.add("active");
+            if (anomaly) {
+              anomaly.classList.add("locked");
+              if (table) {
+                table.scrollTo({ top: Math.max(0, anomaly.offsetTop - 60), behavior: "smooth" });
+              }
+            }
+            if (proof) proof.classList.add("focused");
+            if (pill) pill.textContent = "工单已生成待批";
+          });
+        }
+        if (input) {
+          input.addEventListener("input", function () {
+            if (anomaly && input.value.includes("903")) {
+              anomaly.classList.add("locked");
+            }
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>

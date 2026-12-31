@@ -329,6 +329,8 @@ export interface EpisodeSnapshot {
   bgm_preset?: BgmPresetId;
   pace_preset?: VoicePacePreset;
   beats: Beat[];
+  active_export_sha256?: string | null;
+  active_export_url?: string | null;
   updated_at: string;
 }
 
@@ -608,4 +610,94 @@ export interface RuntimeStatusResponse {
     timestamp: string;
     payload: Record<string, unknown>;
   }>;
+}
+
+export interface CriticIssue {
+  beat_id: string | null;
+  code: string;
+  severity: 'block' | 'warn';
+  message_zh: string;
+  one_click_fix_label_zh: string;
+  suggested_hotfix_payload: Record<string, unknown>;
+}
+
+export interface CriticReport {
+  report_id: string;
+  cas_sha256: string;
+  episode_id: string;
+  verdict: 'pass' | 'block';
+  issues: CriticIssue[];
+  telemetry: Record<string, unknown>;
+  isolated_session_backend: string;
+  checked_at: string;
+}
+
+export interface ExportSegmentRecord {
+  beat_id: string;
+  scene_index: number;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  seg_hash: string;
+  cache_hit: boolean;
+  source_kind: string;
+}
+
+export interface ExportArtifact {
+  export_id: string;
+  episode_id: string;
+  revision_id: string;
+  video_sha256: string;
+  video_url: string;
+  contact_sheet_sha256: string;
+  contact_sheet_url: string;
+  segments: ExportSegmentRecord[];
+  duration_sec: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+  pix_fmt: string;
+  black_frame_segments: number;
+  mean_luma: number;
+  lufs: number;
+  true_peak_dbfs: number;
+  reused_beats: number;
+  rerendered_beats: number;
+  created_at: string;
+}
+
+export interface ExportResponse {
+  export_artifact: ExportArtifact;
+  critic_verdict: 'pass' | 'block';
+  critic_pointer: string;
+  critic_report: CriticReport | null;
+  episode_detail: EpisodeDetailResponse;
+}
+
+export interface HotfixResponse {
+  episode_id: string;
+  beat_id: string;
+  mode: 'script' | 'voice' | 'visual';
+  hotfix_elapsed_ms: number;
+  reused_beat_ids: string[];
+  rerendered_beat_ids: string[];
+  previous_revision_id: string;
+  revision_id: string;
+  export_artifact: ExportArtifact;
+  critic_verdict: 'pass' | 'block';
+  critic_pointer: string;
+  episode_detail: EpisodeDetailResponse;
+}
+
+export interface ExportRollbackResponse {
+  episode_id: string;
+  active_revision_id: string;
+  restored_from_revision_id: string;
+  video_sha256: string;
+  video_url: string;
+  pi_entry_id: string | null;
+  session_synced: boolean;
+  export_artifact: ExportArtifact | null;
+  episode_detail: EpisodeDetailResponse;
 }

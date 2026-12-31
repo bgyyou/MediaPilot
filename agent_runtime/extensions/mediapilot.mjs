@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runComputerUseOperator } from "../specialists/computer_use_operator.mjs";
+import { runRuthlessCritic } from "../specialists/ruthless_critic.mjs";
 import { runVisualCodeArtist } from "../specialists/visual_code_artist.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -569,6 +570,40 @@ export const MEDIA_PILOT_TOOL_SPECS = [
         },
       },
       required: ["episode_id", "target_rev"],
+    },
+  },
+  {
+    name: "run_ruthless_critic",
+    label: "Run Isolated Ruthless Critic",
+    description:
+      "Dispatch cold-start isolated RuthlessCritic (`SessionManager.inMemory()`) to audit 5 blocking redlines (risk_blacklist, emoji, black frames/res/fps, loudness/silence, A/V desync), persist full JSON in CAS, and return a < 300B compact pointer.",
+    parameters: {
+      type: "object",
+      properties: {
+        beats: {
+          type: "array",
+          description: "Array of episode beats ({beat_id, scene_index, spoken_text, visual_directive}).",
+          items: { type: "object" },
+        },
+        contact_sheet_path: {
+          type: "string",
+          description: "Optional path to exported contact sheet PNG.",
+        },
+        episode_id: {
+          type: "string",
+          description: "Target episode identifier.",
+        },
+        risk_blacklist: {
+          type: "array",
+          description: "Optional extra Domain Pack risk_blacklist terms.",
+          items: { type: "string" },
+        },
+        telemetry: {
+          type: "object",
+          description: "Optional export telemetry (width, height, fps, black_frame_segments, lufs, video_duration_sec, audio_duration_sec, silence_dead_zones_count).",
+        },
+      },
+      required: ["episode_id"],
     },
   },
   {
@@ -1462,6 +1497,28 @@ export default function mediapilotExtension(pi) {
             details: {
               pointer_bytes: res.byteLen,
               cas_sha256: res.pointer.cas_sha256,
+              session_backend: res.isolationMeta.session_backend,
+            },
+          };
+        }
+
+        if (spec.name === "run_ruthless_critic") {
+          const epId = String(params?.episode_id || "ep-sample-ledger-01").trim();
+          const res = await runRuthlessCritic({
+            episode_id: epId,
+            beats: Array.isArray(params?.beats) ? params.beats : [],
+            risk_blacklist: Array.isArray(params?.risk_blacklist) ? params.risk_blacklist : [],
+            telemetry: params?.telemetry && typeof params.telemetry === "object" ? params.telemetry : {},
+            contact_sheet_path: params?.contact_sheet_path || null,
+            data_dir: dataDir,
+          });
+          return {
+            content: [{ type: "text", text: res.serialized }],
+            details: {
+              pointer_bytes: res.byteLen,
+              verdict: res.pointer.verdict,
+              cas_sha256: res.pointer.cas_sha256,
+              issues_count: res.pointer.issues_count,
               session_backend: res.isolationMeta.session_backend,
             },
           };
