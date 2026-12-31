@@ -62,7 +62,12 @@ from app.knowledge.topic_generator import (
 )
 from app.knowledge.triage import BatchTriageReport, ViralBatchTriageEngine
 from app.memory.store import MemoryStore
-from app.render.stitcher import SegmentStitcher
+from app.render.critic import run_ruthless_critic_audit
+from app.render.stitcher import (
+    SegmentStitcher,
+    measure_mp4_audio_loudness,
+    measure_silence_dead_zones,
+)
 from app.runtime.pi_bridge import PiRuntimeBridge
 from app.runtime.pi_rpc_bridge import PiRpcRuntimeBridge
 from app.trends.adapters import (
@@ -1251,62 +1256,79 @@ def create_router(state: StudioState) -> APIRouter:
             )
         return state.stitcher
 
-    @router.post("/episodes/{episode_id}/export", response_model=ExportResponse)
-    def export_episode_reel(episode_id: str, req: ExportRequest) -> ExportResponse:
-        import re as _re
-
-        emoji_re = _re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+    @router.post("/episodes/{episode_id}/critic")
+    def run_episode_critic_gate(episode_id: str, pack_id: str = Query(default="fde_enterprise")) -> dict[str, object]:
+        stitcher = _ensure_stitcher()
         try:
             episode, _ = state.dag.get_episode(episode_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        # Pre-export compliance & emoji check (upgraded to full isolated RuthlessCritic in Commit 3)
-        block_issues: list[dict[str, object]] = []
-        if not req.bypass_critic_for_test:
-            scan = state.redline_scanner.scan_beats(episode.beats, pack_id=req.pack_id)
-            for m in scan.matches:
-                if m.severity == "block":
-                    block_issues.append(
-                        {
-                            "beat_id": m.beat_id,
-                            "code": m.category,
-                            "severity": "block",
-                            "message_zh": f"发现违禁表达「{m.matched_text}」，{m.human_label}。",
-                            "one_click_fix_label_zh": "一键改稳妥",
-                            "suggested_hotfix_payload": {
-                                "beat_id": m.beat_id,
-                                "mode": "script",
-                                "instruction": m.safe_replacement,
-                            },
-                        }
-                    )
-            for beat in episode.beats:
-                if emoji_re.search(beat.spoken_text) or emoji_re.search(beat.visual_directive):
-                    cleaned = emoji_re.sub("", beat.spoken_text).strip()
-                    block_issues.append(
-                        {
-                            "beat_id": beat.beat_id,
-                            "code": "emoji_forbidden",
-                            "severity": "block",
-                            "message_zh": f"第 {beat.scene_index:02d} 镜含有表情符号，成片规范要求零表情符号。",
-                            "one_click_fix_label_zh": "一键去掉表情",
-                            "suggested_hotfix_payload": {
-                                "beat_id": beat.beat_id,
-                                "mode": "script",
-                                "new_text": cleaned,
-                            },
-                        }
-                    )
-            if block_issues:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "verdict": "block",
-                        "message_zh": f"合规检查发现 {len(block_issues)} 处风险，已拦截导出。",
-                        "issues": block_issues,
-                    },
-                )
+        tel: dict[str, object] = {}
+        sheet_path: str | None = None
+        if episode.active_export_sha256:
+            try:
+                mp4_p = stitcher.get_export_mp4_path(episode.active_export_sha256)
+                from app.visual.factory import probe_mp4_stream_metrics
+
+                metrics = probe_mp4_stream_metrics(mp4_p, inspect_black_and_motion=True)
+                lufs, tp, a_dur = measure_mp4_audio_loudness(mp4_p, stitcher.scratch_dir)
+                dead_zones = measure_silence_dead_zones(mp4_p, stitcher.scratch_dir)
+                tel = {
+                    "width": metrics.width,
+                    "height": metrics.height,
+                    "fps": metrics.fps,
+                    "black_frame_segments": metrics.black_frame_segments,
+                    "lufs": lufs,
+                    "true_peak_dbfs": tp,
+                    "video_duration_sec": metrics.duration_sec,
+                    "audio_duration_sec": a_dur,
+                    "silence_dead_zones_count": len(dead_zones),
+                }
+                sheet_p = stitcher.get_export_contact_sheet_path(episode.active_export_sha256)
+                sheet_path = str(sheet_p)
+            except Exception:
+                pass
+
+        report, pointer_json = run_ruthless_critic_audit(
+            episode,
+            cas_dir=state.settings.cas_dir,
+            redline_scanner=state.redline_scanner,
+            pack_id=pack_id,
+            telemetry=tel,
+            contact_sheet_path=sheet_path,
+        )
+        return {
+            "verdict": report.verdict,
+            "pointer": pointer_json,
+            "pointer_bytes": len(pointer_json.encode("utf-8")),
+            "report": report.model_dump(mode="json"),
+        }
+
+    @router.post("/episodes/{episode_id}/export", response_model=ExportResponse)
+    def export_episode_reel(episode_id: str, req: ExportRequest) -> ExportResponse:
+        try:
+            episode, _ = state.dag.get_episode(episode_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        # Pre-export cold-start isolated RuthlessCritic audit
+        pre_report, pre_pointer = run_ruthless_critic_audit(
+            episode,
+            cas_dir=state.settings.cas_dir,
+            redline_scanner=state.redline_scanner,
+            pack_id=req.pack_id,
+        )
+        if not req.bypass_critic_for_test and pre_report.verdict == "block":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "verdict": "block",
+                    "message_zh": f"合规检查发现 {len(pre_report.issues)} 处风险，已拦截导出。",
+                    "critic_pointer": pre_pointer,
+                    "issues": [i.model_dump(mode="json") for i in pre_report.issues],
+                },
+            )
 
         stitcher = _ensure_stitcher()
         try:
@@ -1334,6 +1356,30 @@ def create_router(state: StudioState) -> APIRouter:
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+        # Post-export full telemetry Critic audit (resolution, FPS, black frames, LUFS, A/V sync)
+        mp4_p = stitcher.get_export_mp4_path(artifact.video_sha256)
+        _, _, a_dur = measure_mp4_audio_loudness(mp4_p, stitcher.scratch_dir)
+        dead_zones = measure_silence_dead_zones(mp4_p, stitcher.scratch_dir)
+        post_tel = {
+            "width": artifact.width,
+            "height": artifact.height,
+            "fps": artifact.fps,
+            "black_frame_segments": artifact.black_frame_segments,
+            "lufs": artifact.lufs,
+            "true_peak_dbfs": artifact.true_peak_dbfs,
+            "video_duration_sec": artifact.duration_sec,
+            "audio_duration_sec": a_dur,
+            "silence_dead_zones_count": len(dead_zones),
+        }
+        post_report, post_pointer = run_ruthless_critic_audit(
+            detail.episode,
+            cas_dir=state.settings.cas_dir,
+            redline_scanner=state.redline_scanner,
+            pack_id=req.pack_id,
+            telemetry=post_tel,
+            contact_sheet_path=str(stitcher.get_export_contact_sheet_path(artifact.video_sha256)),
+        )
+
         state.emit(
             "episode_exported",
             {
@@ -1343,12 +1389,14 @@ def create_router(state: StudioState) -> APIRouter:
                 "reused_beats": artifact.reused_beats,
                 "rerendered_beats": artifact.rerendered_beats,
                 "lufs": artifact.lufs,
+                "critic_verdict": post_report.verdict,
             },
         )
         return ExportResponse(
             export_artifact=artifact,
-            critic_verdict="pass",
-            critic_pointer="",
+            critic_verdict=post_report.verdict,
+            critic_pointer=post_pointer,
+            critic_report=post_report,
             episode_detail=detail,
         )
 

@@ -16,6 +16,7 @@ import mediapilotExtension, {
   pruneStaleToolResults,
 } from "../extensions/mediapilot.mjs";
 import { runComputerUseOperator } from "../specialists/computer_use_operator.mjs";
+import { runRuthlessCritic } from "../specialists/ruthless_critic.mjs";
 import { SPECIALIST_POINTER_MAX_BYTES } from "../specialists/session_isolation.mjs";
 import { runVisualCodeArtist } from "../specialists/visual_code_artist.mjs";
 
@@ -33,6 +34,7 @@ const EXPECTED_TOOLS = [
   "propose_script_forks",
   "propose_visual_forks",
   "rollback_episode_or_beat",
+  "run_ruthless_critic",
   "scan_script_compliance",
   "search_knowledge",
   "synthesize_beat_voice",
@@ -132,7 +134,7 @@ function locatePiCliBundle() {
   return null;
 }
 
-test("registers all 13 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
+test("registers all 14 MediaPilot tools in deterministic alphabetical order with zero kernel fork", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-unit-"));
   try {
     process.env.MEDIAPILOT_DATA_DIR = tmpDir;
@@ -658,6 +660,94 @@ test("VisualCodeArtist and ComputerUseOperator execute in isolated in-memory ses
     assert.equal(forksOut.ok, true);
     assert.equal(forksOut.execution_tier, "tier2_fork");
     assert.equal(forksOut.fork_options.length, 2);
+  } finally {
+    delete process.env.MEDIAPILOT_DATA_DIR;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("RuthlessCritic executes in cold-start isolated session, blocks redlines/emoji/telemetry errors, passes clean reel, and returns <300B pointer", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mp-ext-stage5-critic-"));
+  try {
+    process.env.MEDIAPILOT_DATA_DIR = tmpDir;
+    const { pi, ctx, registeredTools, sessionEntries } = createMockPi(tmpDir);
+    mediapilotExtension(pi);
+    const parentBefore = sessionEntries.length;
+
+    // 1. Adversarial: risk_blacklist + emoji + black frame + loudness error + A/V desync
+    const badRes = await runRuthlessCritic({
+      episode_id: "ep-critic-bad",
+      beats: [
+        {
+          beat_id: "beat-01",
+          scene_index: 1,
+          spoken_text: "用了这个稳赚不赔，100%零风险🔥，躺着赚钱。",
+          visual_directive: "亮色实景",
+        },
+      ],
+      telemetry: {
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        black_frame_segments: 1,
+        lufs: -20.5,
+        video_duration_sec: 10.0,
+        audio_duration_sec: 8.5,
+        silence_dead_zones_count: 1,
+      },
+      data_dir: tmpDir,
+    });
+    assert.ok(badRes.byteLen < SPECIALIST_POINTER_MAX_BYTES, `Critic pointer too large: ${badRes.byteLen}B`);
+    assert.equal(badRes.pointer.verdict, "block");
+    assert.ok(badRes.pointer.issues_count >= 5);
+    assert.ok(fs.existsSync(badRes.isolationMeta.report_path));
+    const reportJson = JSON.parse(fs.readFileSync(badRes.isolationMeta.report_path, "utf8"));
+    const codes = new Set(reportJson.issues.map((i) => i.code));
+    assert.ok(codes.has("risk_blacklist"));
+    assert.ok(codes.has("emoji_forbidden"));
+    assert.ok(codes.has("black_frame_detected"));
+    assert.ok(codes.has("loudness_out_of_range"));
+    assert.ok(codes.has("av_desync"));
+    assert.ok(codes.has("audio_silence_dead_zone"));
+
+    // 2. Clean reel passes silently via extension tool `run_ruthless_critic`
+    const criticTool = registeredTools.get("run_ruthless_critic");
+    const cleanOut = await criticTool.execute(
+      "call_critic_clean",
+      {
+        episode_id: "ep-critic-clean",
+        beats: [
+          {
+            beat_id: "beat-01",
+            scene_index: 1,
+            spoken_text: "三分钟把非标采购单理顺，异常项交主管复核拍板。",
+            visual_directive: "亮色现代办公室桌面",
+          },
+        ],
+        telemetry: {
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          black_frame_segments: 0,
+          lufs: -14.1,
+          video_duration_sec: 10.0,
+          audio_duration_sec: 10.0,
+          silence_dead_zones_count: 0,
+        },
+      },
+      null,
+      null,
+      ctx
+    );
+    const cleanText = cleanOut.content[0].text;
+    assert.ok(Buffer.byteLength(cleanText, "utf8") < 300);
+    const cleanParsed = JSON.parse(cleanText);
+    assert.equal(cleanParsed.verdict, "pass");
+    assert.equal(cleanParsed.issues_count, 0);
+    assert.equal(cleanParsed.status, "approved");
+
+    // Zero leakage into parent session entries
+    assert.equal(sessionEntries.length, parentBefore);
   } finally {
     delete process.env.MEDIAPILOT_DATA_DIR;
     fs.rmSync(tmpDir, { recursive: true, force: true });
