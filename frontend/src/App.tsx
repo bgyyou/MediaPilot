@@ -398,6 +398,15 @@ export default function App() {
       if (episodeId !== activeEpisodeId) {
         await loadEpisodeBundle(episodeId);
       }
+      if (!chosen) {
+        // 参考片风格克隆生成的新单集不在当前选题列表里，进脚本前先同步一次选题栏。
+        try {
+          const refreshed = await api.getProposals(activePackId);
+          setProposals(refreshed);
+        } catch {
+          // Non-blocking: 单集本体已加载成功。
+        }
+      }
       await navigateToStage('script');
     } catch (err) {
       setError(err instanceof Error ? err.message : '载入选题失败。');

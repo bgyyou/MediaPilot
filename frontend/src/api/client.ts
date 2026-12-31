@@ -29,6 +29,9 @@ import type {
   ScriptRewriteResponse,
   SkillDefinition,
   SpecialistArtifact,
+  StyleDnaApplyRequest,
+  StyleDnaApplyResponse,
+  StyleDnaProfile,
   TopicGenerateResponse,
   VaultResponse,
   VideoThemeId,
@@ -46,6 +49,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
     ...init,
   });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`请求失败 (${res.status}): ${detail || res.statusText}`);
+  }
+  return (await res.json()) as T;
+}
+
+async function upload<T>(path: string, formData: FormData): Promise<T> {
+  const res = await fetch(path, { method: 'POST', body: formData });
   if (!res.ok) {
     const detail = await res.text();
     throw new Error(`请求失败 (${res.status}): ${detail || res.statusText}`);
@@ -416,4 +428,23 @@ export const api = {
     ),
   listExports: (episodeId: string) =>
     request<ExportArtifact[]>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/exports`),
+  extractStyleDna: (
+    file: File,
+    options: { pack_id?: string; mode?: 'auto' | 'stub' } = {},
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    if (options.pack_id) {
+      formData.append('pack_id', options.pack_id);
+    }
+    if (options.mode) {
+      formData.append('mode', options.mode);
+    }
+    return upload<StyleDnaProfile>('/api/v1/style-dna/extract', formData);
+  },
+  applyStyleDna: (dnaId: string, body: StyleDnaApplyRequest) =>
+    request<StyleDnaApplyResponse>(`/api/v1/style-dna/${encodeURIComponent(dnaId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
