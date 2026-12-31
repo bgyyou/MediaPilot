@@ -8,8 +8,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncGenerator
+from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -36,6 +37,7 @@ from app.compliance.redline_scanner import (
 )
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
+from app.dna.extractor import StyleDnaExtractor
 from app.knowledge.domain_pack import (
     DomainPackBundle,
     DomainPackCreateRequest,
@@ -123,6 +125,9 @@ from app.schemas import (
     SkillResolveRequest,
     SpecialistArtifact,
     SpecialistRequest,
+    StyleDnaApplyRequest,
+    StyleDnaApplyResponse,
+    StyleDnaProfile,
     VaultAmmoItem,
     VaultResponse,
     VaultStyleDna,
@@ -155,6 +160,7 @@ class StudioState:
     plain_rewriter: BossPlainSpeechRewriter
     voice_engine: VoiceCapsuleEngine
     visual_factory: VisualAssetFactory
+    style_dna_extractor: StyleDnaExtractor
     stitcher: SegmentStitcher | None = None
     events: deque[dict[str, object]] = field(default_factory=lambda: deque(maxlen=64))
 
@@ -1590,6 +1596,73 @@ def create_router(state: StudioState) -> APIRouter:
                 "Content-Length": str(len(raw)),
             },
         )
+
+    # ---- Stage 6: Reference-Film Style-DNA Extract & Style Clone Apply ----
+    @router.post("/style-dna/extract", response_model=StyleDnaProfile)
+    async def extract_style_dna(
+        file: UploadFile = File(...),
+        pack_id: str = Form("fde_enterprise"),
+        mode: str = Form("auto"),
+    ) -> StyleDnaProfile:
+        resolved_mode = (mode or "auto").strip().lower()
+        if resolved_mode not in {"auto", "stub"}:
+            raise HTTPException(status_code=400, detail=f"Unsupported mode: {mode}")
+        safe_pack = (pack_id or "fde_enterprise").strip() or "fde_enterprise"
+        raw_filename = Path(file.filename or "reference.mp4").name.strip() or "reference.mp4"
+
+        upload_dir = state.settings.data_dir / "style_dna" / "_uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(raw_filename).suffix or ".mp4"
+        temp_path = upload_dir / f"upload_{uuid4().hex[:12]}{suffix}"
+        try:
+            payload = await file.read()
+            temp_path.write_bytes(payload)
+            profile = state.style_dna_extractor.extract_from_file(
+                video_path=str(temp_path),
+                filename=raw_filename,
+                pack_id=safe_pack,
+                mode=resolved_mode,  # type: ignore[arg-type]
+            )
+        finally:
+            try:
+                if temp_path.exists():
+                    temp_path.unlink()
+            except OSError:
+                pass
+            await file.close()
+
+        state.emit(
+            "style_dna_extracted",
+            {
+                "dna_id": profile.dna_id,
+                "pack_id": safe_pack,
+                "shot_count": profile.shot_count,
+                "extraction_mode": profile.extraction_mode,
+                "dna_doc_id": profile.dna_doc_id,
+                "script_doc_id": profile.script_doc_id,
+            },
+        )
+        return profile
+
+    @router.post("/style-dna/{dna_id}/apply", response_model=StyleDnaApplyResponse)
+    def apply_style_dna(dna_id: str, req: StyleDnaApplyRequest) -> StyleDnaApplyResponse:
+        try:
+            result = state.style_dna_extractor.apply_to_topic(dna_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.emit(
+            "style_dna_applied",
+            {
+                "dna_id": result.dna_id,
+                "episode_id": result.episode_detail.episode.episode_id,
+                "applied_theme": result.applied_theme,
+                "applied_pace": result.applied_pace,
+                "beat_count": len(result.episode_detail.episode.beats),
+            },
+        )
+        return result
 
     # ---- Vault (Voice Personas, Style DNA, Traceable Case Library) ----
     @router.get("/vault", response_model=VaultResponse)

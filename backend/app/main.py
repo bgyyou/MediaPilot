@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import hmac
+import os
 from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents.director import PilotDirector
@@ -20,6 +22,7 @@ from app.compliance.plain_rewriter import BossPlainSpeechRewriter
 from app.compliance.redline_scanner import RedlineScanner
 from app.config import Settings
 from app.core.state_dag import EpisodeDAGStore
+from app.dna.extractor import StyleDnaExtractor
 from app.knowledge.domain_pack import DomainPackManager
 from app.knowledge.lightrag_index import KnowledgeVaultIndex
 from app.knowledge.parent_store import ParentStore
@@ -90,6 +93,11 @@ def create_app(
         visual_factory=visual_factory,
         voice_engine=voice_engine,
     )
+    style_dna_extractor = StyleDnaExtractor(
+        settings=resolved_settings,
+        parent_store=parent_store,
+        dag_store=dag_store,
+    )
     if hasattr(pi_bridge, "attach_visual_factory"):
         pi_bridge.attach_visual_factory(visual_factory)
 
@@ -110,6 +118,7 @@ def create_app(
         plain_rewriter=plain_rewriter,
         voice_engine=voice_engine,
         visual_factory=visual_factory,
+        style_dna_extractor=style_dna_extractor,
         stitcher=stitcher,
     )
 
@@ -135,6 +144,18 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def session_token_guard(request, call_next):  # type: ignore[no-untyped-def]
+        expected_token = os.environ.get("MEDIAPILOT_SESSION_TOKEN", "").strip()
+        if expected_token and request.url.path.startswith("/api/"):
+            provided = request.headers.get("X-MediaPilot-Session", "").strip()
+            if not provided or not hmac.compare_digest(provided, expected_token):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or missing MediaPilot session token"},
+                )
+        return await call_next(request)
 
     @app.get("/healthz")
     def healthz() -> dict[str, object]:
