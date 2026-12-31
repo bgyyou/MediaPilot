@@ -1,0 +1,17 @@
+{
+  "name": "mediapilot-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "MediaPilot thin Electron shell wrapping the local FastAPI control plane",
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "start": "electron dist/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "electron": "^33.2.0",
+    "typescript": "^5.7.3"
+  }
+}
