@@ -1,0 +1,150 @@
+{
+  "schema_version": "stage4.r2.v1",
+  "description": "Sanitized Stage 4 R2 High-Energy Golden Benchmark: Bright Magazine & SaaS 30fps Edge CDP Capture, 3 High-Energy GSAP Templates with Dynamic Karaoke Captions, 1.2x Punchy Voice (>=4.4 cps, 0 tail cut), Sidechain-Ducked Multi-Track BGM + Foley SFX (-14 LUFS), 5-Channel CAS Normalization, <300B Specialist Isolation, and Stage 3 Polish Regression.",
+  "video_spec_gate": {
+    "width": 1080,
+    "height": 1920,
+    "fps_target": 30.0,
+    "fps_tolerance": 0.5,
+    "codec_name": "h264",
+    "pix_fmt": "yuv420p",
+    "max_black_frame_segments": 0,
+    "min_bright_mean_luma": 145.0,
+    "min_hyperframes_motion_luma_diff": 1.2,
+    "min_hyperframes_early_0_6s_diff": 0.85,
+    "min_hyperframes_2s_window_diff": 0.45,
+    "min_speaking_rate_cps": 4.4
+  },
+  "capture_gate_case": {
+    "beat_id": "beat-03",
+    "scene_index": 3,
+    "spoken_text": "后来我们把装柜前的单子拉成一张清单，谁改过数量、差了几箱、差在哪张单，三分钟全摆在台面上。",
+    "capture_query": "402 差额核验，标红",
+    "target_duration_sec": 4.4,
+    "output_slug": "01_computer_use_bright_30fps.mp4",
+    "min_redacted_count": 3,
+    "required_kinematics_fields": [
+      "bezier_arc_deviation_px",
+      "easing",
+      "typing_char_delays_ms",
+      "scroll_decay_ratio",
+      "scroll_impulses_px"
+    ]
+  },
+  "hyperframes_cinematic_beats": [
+    {
+      "beat_id": "beat-01",
+      "scene_index": 1,
+      "template_id": "bright_paper_collage_slam",
+      "headline": "少了整整两板货！",
+      "sub_caption": "402 号装箱单与码头水单实时对撞",
+      "spoken_text": "上个月发走的一条高柜，货都到港了，仓库对账才发现工厂手写单和码头水单少了整整两板货。",
+      "source_evidence": "402 号装箱单与码头出库回执记录",
+      "duration_sec": 4.2,
+      "output_slug": "02_hyperframes_bright_collage_slam.mp4"
+    },
+    {
+      "beat_id": "beat-02",
+      "scene_index": 2,
+      "template_id": "bright_bar_race_vs_split",
+      "headline": "熬夜划单 vs 自动标红",
+      "sub_caption": "42 分钟人工核表降到 3 分钟自动平账",
+      "spoken_text": "以前每到月底，会计和跟单熬到半夜一点拿荧光笔逐行划单子，划漏一行这一柜就白干半个月。",
+      "source_evidence": "批发仓库月结核单耗时对比记录",
+      "duration_sec": 4.2,
+      "output_slug": "03_hyperframes_bright_bar_race_split.mp4"
+    },
+    {
+      "beat_id": "beat-04",
+      "scene_index": 4,
+      "template_id": "bright_roi_kinetic_punch",
+      "headline": "封柜之前，先平细账",
+      "sub_caption": "异常差额 100% 标红 · 交主管签字放行",
+      "spoken_text": "做外贸做批发利润本来就薄，装柜先把三张单据差额核平，少算清一笔杂费这一柜就白跑。",
+      "source_evidence": "外贸单柜杂费与差额预核对台账",
+      "duration_sec": 4.0,
+      "output_slug": "04_hyperframes_bright_roi_kinetic.mp4"
+    }
+  ],
+  "reel_preview_order": [
+    "02_hyperframes_bright_collage_slam.mp4",
+    "03_hyperframes_bright_bar_race_split.mp4",
+    "01_computer_use_bright_30fps.mp4",
+    "04_hyperframes_bright_roi_kinetic.mp4"
+  ],
+  "five_channel_matrix": [
+    {
+      "source_kind": "computer_use_capture",
+      "expected_label_zh": "真机录屏",
+      "output_slug": "01_computer_use_bright_30fps.mp4"
+    },
+    {
+      "source_kind": "hyperframes_motion",
+      "expected_label_zh": "电影动效",
+      "output_slug": "02_hyperframes_bright_collage_slam.mp4"
+    },
+    {
+      "source_kind": "ai_image_still",
+      "expected_label_zh": "实景静帧",
+      "visual_directive": "阳光充足的现代外贸物流办公桌与清爽纸质装箱核对单特写，明亮商业杂志摄影。",
+      "output_slug": "05_ai_image_still_ken_burns.mp4"
+    },
+    {
+      "source_kind": "ai_video_clip",
+      "expected_label_zh": "AI 镜头",
+      "visual_directive": "明亮日光现代仓储发货区整齐纸箱与木托盘横向推进镜头。",
+      "output_slug": "06_ai_video_clip_broll.mp4"
+    },
+    {
+      "source_kind": "user_footage",
+      "expected_label_zh": "实拍上传",
+      "output_slug": "07_user_footage_normalized.mp4"
+    }
+  ],
+  "specialist_isolation_cases": [
+    {
+      "specialist": "VisualCodeArtist",
+      "script_rel_path": "agent_runtime/specialists/visual_code_artist.mjs",
+      "shot_id": "beat-02",
+      "expected_source_type": "hyperframes_motion",
+      "max_pointer_bytes": 300
+    },
+    {
+      "specialist": "ComputerUseOperator",
+      "script_rel_path": "agent_runtime/specialists/computer_use_operator.mjs",
+      "shot_id": "beat-04",
+      "expected_source_type": "computer_use_capture",
+      "max_pointer_bytes": 300
+    }
+  ],
+  "stage3_carryover_polish_cases": {
+    "suffix_overlap_cases": [
+      {
+        "id": "dedup_01",
+        "pack_id": "fde_enterprise",
+        "raw_text": "怕装柜漏箱的老板，私信领核对表，今晚就能把三张单拉平。",
+        "must_contain": "参考台面核对表",
+        "forbidden_substrings": ["核对表核对表"]
+      },
+      {
+        "id": "dedup_02",
+        "pack_id": "fde_enterprise",
+        "raw_text": "按国家级标准核验，加我微信看公开案例，或者私信领表。",
+        "must_contain": "工业生产标准",
+        "forbidden_substrings": ["标准标准", "公开案例看公开案例", "核对表表"]
+      },
+      {
+        "id": "dedup_03",
+        "pack_id": "fde_enterprise",
+        "raw_text": "这套核单流程100%零差错，私信领台面核对表！",
+        "must_contain": "参考台面核对表",
+        "forbidden_substrings": ["核对表台面核对表", "核对表核对表"]
+      }
+    ],
+    "word_timestamp_pause_case": {
+      "spoken_text": "以前装柜对账熬到凌晨，[PAUSE 0.4S] 现在用 AI Agent Automatic Checker 核对 SKU 细账。",
+      "expected_anchored_window_sec": [2.28, 2.46],
+      "expected_valley_fallback_window_sec": [0.88, 1.05]
+    }
+  }
+}

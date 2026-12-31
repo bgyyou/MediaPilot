@@ -222,6 +222,70 @@ class ComplianceScanResponse(BaseModel):
     scan_ms: float
 
 
+def deduplicate_replacement_overlap(
+    prefix_text: str,
+    replacement: str,
+    following_text: str,
+) -> tuple[str, int]:
+    """Eliminate boundary prefix/suffix duplication when patching a redline span.
+
+    Example:
+      `私信领` -> `参考台面核对表` before `核对表` yields `("参考台面核对表", 3)`
+      so the patched result is `参考台面核对表` (never `参考台面核对表核对表`).
+    """
+    if not replacement:
+        return replacement, 0
+
+    eff_rep = replacement
+    # 1. Deduplicate preceding prefix overlap (>= 2 CJK/alnum chars, e.g. "参考" + "参考台面核对表")
+    if prefix_text:
+        max_p = min(len(prefix_text), len(eff_rep) - 1)
+        for p in range(max_p, 1, -1):
+            cand = eff_rep[:p]
+            if prefix_text.endswith(cand) and all(
+                ("\u4e00" <= c <= "\u9fff") or c.isalnum() for c in cand
+            ):
+                eff_rep = eff_rep[p:]
+                break
+
+    if not eff_rep or not following_text:
+        return eff_rep, 0
+
+    # 2. Deduplicate direct suffix-to-following-prefix overlap (e.g. "...核对表" + "核对表...")
+    max_k = min(len(eff_rep), len(following_text))
+    for k in range(max_k, 0, -1):
+        cand = following_text[:k]
+        if not eff_rep.endswith(cand):
+            continue
+        if not all(("\u4e00" <= c <= "\u9fff") or c.isalnum() for c in cand):
+            continue
+        if k >= 2:
+            if cand.isascii() and k < len(following_text) and following_text[k].isalnum():
+                continue
+            return eff_rep, k
+        # k == 1: only deduplicate standalone 1-char CJK noun (not the head of a 2-char compound like "录屏")
+        if "\u4e00" <= cand <= "\u9fff":
+            next_is_cjk = len(following_text) > 1 and ("\u4e00" <= following_text[1] <= "\u9fff")
+            if not next_is_cjk:
+                return eff_rep, 1
+
+    # 3. Handle verb+noun telescopic overlap (e.g. rep="看主页公开案例" before "看公开案例")
+    for lead_len in (2, 1):
+        if len(eff_rep) <= lead_len + 2 or not following_text.startswith(eff_rep[:lead_len]):
+            continue
+        lead = eff_rep[:lead_len]
+        if not all("\u4e00" <= c <= "\u9fff" for c in lead):
+            continue
+        rem_follow = following_text[lead_len:]
+        max_tail = min(len(eff_rep) - lead_len, len(rem_follow))
+        for t_len in range(max_tail, 1, -1):
+            tail_cand = rem_follow[:t_len]
+            if eff_rep.endswith(tail_cand) and all("\u4e00" <= c <= "\u9fff" for c in tail_cand):
+                return eff_rep, lead_len + t_len
+
+    return eff_rep, 0
+
+
 def _default_safe_replacement_for_pack_pattern(pattern: str, pack_id: str) -> str:
     low = pattern.lower()
     if any(k in low for k in ("微信", "私信", "扫码", "加群", "v")):
@@ -382,7 +446,7 @@ class RedlineScanner:
         patched_parts: list[str] = []
         cursor = 0
 
-        for s_i, e_i, rule in accepted:
+        for idx, (s_i, e_i, rule) in enumerate(accepted):
             surface = text[s_i:e_i]
             matches.append(
                 ComplianceMatch(
@@ -400,9 +464,17 @@ class RedlineScanner:
                     beat_id=beat_id,
                 )
             )
-            patched_parts.append(text[cursor:s_i])
-            patched_parts.append(rule.safe_replacement)
-            cursor = e_i
+            prefix_chunk = text[cursor:s_i]
+            next_start = accepted[idx + 1][0] if idx + 1 < len(accepted) else len(text)
+            following_window = text[e_i:next_start]
+            eff_rep, consumed_follow = deduplicate_replacement_overlap(
+                prefix_chunk,
+                rule.safe_replacement,
+                following_window,
+            )
+            patched_parts.append(prefix_chunk)
+            patched_parts.append(eff_rep)
+            cursor = e_i + consumed_follow
 
         patched_parts.append(text[cursor:])
         return matches, "".join(patched_parts)

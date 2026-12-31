@@ -29,6 +29,7 @@ from app.memory.store import MemoryStore
 from app.runtime.pi_rpc_bridge import build_runtime_bridge
 from app.skills.registry import SkillRegistry
 from app.trends.adapters import TrendAdapterRegistry
+from app.visual.factory import VisualAssetFactory
 
 
 def create_app(
@@ -78,6 +79,12 @@ def create_app(
         dag_store=dag_store,
         aligner=audio_aligner,
     )
+    visual_factory = VisualAssetFactory(
+        settings=resolved_settings,
+        dag_store=dag_store,
+    )
+    if hasattr(pi_bridge, "attach_visual_factory"):
+        pi_bridge.attach_visual_factory(visual_factory)
 
     state = StudioState(
         settings=resolved_settings,
@@ -95,6 +102,7 @@ def create_app(
         redline_scanner=redline_scanner,
         plain_rewriter=plain_rewriter,
         voice_engine=voice_engine,
+        visual_factory=visual_factory,
     )
 
     @asynccontextmanager

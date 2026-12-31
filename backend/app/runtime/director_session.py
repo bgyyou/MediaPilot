@@ -28,6 +28,21 @@ from app.skills.registry import SkillRegistry
 SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
     [
         {
+            "name": "capture_real_demo",
+            "description": "Dispatch isolated ComputerUseOperator session to record a 1080x1920@30fps H.264 human-paced browser/ledger walkthrough with pre-record privacy redaction, returning a < 300B CAS pointer.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "beat_id": {"type": "STRING"},
+                    "capture_query": {"type": "STRING"},
+                    "duration_sec": {"type": "NUMBER"},
+                    "episode_id": {"type": "STRING"},
+                    "mode": {"type": "STRING"},
+                },
+                "required": ["episode_id", "beat_id"],
+            },
+        },
+        {
             "name": "distill_taste_rule",
             "description": "Distill a dated one-line creator preference rule into TASTE_MEMORY.md and append audit log to FLIGHT_LOG.md.",
             "parameters": {
@@ -50,6 +65,23 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
                     "pack_id": {"type": "STRING"},
                     "seed_topic": {"type": "STRING"},
                 },
+            },
+        },
+        {
+            "name": "generate_visual_shot",
+            "description": "Dispatch isolated VisualCodeArtist session to author & render a 1080x1920@30fps H.264 visual shot into CAS, returning a < 300B CAS pointer.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "beat_id": {"type": "STRING"},
+                    "duration_sec": {"type": "NUMBER"},
+                    "episode_id": {"type": "STRING"},
+                    "mode": {"type": "STRING"},
+                    "source_type": {"type": "STRING"},
+                    "template_id": {"type": "STRING"},
+                    "visual_directive": {"type": "STRING"},
+                },
+                "required": ["episode_id", "beat_id"],
             },
         },
         {
@@ -82,6 +114,19 @@ SORTED_DIRECTOR_TOOL_DECLARATIONS: list[dict[str, Any]] = sorted(
                 "type": "OBJECT",
                 "properties": {
                     "beat_id": {"type": "STRING"},
+                    "episode_id": {"type": "STRING"},
+                },
+                "required": ["episode_id", "beat_id"],
+            },
+        },
+        {
+            "name": "propose_visual_forks",
+            "description": "Propose 2 to 3 concise Tier 2 visual fork option cards for a beat without mutating active HEAD.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "beat_id": {"type": "STRING"},
+                    "count": {"type": "INTEGER"},
                     "episode_id": {"type": "STRING"},
                 },
                 "required": ["episode_id", "beat_id"],

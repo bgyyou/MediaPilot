@@ -1,5 +1,7 @@
 import type {
   BeatSynthesisResponse,
+  BeatVisualRenderResponse,
+  BgmPresetId,
   ComplianceScanResponse,
   DomainPackBundle,
   DomainPackManifest,
@@ -10,6 +12,7 @@ import type {
   FlightPlan,
   FocusContext,
   HealthResponse,
+  IntentForkOption,
   IntentResponse,
   IntentUndoResponse,
   KnowledgeCategory,
@@ -24,7 +27,10 @@ import type {
   SpecialistArtifact,
   TopicGenerateResponse,
   VaultResponse,
+  VideoThemeId,
+  VisualChannelInfo,
   VisualSourceKind,
+  VoicePacePreset,
   VoiceProfile,
 } from '../types';
 
@@ -210,6 +216,7 @@ export const api = {
     body: {
       voice_id: string;
       tone_tag?: string | null;
+      pace_preset?: VoicePacePreset;
       provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
     },
   ) =>
@@ -224,11 +231,81 @@ export const api = {
     episodeId: string,
     body: {
       voice_id: string;
+      pace_preset?: VoicePacePreset;
       provider_tier?: 'auto' | 'prod_cloud' | 'free_zerogpu' | 'draft_edge' | 'stub_pcm';
     },
   ) =>
     request<EpisodeSynthesisResponse>(
       `/api/v1/episodes/${encodeURIComponent(episodeId)}/synthesize-all`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  updateEpisodeCreativeProfile: (
+    episodeId: string,
+    body: {
+      visual_theme?: VideoThemeId;
+      bgm_preset?: BgmPresetId;
+      pace_preset?: VoicePacePreset;
+      note?: string;
+    },
+  ) =>
+    request<EpisodeDetailResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/creative-profile`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  getVisualChannels: () => request<VisualChannelInfo[]>('/api/v1/visual/channels'),
+  getVisualTemplates: () =>
+    request<Array<{ template_id: string; title: string; description: string }>>(
+      '/api/v1/visual/templates',
+    ),
+  renderBeatVisual: (
+    episodeId: string,
+    beatId: string,
+    body: {
+      source_kind: VisualSourceKind;
+      template_id?: string | null;
+      visual_theme?: VideoThemeId | null;
+      bgm_preset?: BgmPresetId | null;
+      visual_directive?: string | null;
+      active_variant_id?: string | null;
+      capture_query?: string;
+      mode?: 'auto' | 'live' | 'stub';
+      force_rerender?: boolean;
+    },
+  ) =>
+    request<BeatVisualRenderResponse>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/render`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  proposeVisualForks: (episodeId: string, beatId: string, count = 2) =>
+    request<{
+      episode_id: string;
+      beat_id: string;
+      scene_index: number;
+      summary: string;
+      fork_options: IntentForkOption[];
+    }>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/forks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ count }),
+      },
+    ),
+  uploadBeatUserFootage: (
+    episodeId: string,
+    beatId: string,
+    body: { filename: string; video_base64: string; note?: string | null },
+  ) =>
+    request<BeatVisualRenderResponse>(
+      `/api/v1/visual/episodes/${encodeURIComponent(episodeId)}/beats/${encodeURIComponent(beatId)}/upload`,
       {
         method: 'POST',
         body: JSON.stringify(body),

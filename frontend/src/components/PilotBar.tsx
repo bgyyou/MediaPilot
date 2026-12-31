@@ -218,7 +218,11 @@ export function PilotBar({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div
+              className={`grid grid-cols-1 gap-2 ${
+                tier2Forks.options.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+              }`}
+            >
               {tier2Forks.options.map((opt) => (
                 <button
                   key={opt.option_id}

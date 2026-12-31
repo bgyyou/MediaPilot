@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=540, height=960, initial-scale=1.0" />
+    <title>装柜对账 · 异常差额自动标红核验台</title>
+    <style>
+      :root {
+        --saas-bg: #F4F7FB;
+        --saas-card: #FFFFFF;
+        --saas-head: #EEF3F9;
+        --saas-ink: #0F172A;
+        --saas-sub: #475569;
+        --saas-muted: #64748B;
+        --saas-border: #CBD5E1;
+        --saas-blue: #1D4ED8;
+        --saas-blue-soft: #DBEAFE;
+        --saas-red: #DC2626;
+        --saas-red-soft: #FEE2E2;
+        --saas-yellow: #FFE548;
+        --saas-green: #15803D;
+        --saas-green-soft: #DCFCE7;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 540px;
+        height: 960px;
+        overflow: hidden;
+        background: var(--saas-bg);
+        color: var(--saas-ink);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .desk-shell {
+        display: flex;
+        flex-direction: column;
+        width: 540px;
+        height: 960px;
+        padding: 24px 22px 20px;
+        gap: 13px;
+        background:
+          radial-gradient(circle at 88% 6%, rgba(29, 78, 216, 0.08), transparent 42%),
+          radial-gradient(circle at 12% 92%, rgba(255, 229, 72, 0.18), transparent 40%),
+          var(--saas-bg);
+      }
+
+      .masthead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: var(--saas-card);
+        border: 1.5px solid var(--saas-ink);
+        border-radius: 6px;
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.08);
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .rec-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--saas-red);
+      }
+
+      .brand-title {
+        font-size: 15.5px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        color: var(--saas-ink);
+      }
+
+      .batch-code {
+        padding: 3px 8px;
+        background: var(--saas-blue-soft);
+        color: var(--saas-blue);
+        border-radius: 4px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .headline-block {
+        padding: 12px 14px;
+        background: var(--saas-card);
+        border: 1px solid var(--saas-border);
+        border-radius: 6px;
+      }
+
+      .headline-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .headline-block h1 {
+        font-size: 21px;
+        font-weight: 800;
+        line-height: 1.25;
+        color: var(--saas-ink);
+      }
+
+      .live-pill {
+        padding: 3px 9px;
+        background: var(--saas-yellow);
+        border: 1.5px solid var(--saas-ink);
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--saas-ink);
+      }
+
+      .headline-meta {
+        margin-top: 7px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 11.5px;
+        color: var(--saas-sub);
+      }
+
+      .redact-chip {
+        display: inline-block;
+        padding: 1px 6px;
+        border: 1px solid var(--saas-border);
+        background: var(--saas-head);
+        border-radius: 3px;
+        font-family: Consolas, monospace;
+        font-size: 11px;
+        font-style: normal;
+        color: var(--saas-sub);
+      }
+
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .search-input {
+        flex: 1;
+        height: 40px;
+        padding: 0 13px;
+        background: var(--saas-card);
+        border: 2px solid #94A3B8;
+        border-radius: 6px;
+        color: var(--saas-ink);
+        font-size: 13px;
+        font-weight: 600;
+        outline: none;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+      }
+
+      .search-input:focus {
+        border-color: var(--saas-blue);
+        box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.16);
+      }
+
+      .verify-btn {
+        height: 40px;
+        padding: 0 16px;
+        background: var(--saas-blue);
+        color: #FFFFFF;
+        border: 1.5px solid var(--saas-ink);
+        border-radius: 6px;
+        font-size: 12.5px;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 3px 3px 0 rgba(15, 23, 42, 0.16);
+        transition: transform 120ms ease, background 150ms ease;
+      }
+
+      .verify-btn.active {
+        background: var(--saas-red);
+        transform: translate(1px, 1px);
+      }
+
+      .kpi-strip {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 9px;
+      }
+
+      .kpi-cell {
+        padding: 10px 12px;
+        background: var(--saas-card);
+        border: 1.5px solid var(--saas-border);
+        border-radius: 6px;
+      }
+
+      .kpi-cell.kpi-alert {
+        background: #FFF5F5;
+        border: 2px solid var(--saas-red);
+      }
+
+      .kpi-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--saas-sub);
+      }
+
+      .kpi-val {
+        margin-top: 4px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 20px;
+        font-weight: 800;
+        color: var(--saas-ink);
+      }
+
+      .kpi-val.diff-flag {
+        color: var(--saas-red);
+      }
+
+      .ledger-frame {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        border: 1.5px solid var(--saas-ink);
+        border-radius: 6px;
+        background: var(--saas-card);
+        overflow: hidden;
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.07);
+      }
+
+      .ledger-head {
+        display: grid;
+        grid-template-columns: 74px 1fr 66px 66px 82px;
+        padding: 10px 12px;
+        border-bottom: 1.5px solid var(--saas-border);
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--saas-ink);
+        background: var(--saas-head);
+      }
+
+      .ledger-body {
+        flex: 1;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+
+      .ledger-row {
+        display: grid;
+        grid-template-columns: 74px 1fr 66px 66px 82px;
+        align-items: center;
+        padding: 10.5px 12px;
+        border-bottom: 1px solid #E2E8F0;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--saas-ink);
+        transition: background 180ms ease, transform 180ms ease;
+      }
+
+      .ledger-row .mono {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-weight: 700;
+      }
+
+      .ledger-row.anomaly {
+        background: #FFF1F2;
+      }
+
+      .ledger-row.anomaly.locked {
+        background: #FEE2E2;
+        border-top: 2px solid var(--saas-red);
+        border-bottom: 2px solid var(--saas-red);
+        border-left: 6px solid var(--saas-red);
+        padding-left: 8px;
+        font-weight: 800;
+      }
+
+      .status-ok {
+        display: inline-block;
+        padding: 2px 7px;
+        background: var(--saas-green-soft);
+        color: var(--saas-green);
+        border-radius: 4px;
+        font-size: 10.5px;
+        font-weight: 700;
+        text-align: center;
+      }
+
+      .status-diff {
+        display: inline-block;
+        padding: 3px 7px;
+        background: var(--saas-red);
+        color: #FFFFFF;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 800;
+        text-align: center;
+        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.35);
+      }
+
+      .proof-card {
+        padding: 13px 15px;
+        border: 2px solid var(--saas-ink);
+        border-radius: 6px;
+        background: var(--saas-card);
+        box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.10);
+        transition: background 180ms ease, border-color 180ms ease;
+      }
+
+      .proof-card.focused {
+        background: #FFFBEB;
+        border-color: var(--saas-red);
+      }
+
+      .proof-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--saas-sub);
+      }
+
+      .proof-state-pill {
+        padding: 2px 8px;
+        border-radius: 4px;
+        background: var(--saas-yellow);
+        color: var(--saas-ink);
+        font-weight: 800;
+      }
+
+      .proof-main {
+        margin-top: 7px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .proof-title {
+        font-size: 18px;
+        font-weight: 900;
+        color: var(--saas-red);
+      }
+
+      .proof-badge {
+        padding: 3px 9px;
+        background: var(--saas-ink);
+        color: #FFFFFF;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .proof-note {
+        margin-top: 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 1.45;
+        color: var(--saas-ink);
+      }
+
+      .privacy-footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-top: 4px;
+        font-size: 10.5px;
+        color: var(--saas-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="desk-shell">
+      <header class="masthead">
+        <div class="brand-row">
+          <span class="rec-dot"></span>
+          <span class="brand-title">装柜对账 · 异常差额自动标红工作台</span>
+        </div>
+        <span class="batch-code">柜号 #402-HQ</span>
+      </header>
+
+      <section class="headline-block">
+        <div class="headline-top">
+          <h1>三源单据箱数预核对清单</h1>
+          <span class="live-pill">3 分钟自动平账</span>
+        </div>
+        <div class="headline-meta">
+          <span>船期：盐田港晚班高柜</span>
+          <span>客编：<em class="redact-chip" data-redact="customer_code">CUST-SZ-88412</em></span>
+          <span>回执：<em class="redact-chip" data-redact="settlement_ref">ACCT-9920-7741</em></span>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <input
+          id="order-filter-input"
+          class="search-input"
+          type="text"
+          value=""
+          placeholder="输入柜号或异常筛选，如：402 差额核验"
+          autocomplete="off"
+        />
+        <button id="verify-diff-btn" class="verify-btn" type="button">
+          定位差额行
+        </button>
+      </section>
+
+      <section class="kpi-strip">
+        <div class="kpi-cell">
+          <p class="kpi-label">工厂手写装箱单</p>
+          <p class="kpi-val">620 箱</p>
+        </div>
+        <div class="kpi-cell">
+          <p class="kpi-label">货代实收水单</p>
+          <p class="kpi-val">572 箱</p>
+        </div>
+        <div class="kpi-cell kpi-alert">
+          <p class="kpi-label">检出漏同步尾数</p>
+          <p class="kpi-val diff-flag" id="kpi-diff-val">-48 箱</p>
+        </div>
+      </section>
+
+      <section class="ledger-frame">
+        <div class="ledger-head">
+          <span>单据行号</span>
+          <span>品名与包装规格</span>
+          <span>出厂单</span>
+          <span>码头单</span>
+          <span>核验结论</span>
+        </div>
+        <div class="ledger-body" id="ledger-scroll-table">
+          <div class="ledger-row">
+            <span class="mono">#402-01</span>
+            <span>不锈钢紧固法兰 A 型</span>
+            <span class="mono">120 箱</span>
+            <span class="mono">120 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-02</span>
+            <span>耐压密封垫片标准件</span>
+            <span class="mono">96 箱</span>
+            <span class="mono">96 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-03</span>
+            <span>冷轧导轨铰链总成</span>
+            <span class="mono">84 箱</span>
+            <span class="mono">84 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-04</span>
+            <span>精密轴承座组件 B2</span>
+            <span class="mono">60 箱</span>
+            <span class="mono">60 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-05</span>
+            <span>镀锌托盘角码五金包</span>
+            <span class="mono">64 箱</span>
+            <span class="mono">64 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row anomaly" id="discrepancy-row-402">
+            <span class="mono">#402-06</span>
+            <span>高强度内六角螺栓箱装</span>
+            <span class="mono">148 箱</span>
+            <span class="mono">100 箱</span>
+            <span class="status-diff" id="discrepancy-badge">差 48 箱</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-07</span>
+            <span>防震木托加固护角条</span>
+            <span class="mono">48 箱</span>
+            <span class="mono">48 箱</span>
+            <span class="status-ok">已平账</span>
+          </div>
+          <div class="ledger-row">
+            <span class="mono">#402-08</span>
+            <span>随柜质检抽样封签袋</span>
+            <span class="mono">12 袋</span>
+            <span class="mono">12 袋</span>
+            <span class="status-ok">已平账</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="proof-card" id="proof-metric-card">
+        <div class="proof-header">
+          <span>初核耗时：2 分 48 秒（原人工核表 42 分钟）</span>
+          <span class="proof-state-pill" id="proof-state-label">自动比对就绪</span>
+        </div>
+        <div class="proof-main">
+          <p class="proof-title" id="proof-headline">第 06 行检出 48 箱两板差额！</p>
+          <span class="proof-badge">交主管签字放行</span>
+        </div>
+        <p class="proof-note" id="proof-detail">
+          溯源结论：群聊临时分拆两板转次日拼柜，货代水单已减 48 箱，工厂手写总单未同步。
+        </p>
+      </section>
+
+      <footer class="privacy-footer">
+        <span>经办联络：<span data-redact="operator_contact">audit-desk@example.com</span></span>
+        <span id="sensitive-slot">敏感字段实时打码保护中</span>
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        const input = document.getElementById("order-filter-input");
+        const btn = document.getElementById("verify-diff-btn");
+        const table = document.getElementById("ledger-scroll-table");
+        const anomalyRow = document.getElementById("discrepancy-row-402");
+        const proofCard = document.getElementById("proof-metric-card");
+        const proofState = document.getElementById("proof-state-label");
+
+        if (btn) {
+          btn.addEventListener("click", function () {
+            btn.classList.add("active");
+            if (anomalyRow) {
+              anomalyRow.classList.add("locked");
+              if (table) {
+                table.scrollTo({ top: Math.max(0, anomalyRow.offsetTop - 84), behavior: "smooth" });
+              }
+            }
+            if (proofCard) {
+              proofCard.classList.add("focused");
+            }
+            if (proofState) {
+              proofState.textContent = "异常已标红锁定";
+            }
+          });
+        }
+
+        if (input) {
+          input.addEventListener("input", function () {
+            if (input.value.includes("402") && anomalyRow) {
+              anomalyRow.classList.add("locked");
+            }
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>

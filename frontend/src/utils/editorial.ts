@@ -76,14 +76,14 @@ export function formatSourceKindLabel(kind?: VisualSourceKind): string {
     case 'computer_use_capture':
       return '真机录屏';
     case 'ai_image_still':
-      return '实拍静帧';
+      return '实景静帧';
     case 'ai_video_clip':
-      return '动态实景';
+      return 'AI 镜头';
     case 'user_footage':
-      return '本地实拍';
+      return '实拍上传';
     case 'hyperframes_motion':
     default:
-      return '动效卡';
+      return '电影动效';
   }
 }
 

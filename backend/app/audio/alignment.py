@@ -390,6 +390,18 @@ class AudioAligner:
     def _call_bailian_paraformer_v2(self, wav_path: Path) -> tuple[str, list[WordTimestamp]]:
         return asyncio.run(self._call_bailian_paraformer_v2_async(wav_path))
 
+    def extract_acoustic_words(self, wav_path: Path) -> list[WordTimestamp]:
+        """Extract millisecond word-level timestamps via `paraformer-realtime-v2` for exact inline `[PAUSE]` anchoring."""
+        if not self.settings.allow_live_network_llm or self.settings.offline_mode:
+            return []
+        if self.settings.effective_bailian_api_key:
+            try:
+                _, words = self._call_bailian_paraformer_v2(wav_path)
+                return words
+            except Exception:
+                return []
+        return []
+
     def _call_gemini_transcribe_blind(self, wav_path: Path) -> str:
         """Blindly transcribe WAV via `gemini-transcribe-1` / `gemini-3.5-transcribe` (zero ground-truth hints)."""
         creds = self.settings.candidate_gemini_keys

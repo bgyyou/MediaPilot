@@ -11,6 +11,15 @@ export type VisualSourceKind =
   | 'ai_video_clip'
   | 'user_footage';
 
+export type VideoThemeId =
+  | 'editorial_bright_magazine'
+  | 'clean_white_infographic'
+  | 'dark_cinema';
+
+export type BgmPresetId = 'upbeat_funk_pluck' | 'corporate_intel_pulse' | 'none';
+
+export type VoicePacePreset = 'punchy_1.2x' | 'standard_1.0x' | 'fast_1.28x';
+
 export interface MemoryDocument {
   tier: MemoryTier;
   filename: string;
@@ -83,6 +92,19 @@ export interface Beat {
   measured_lufs?: number | null;
   true_peak_dbfs?: number | null;
   word_timestamps?: WordTimestamp[];
+  visual_sha256?: string | null;
+  visual_url?: string | null;
+  visual_thumb_url?: string | null;
+  visual_provider?: string | null;
+  visual_template_id?: string | null;
+  visual_fps?: number | null;
+  visual_width?: number | null;
+  visual_height?: number | null;
+  visual_codec?: string | null;
+  visual_theme?: VideoThemeId | null;
+  bgm_preset?: BgmPresetId | null;
+  pace_preset?: VoicePacePreset | null;
+  effective_speaking_cps?: number | null;
 }
 
 export interface ComplianceMatch {
@@ -303,6 +325,9 @@ export interface EpisodeSnapshot {
   fps: number;
   aspect_ratio: string;
   target_lufs: number;
+  visual_theme?: VideoThemeId;
+  bgm_preset?: BgmPresetId;
+  pace_preset?: VoicePacePreset;
   beats: Beat[];
   updated_at: string;
 }
@@ -376,6 +401,44 @@ export interface IntentForkOption {
   visual_directive?: string | null;
   variant_id?: string | null;
   thumbnail_url?: string | null;
+  source_kind?: VisualSourceKind | null;
+  template_id?: string | null;
+}
+
+export interface VisualChannelInfo {
+  source_kind: VisualSourceKind;
+  label_zh: string;
+  description: string;
+  default_execution_tier: ExecutionTier;
+  estimated_seconds: number;
+}
+
+export interface VisualAssetOutcome {
+  cas_sha256: string;
+  thumb_sha256: string;
+  comp_html_sha256?: string | null;
+  source_kind: VisualSourceKind;
+  source_label_zh: string;
+  provider_used: string;
+  template_id?: string | null;
+  playable_url: string;
+  thumbnail_url: string;
+  cache_hit: boolean;
+  duration_sec: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+  pix_fmt: string;
+  render_ms: number;
+}
+
+export interface BeatVisualRenderResponse {
+  episode_id: string;
+  beat_id: string;
+  scene_index: number;
+  outcome: VisualAssetOutcome;
+  episode_detail: EpisodeDetailResponse;
 }
 
 export interface IntentConfirmSpec {

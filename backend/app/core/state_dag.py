@@ -16,12 +16,15 @@ from app.schemas import (
     BeatsReorderRequest,
     BeatUpdateRequest,
     BeatVariant,
+    BgmPresetId,
     EpisodeProposal,
     EpisodeSnapshot,
     EpisodeTreeResponse,
     PauseCue,
     RevisionRecord,
     RevisionTreeNode,
+    VideoThemeId,
+    VoicePacePreset,
     utc_now_iso,
 )
 
@@ -90,7 +93,7 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 timecode="00:00:00",
                 duration_sec=4.2,
                 spoken_text="上个月发走的一条高柜，货都到港了，仓库对账才发现少了整整两板货。",
-                pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
+                pause_cues=[PauseCue(kind="PAUSE", seconds=0.22, position="after")],
                 visual_directive="暖黑全幅字幕入场，右上角叠出两行装箱单号差异线，极细朱砂红标记漏箱。",
                 framing_label="开场静帧 · 账单缺口",
                 lufs_target=-14.0,
@@ -126,8 +129,8 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 duration_sec=5.1,
                 spoken_text="不是货丢了，是工厂手写装箱单、货代水单、微信里改过的尾数，三张纸从来没对上过。",
                 pause_cues=[
-                    PauseCue(kind="PAUSE", seconds=0.4, position="inline"),
-                    PauseCue(kind="SILENCE", seconds=0.9, position="after"),
+                    PauseCue(kind="PAUSE", seconds=0.18, position="inline"),
+                    PauseCue(kind="SILENCE", seconds=0.26, position="after"),
                 ],
                 visual_directive="三栏极细发丝分割对比：工厂手写单 / 货代水单 / 聊天改数记录，停顿处画面归于静默。",
                 framing_label="三单对照 · 差额特写",
@@ -163,7 +166,7 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 timecode="00:09:09",
                 duration_sec=4.6,
                 spoken_text="以前每到月底，会计和跟单熬到半夜一点，拿荧光笔一行一行划，划漏一行就白干半个月。",
-                pause_cues=[PauseCue(kind="PAUSE", seconds=0.4, position="after")],
+                pause_cues=[PauseCue(kind="PAUSE", seconds=0.22, position="after")],
                 visual_directive="低饱和暗调回执清单缓慢向上走纸，底部压入真实核对时刻凌晨一点十四分。",
                 framing_label="深夜核单 · 走纸纪实",
                 lufs_target=-14.0,
@@ -198,7 +201,7 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 timecode="00:13:27",
                 duration_sec=5.0,
                 spoken_text="后来我们把装柜前的单子拍成一张清单，谁改过数量、差了几箱、差在哪张单，三分钟全摆在台面上。",
-                pause_cues=[PauseCue(kind="SILENCE", seconds=0.9, position="after")],
+                pause_cues=[PauseCue(kind="SILENCE", seconds=0.26, position="after")],
                 visual_directive="真实桌面核对流程极简演示框：三栏数字齐平归零，差异项一目了然。",
                 framing_label="真机实操 · 差异归零",
                 lufs_target=-14.0,
@@ -233,7 +236,7 @@ def _seed_sample_episodes() -> tuple[list[EpisodeSnapshot], dict[str, dict[str, 
                 timecode="00:18:27",
                 duration_sec=4.0,
                 spoken_text="做外贸做批发，利润本来就薄，少算清一笔杂费，这一柜就算白跑。",
-                pause_cues=[PauseCue(kind="PAUSE", seconds=0.5, position="after")],
+                pause_cues=[PauseCue(kind="PAUSE", seconds=0.24, position="after")],
                 visual_directive="收尾大留白衬线金句，右下角极细信号点缓慢收束。",
                 framing_label="片尾收口 · 衬线定格",
                 lufs_target=-14.0,
@@ -770,6 +773,35 @@ class EpisodeDAGStore:
             nodes=nodes,
         )
 
+    def update_episode_creative_profile(
+        self,
+        episode_id: str,
+        *,
+        visual_theme: VideoThemeId | None = None,
+        bgm_preset: BgmPresetId | None = None,
+        pace_preset: VoicePacePreset | None = None,
+        note: str | None = None,
+        pi_entry_id: str | None = None,
+    ) -> tuple[EpisodeSnapshot, RevisionRecord, list[RevisionRecord]]:
+        head, _ = self.get_episode(episode_id)
+        ep_updates: dict[str, object] = {}
+        labels: list[str] = []
+        if visual_theme is not None:
+            ep_updates["visual_theme"] = visual_theme
+            labels.append(visual_theme)
+        if bgm_preset is not None:
+            ep_updates["bgm_preset"] = bgm_preset
+            labels.append(bgm_preset)
+        if pace_preset is not None:
+            ep_updates["pace_preset"] = pace_preset
+            labels.append(pace_preset)
+        if not ep_updates:
+            revs = self._load_revisions(episode_id)
+            return head, revs[-1], revs
+        summary = note or f"更新成片风格与声音节奏（{' · '.join(labels)}）"
+        next_snap = head.model_copy(update=ep_updates)
+        return self.commit_snapshot(next_snap, summary=summary, pi_entry_id=pi_entry_id)
+
     def update_beat(
         self,
         episode_id: str,
@@ -837,6 +869,32 @@ class EpisodeDAGStore:
                 updates["true_peak_dbfs"] = round(float(patch.true_peak_dbfs), 2)
             if patch.word_timestamps is not None:
                 updates["word_timestamps"] = patch.word_timestamps
+            if patch.visual_sha256 is not None:
+                updates["visual_sha256"] = patch.visual_sha256.strip() or None
+            if patch.visual_url is not None:
+                updates["visual_url"] = patch.visual_url.strip() or None
+            if patch.visual_thumb_url is not None:
+                updates["visual_thumb_url"] = patch.visual_thumb_url.strip() or None
+            if patch.visual_provider is not None:
+                updates["visual_provider"] = patch.visual_provider.strip() or None
+            if patch.visual_template_id is not None:
+                updates["visual_template_id"] = patch.visual_template_id.strip() or None
+            if patch.visual_fps is not None:
+                updates["visual_fps"] = round(float(patch.visual_fps), 2)
+            if patch.visual_width is not None:
+                updates["visual_width"] = int(patch.visual_width)
+            if patch.visual_height is not None:
+                updates["visual_height"] = int(patch.visual_height)
+            if patch.visual_codec is not None:
+                updates["visual_codec"] = patch.visual_codec.strip() or None
+            if patch.visual_theme is not None:
+                updates["visual_theme"] = patch.visual_theme
+            if patch.bgm_preset is not None:
+                updates["bgm_preset"] = patch.bgm_preset
+            if patch.pace_preset is not None:
+                updates["pace_preset"] = patch.pace_preset
+            if patch.effective_speaking_cps is not None:
+                updates["effective_speaking_cps"] = round(float(patch.effective_speaking_cps), 2)
             if patch.active_variant_id is not None:
                 valid_ids = {v.variant_id for v in beat.variants}
                 if patch.active_variant_id not in valid_ids:

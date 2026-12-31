@@ -20,6 +20,9 @@ def utc_today_str() -> str:
 StageName = Literal["topics", "script", "voice", "visual", "reel"]
 BlastRadiusPolicy = Literal["auto_tier1", "propose_tier2", "confirm_tier3"]
 ExecutionTier = Literal["tier1_silent", "tier2_fork", "tier3_confirm"]
+VideoThemeId = Literal["editorial_bright_magazine", "clean_white_infographic", "dark_cinema"]
+BgmPresetId = Literal["upbeat_funk_pluck", "corporate_intel_pulse", "none"]
+VoicePacePreset = Literal["punchy_1.2x", "standard_1.0x", "fast_1.28x"]
 
 
 class MemoryTier(str, Enum):
@@ -119,6 +122,19 @@ class Beat(BaseModel):
     measured_lufs: float | None = None
     true_peak_dbfs: float | None = None
     word_timestamps: list[WordTimestamp] = Field(default_factory=list)
+    visual_sha256: str | None = None
+    visual_url: str | None = None
+    visual_thumb_url: str | None = None
+    visual_provider: str | None = None
+    visual_template_id: str | None = None
+    visual_fps: float | None = None
+    visual_width: int | None = None
+    visual_height: int | None = None
+    visual_codec: str | None = None
+    visual_theme: VideoThemeId | None = None
+    bgm_preset: BgmPresetId | None = None
+    pace_preset: VoicePacePreset | None = None
+    effective_speaking_cps: float | None = None
 
 
 class EpisodeProposal(BaseModel):
@@ -145,6 +161,9 @@ class EpisodeSnapshot(BaseModel):
     fps: int = 30
     aspect_ratio: str = "9:16"
     target_lufs: float = -14.0
+    visual_theme: VideoThemeId = "editorial_bright_magazine"
+    bgm_preset: BgmPresetId = "upbeat_funk_pluck"
+    pace_preset: VoicePacePreset = "punchy_1.2x"
     beats: list[Beat]
     updated_at: str = Field(default_factory=utc_now_iso)
 
@@ -231,6 +250,26 @@ class BeatUpdateRequest(BaseModel):
     measured_lufs: float | None = None
     true_peak_dbfs: float | None = None
     word_timestamps: list[WordTimestamp] | None = None
+    visual_sha256: str | None = Field(default=None, max_length=64)
+    visual_url: str | None = Field(default=None, max_length=240)
+    visual_thumb_url: str | None = Field(default=None, max_length=240)
+    visual_provider: str | None = Field(default=None, max_length=64)
+    visual_template_id: str | None = Field(default=None, max_length=80)
+    visual_fps: float | None = None
+    visual_width: int | None = None
+    visual_height: int | None = None
+    visual_codec: str | None = Field(default=None, max_length=32)
+    visual_theme: VideoThemeId | None = None
+    bgm_preset: BgmPresetId | None = None
+    pace_preset: VoicePacePreset | None = None
+    effective_speaking_cps: float | None = None
+    note: str | None = Field(default=None, max_length=200)
+
+
+class EpisodeCreativeProfileRequest(BaseModel):
+    visual_theme: VideoThemeId | None = None
+    bgm_preset: BgmPresetId | None = None
+    pace_preset: VoicePacePreset | None = None
     note: str | None = Field(default=None, max_length=200)
 
 
@@ -242,7 +281,7 @@ class BeatCreateRequest(BaseModel):
     )
     spoken_text: str = Field(..., min_length=1, max_length=600)
     pause_cues: list[PauseCue] = Field(
-        default_factory=lambda: [PauseCue(kind="PAUSE", seconds=0.4, position="after")]
+        default_factory=lambda: [PauseCue(kind="PAUSE", seconds=0.22, position="after")]
     )
     voice_mood: str = Field(default="平实算账", max_length=40)
     visual_directive: str = Field(
@@ -322,6 +361,14 @@ class IntentForkOption(BaseModel):
     visual_directive: str | None = None
     variant_id: str | None = None
     thumbnail_url: str | None = None
+    source_kind: Literal[
+        "computer_use_capture",
+        "hyperframes_motion",
+        "ai_image_still",
+        "ai_video_clip",
+        "user_footage",
+    ] | None = None
+    template_id: str | None = None
 
 
 class IntentConfirmSpec(BaseModel):

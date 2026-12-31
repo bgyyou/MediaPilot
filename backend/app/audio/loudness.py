@@ -22,11 +22,11 @@ import tempfile
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
-from app.schemas import PauseCue
+from app.schemas import PauseCue, WordTimestamp
 
 TARGET_SAMPLE_RATE = 48000
 TARGET_CHANNELS = 1
@@ -35,6 +35,8 @@ LUFS_TOLERANCE = 0.5
 TARGET_TRUE_PEAK_DBFS = -1.0
 TARGET_LRA_LU = 7.0
 ROOM_TONE_TARGET_DBFS = -55.0
+DEFAULT_INLINE_PAUSE_SEC = 0.18
+DEFAULT_TAIL_PAUSE_SEC = 0.24
 
 _INLINE_PAUSE_MARKER_RE = re.compile(
     r"(?:[\[\(（【]\s*)?(PAUSE|SILENCE)\s+(\d+(?:\.\d+)?)\s*S(?:\s*[\]\)）】])?",
@@ -55,6 +57,7 @@ class PlannedPause:
     seconds: float
     position: Literal["before", "inline", "after"]
     char_ratio: float
+    clean_char_index: int | None = None
 
 
 class LoudnessReport(BaseModel):
@@ -66,7 +69,26 @@ class LoudnessReport(BaseModel):
     channels: int = TARGET_CHANNELS
     room_tone_dbfs: float = ROOM_TONE_TARGET_DBFS
     pause_total_sec: float = 0.0
+    effective_speaking_cps: float | None = None
+    atempo_applied: float = 1.0
     within_target_gate: bool = True
+
+
+def count_speakable_units(spoken_text: str) -> float:
+    """Count effective spoken Chinese syllables + English/digit tokens for pace calibration."""
+    cleaned = strip_inline_pause_markers(spoken_text)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    en_tokens = re.findall(r"[A-Za-z]+|\d+", cleaned)
+    token_units = sum(1.6 if len(tok) >= 3 else 1.15 for tok in en_tokens)
+    return round(float(cjk_count) + token_units, 2)
+
+
+def count_spoken_char_equivalents(spoken_text: str) -> int:
+    """Count non-punctuation speakable character equivalents (1 per CJK char, 1-2 per alphanumeric token)."""
+    cleaned = strip_inline_pause_markers(spoken_text)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    en_tokens = re.findall(r"[A-Za-z]+|\d+", cleaned)
+    return cjk_count + sum(2 if len(tok) >= 3 else 1 for tok in en_tokens)
 
 
 def strip_inline_pause_markers(spoken_text: str) -> str:
@@ -78,9 +100,9 @@ def strip_inline_pause_markers(spoken_text: str) -> str:
     return cleaned
 
 
-def _find_mid_clause_ratio(clean_text: str) -> float:
+def _find_mid_clause_index(clean_text: str) -> int:
     if len(clean_text) < 6:
-        return 0.5
+        return len(clean_text) // 2
     mid = len(clean_text) * 0.5
     best_idx: int | None = None
     best_dist = float("inf")
@@ -91,8 +113,15 @@ def _find_mid_clause_ratio(clean_text: str) -> float:
                 best_dist = dist
                 best_idx = idx + 1
     if best_idx is not None:
-        return round(min(0.92, max(0.08, best_idx / len(clean_text))), 4)
-    return 0.5
+        return best_idx
+    return len(clean_text) // 2
+
+
+def _find_mid_clause_ratio(clean_text: str) -> float:
+    if len(clean_text) < 6:
+        return 0.5
+    best_idx = _find_mid_clause_index(clean_text)
+    return round(min(0.92, max(0.08, best_idx / len(clean_text))), 4)
 
 
 def parse_script_segments(
@@ -131,14 +160,23 @@ def parse_script_segments(
             if char_pos <= 0:
                 pos: Literal["before", "inline", "after"] = "before"
                 ratio = 0.0
+                c_idx: int | None = 0
             elif char_pos >= len(clean_text) - 1:
                 pos = "after"
                 ratio = 1.0
+                c_idx = len(clean_text)
             else:
                 pos = "inline"
                 ratio = round(min(0.95, max(0.05, char_pos / total_len)), 4)
+                c_idx = char_pos
             planned.append(
-                PlannedPause(kind=kind_up, seconds=secs, position=pos, char_ratio=ratio)
+                PlannedPause(
+                    kind=kind_up,
+                    seconds=secs,
+                    position=pos,
+                    char_ratio=ratio,
+                    clean_char_index=c_idx,
+                )
             )
         has_before = any(p.position == "before" for p in planned)
         has_after = any(p.position == "after" for p in planned)
@@ -179,17 +217,19 @@ def parse_script_segments(
                 )
             )
         for idx, c in enumerate(inline_cues):
-            ratio = (
-                _find_mid_clause_ratio(clean_text)
-                if len(inline_cues) == 1
-                else round((idx + 1) / (len(inline_cues) + 1), 4)
-            )
+            if len(inline_cues) == 1:
+                mid_idx = _find_mid_clause_index(clean_text)
+                ratio = round(min(0.92, max(0.08, mid_idx / total_len)), 4)
+            else:
+                ratio = round((idx + 1) / (len(inline_cues) + 1), 4)
+                mid_idx = int(round(total_len * ratio))
             planned.append(
                 PlannedPause(
                     kind=c.kind,
                     seconds=round(float(c.seconds), 2),
                     position="inline",
                     char_ratio=ratio,
+                    clean_char_index=mid_idx,
                 )
             )
         for c in after_cues:
@@ -319,41 +359,58 @@ def _write_wav_pcm16_mono(
         wf.writeframes(samples.tobytes())
 
 
-def _trim_edge_digital_silence(
+def _trim_edge_digital_silence_with_offset(
     samples: array.array[int],
     sample_rate: int = TARGET_SAMPLE_RATE,
     thresh_amp: int = 36,
     pad_ms: int = 24,
-) -> array.array[int]:
-    """Trim artificial leading/trailing dead padding added by TTS codecs so pause timing is exact."""
+) -> tuple[array.array[int], float]:
+    """Trim artificial leading/trailing dead padding added by TTS codecs, returning `(trimmed, leading_trim_sec)`."""
     n = len(samples)
     if n == 0:
-        return samples
+        return samples, 0.0
     first = 0
     while first < n and abs(samples[first]) <= thresh_amp:
         first += 1
     if first >= n:
-        return samples
+        return samples, 0.0
     last = n - 1
     while last > first and abs(samples[last]) <= thresh_amp:
         last -= 1
     pad = int(round((pad_ms / 1000.0) * sample_rate))
     start = max(0, first - pad)
     stop = min(n, last + 1 + pad)
-    return array.array("h", samples[start:stop])
+    return array.array("h", samples[start:stop]), (start / float(max(1, sample_rate)))
+
+
+def _trim_edge_digital_silence(
+    samples: array.array[int],
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    thresh_amp: int = 36,
+    pad_ms: int = 24,
+) -> array.array[int]:
+    trimmed, _ = _trim_edge_digital_silence_with_offset(
+        samples,
+        sample_rate=sample_rate,
+        thresh_amp=thresh_amp,
+        pad_ms=pad_ms,
+    )
+    return trimmed
 
 
 def _find_natural_valley_index(
     samples: array.array[int],
     target_idx: int,
     sample_rate: int = TARGET_SAMPLE_RATE,
+    *,
+    radius_sec: float = 0.38,
 ) -> int:
-    """Locate the lowest-RMS 20ms breath valley within ±0.38s of `target_idx`."""
+    """Locate the lowest-RMS 20ms breath valley within `±radius_sec` of `target_idx`."""
     n = len(samples)
     win = max(64, int(0.020 * sample_rate))
     if n <= win * 3:
         return max(0, min(n, target_idx))
-    radius = int(0.38 * sample_rate)
+    radius = int(radius_sec * sample_rate)
     lo = max(win, target_idx - radius)
     hi = min(n - win * 2, target_idx + radius)
     if lo >= hi:
@@ -371,6 +428,115 @@ def _find_natural_valley_index(
             best_sq = sq
             best_pos = pos + (win // 2)
     return best_pos
+
+
+_NORM_SPEECH_CHAR_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
+
+
+def resolve_word_anchored_split_index(
+    speech_samples: array.array[int],
+    pause: PlannedPause,
+    *,
+    clean_text: str = "",
+    word_timestamps: Sequence[WordTimestamp] | None = None,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+) -> int:
+    """Anchor an inline `[PAUSE ...]` split to the exact word boundary adjacent to punctuation
+    when word-level timestamps (`paraformer-v2` / forced alignment) are available, falling back
+    to 20ms low-energy breath valley estimation when unavailable."""
+    n_speech = len(speech_samples)
+    fallback_approx = int(round(n_speech * pause.char_ratio))
+    if not word_timestamps or not clean_text or n_speech == 0:
+        return _find_natural_valley_index(speech_samples, fallback_approx, sample_rate=sample_rate)
+
+    raw_idx = (
+        pause.clean_char_index
+        if pause.clean_char_index is not None
+        else int(round(len(clean_text) * pause.char_ratio))
+    )
+    anchor_char_idx = max(1, min(len(clean_text), raw_idx))
+    for offset in (0, -1, 1, -2, 2, -3, 3):
+        cand_pos = raw_idx + offset
+        if 0 <= cand_pos < len(clean_text) and clean_text[cand_pos] in _CLAUSE_PUNCT_CHARS:
+            anchor_char_idx = cand_pos + 1
+            break
+
+    norm_prefix = _NORM_SPEECH_CHAR_RE.sub("", clean_text[:anchor_char_idx].lower())
+    norm_full = _NORM_SPEECH_CHAR_RE.sub("", clean_text.lower())
+    if not norm_prefix or not norm_full or len(norm_prefix) >= len(norm_full):
+        return _find_natural_valley_index(speech_samples, fallback_approx, sample_rate=sample_rate)
+
+    valid_words = [
+        (w, _NORM_SPEECH_CHAR_RE.sub("", w.word.lower()))
+        for w in word_timestamps
+    ]
+    valid_words = [(w, wn) for w, wn in valid_words if wn]
+    if len(valid_words) < 2:
+        return _find_natural_valley_index(speech_samples, fallback_approx, sample_rate=sample_rate)
+
+    asr_total_chars = sum(len(wn) for _, wn in valid_words)
+    if asr_total_chars < 2:
+        return _find_natural_valley_index(speech_samples, fallback_approx, sample_rate=sample_rate)
+
+    target_asr_chars = len(norm_prefix) * (asr_total_chars / float(len(norm_full)))
+    norm_suffix = norm_full[len(norm_prefix) :]
+    prefix_tail_2 = norm_prefix[-min(2, len(norm_prefix)) :]
+    prefix_tail_1 = norm_prefix[-1:]
+    suffix_head_2 = norm_suffix[: min(2, len(norm_suffix))]
+    suffix_head_1 = norm_suffix[:1]
+
+    max_allowed_dist = max(4.0, 0.28 * asr_total_chars)
+    best_k: int | None = None
+    best_cost = float("inf")
+    cum_chars = 0
+    built_prefix = ""
+
+    for k in range(len(valid_words) - 1):
+        w_curr, wn_curr = valid_words[k]
+        w_next, wn_next = valid_words[k + 1]
+        cum_chars += len(wn_curr)
+        built_prefix += wn_curr
+        char_dist = abs(cum_chars - target_asr_chars)
+        if char_dist > max_allowed_dist:
+            continue
+
+        bonus = 0.0
+        if len(prefix_tail_2) == 2 and built_prefix.endswith(prefix_tail_2):
+            bonus += 2.6
+        elif prefix_tail_1 and built_prefix.endswith(prefix_tail_1):
+            bonus += 1.1
+
+        next_join = "".join(wn for _, wn in valid_words[k + 1 : k + 3])
+        if len(suffix_head_2) == 2 and next_join.startswith(suffix_head_2):
+            bonus += 2.6
+        elif suffix_head_1 and wn_next.startswith(suffix_head_1):
+            bonus += 1.1
+
+        gap_s = max(0.0, float(w_next.start_s) - float(w_curr.end_s))
+        if char_dist <= 2.5:
+            bonus += min(0.8, gap_s * 3.0)
+
+        cost = char_dist - bonus
+        if cost < best_cost:
+            best_cost = cost
+            best_k = k
+
+    if best_k is None:
+        return _find_natural_valley_index(speech_samples, fallback_approx, sample_rate=sample_rate)
+
+    w_left = valid_words[best_k][0]
+    w_right = valid_words[best_k + 1][0]
+    left_end = max(0.0, float(w_left.end_s))
+    right_start = max(left_end, float(w_right.start_s))
+    boundary_sec = 0.5 * (left_end + right_start)
+    target_idx = max(0, min(n_speech, int(round(boundary_sec * sample_rate))))
+    micro_radius = min(0.09, max(0.04, 0.5 * (right_start - left_end) + 0.025))
+    return _find_natural_valley_index(
+        speech_samples,
+        target_idx,
+        sample_rate=sample_rate,
+        radius_sec=micro_radius,
+    )
 
 
 def _apply_cosine_edge_fades(
@@ -404,6 +570,8 @@ def splice_pauses_with_room_tone(
     sample_rate: int = TARGET_SAMPLE_RATE,
     room_tone_dbfs: float = ROOM_TONE_TARGET_DBFS,
     seed: int = 20261231,
+    clean_text: str = "",
+    word_timestamps: Sequence[WordTimestamp] | None = None,
 ) -> tuple[array.array[int], list[tuple[int, int]]]:
     """Splice `-55 dBFS` warm pink room-tone breath pauses into normalized speech PCM16.
 
@@ -417,13 +585,18 @@ def splice_pauses_with_room_tone(
     )
     after_pauses = [p for p in pauses if p.position == "after"]
 
-    # Determine split points across speech_samples for inline pauses
+    # Determine split points across speech_samples for inline pauses (word-timestamp anchored when available)
     split_indices: list[int] = []
     last_idx = 0
     n_speech = len(speech_samples)
     for p in inline_pauses:
-        approx = int(round(n_speech * p.char_ratio))
-        valley = _find_natural_valley_index(speech_samples, approx, sample_rate=sample_rate)
+        valley = resolve_word_anchored_split_index(
+            speech_samples,
+            p,
+            clean_text=clean_text,
+            word_timestamps=word_timestamps,
+            sample_rate=sample_rate,
+        )
         valley = max(last_idx + min(fade_len * 2, n_speech // 8), min(n_speech, valley))
         split_indices.append(valley)
         last_idx = valley
@@ -670,14 +843,22 @@ def master_voice_wav(
     pause_cues: Sequence[PauseCue] | None = None,
     input_ext: str = ".wav",
     seed: int = 20261231,
+    word_timestamps: Sequence[WordTimestamp] | None = None,
+    pre_splice_word_aligner: Callable[[Path], Sequence[WordTimestamp]] | None = None,
+    target_speech_cps_band: tuple[float, float] | None = None,
 ) -> LoudnessReport:
-    """Normalize raw synthesized speech to `-14.0 ± 0.5 LUFS` (`TP <= -1.0 dBFS`, 48kHz Mono)
+    """Normalize raw synthesized speech to `-14.0 ± 0.5 LUFS` (`TP <= -1.0 dBFS`, 48kHz Mono),
+    optionally calibrate pitch-preserved speech tempo (`atempo`) into `target_speech_cps_band`,
     and insert natural `-55.0 dBFS` room-tone pauses for `PAUSE`/`SILENCE` annotations."""
     if not raw_audio_bytes:
         raise ValueError("raw_audio_bytes must not be empty")
 
-    _, planned_pauses = parse_script_segments(spoken_text, pause_cues)
+    clean_text, planned_pauses = parse_script_segments(spoken_text, pause_cues)
+    has_inline_pause = any(p.position == "inline" for p in planned_pauses)
     pause_total = round(sum(p.seconds for p in planned_pauses), 3)
+    spoken_units = count_speakable_units(clean_text)
+    spoken_chars_eq = count_spoken_char_equivalents(clean_text)
+    atempo_factor = 1.0
     ffmpeg_bin = shutil.which("ffmpeg")
 
     with tempfile.TemporaryDirectory(prefix="mp-loudness-") as tmp_dir:
@@ -688,7 +869,9 @@ def master_voice_wav(
 
         decoded_48k = tmp / "decoded_48k.wav"
         trimmed_48k = tmp / "trimmed_48k.wav"
+        paced_48k = tmp / "paced_48k.wav"
         norm_speech = tmp / "norm_speech.wav"
+        leading_trim_sec = 0.0
 
         if ffmpeg_bin:
             subprocess.run(
@@ -712,10 +895,55 @@ def master_voice_wav(
                 timeout=45,
             )
             raw_samples, _ = _read_wav_pcm16_mono(decoded_48k)
-            trimmed_samples = _trim_edge_digital_silence(raw_samples, sample_rate=TARGET_SAMPLE_RATE)
+            trimmed_samples, leading_trim_sec = _trim_edge_digital_silence_with_offset(
+                raw_samples, sample_rate=TARGET_SAMPLE_RATE
+            )
             _write_wav_pcm16_mono(trimmed_48k, trimmed_samples, sample_rate=TARGET_SAMPLE_RATE)
 
-            _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, trimmed_48k, norm_speech)
+            speech_input_for_loudnorm = trimmed_48k
+            if (
+                target_speech_cps_band is not None
+                and spoken_units >= 4.0
+                and len(trimmed_samples) > TARGET_SAMPLE_RATE * 0.4
+            ):
+                min_cps, max_cps = target_speech_cps_band
+                raw_speech_dur = len(trimmed_samples) / float(TARGET_SAMPLE_RATE)
+                raw_cps = spoken_units / max(0.25, raw_speech_dur)
+                desired_factor = 1.0
+                if raw_cps < min_cps:
+                    mid_target = 0.5 * (min_cps + max_cps)
+                    desired_factor = min(1.34, max(1.02, mid_target / max(1.0, raw_cps)))
+                elif raw_cps > max_cps:
+                    mid_target = 0.5 * (min_cps + max_cps)
+                    desired_factor = max(0.86, min(0.98, mid_target / raw_cps))
+
+                if abs(desired_factor - 1.0) >= 0.025:
+                    atempo_factor = round(desired_factor, 3)
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-nostats",
+                            "-hide_banner",
+                            "-y",
+                            "-i",
+                            str(trimmed_48k),
+                            "-af",
+                            f"atempo={atempo_factor:.4f}",
+                            "-ar",
+                            str(TARGET_SAMPLE_RATE),
+                            "-ac",
+                            str(TARGET_CHANNELS),
+                            "-c:a",
+                            "pcm_s16le",
+                            str(paced_48k),
+                        ],
+                        capture_output=True,
+                        check=True,
+                        timeout=45,
+                    )
+                    speech_input_for_loudnorm = paced_48k
+
+            _run_ffmpeg_2pass_loudnorm_on_speech(ffmpeg_bin, speech_input_for_loudnorm, norm_speech)
             speech_samples, _ = _read_wav_pcm16_mono(norm_speech)
         else:
             # Pure-Python fallback ONLY if ffmpeg is absent
@@ -728,7 +956,10 @@ def master_voice_wav(
                     src_i = min(len(raw_samples) - 1, int(i / ratio))
                     resampled[i] = raw_samples[src_i]
                 raw_samples = resampled
-            trimmed_samples = _trim_edge_digital_silence(raw_samples, sample_rate=TARGET_SAMPLE_RATE)
+            trimmed_samples, leading_trim_sec = _trim_edge_digital_silence_with_offset(
+                raw_samples, sample_rate=TARGET_SAMPLE_RATE
+            )
+            _write_wav_pcm16_mono(trimmed_48k, trimmed_samples, sample_rate=TARGET_SAMPLE_RATE)
             cur_rms = compute_pcm16_rms_dbfs(trimmed_samples)
             gain_lin = 10.0 ** ((-14.0 - (cur_rms - 0.69)) / 20.0)
             limit_amp = int(32767.0 * 0.875)
@@ -740,12 +971,35 @@ def master_voice_wav(
                 ],
             )
 
+        effective_words: list[WordTimestamp] | None = None
+        if word_timestamps:
+            scale_t = 1.0 / max(0.5, atempo_factor)
+            effective_words = [
+                WordTimestamp(
+                    word=w.word,
+                    start_s=round(max(0.0, (float(w.start_s) - leading_trim_sec) * scale_t), 3),
+                    end_s=round(max(0.0, (float(w.end_s) - leading_trim_sec) * scale_t), 3),
+                    confidence=w.confidence,
+                )
+                for w in word_timestamps
+            ]
+        elif has_inline_pause and pre_splice_word_aligner is not None:
+            try:
+                align_src = paced_48k if paced_48k.is_file() else trimmed_48k
+                aligned_words = list(pre_splice_word_aligner(align_src))
+                if aligned_words:
+                    effective_words = aligned_words
+            except Exception:
+                effective_words = None
+
         assembled, pause_ranges = splice_pauses_with_room_tone(
             speech_samples,
             planned_pauses,
             sample_rate=TARGET_SAMPLE_RATE,
             room_tone_dbfs=ROOM_TONE_TARGET_DBFS,
             seed=seed,
+            clean_text=clean_text,
+            word_timestamps=effective_words,
         )
         _write_wav_pcm16_mono(output_wav_path, assembled, sample_rate=TARGET_SAMPLE_RATE)
         report = measure_ebur128(output_wav_path, ffmpeg_bin=ffmpeg_bin)
@@ -772,6 +1026,8 @@ def master_voice_wav(
                 sample_rate=TARGET_SAMPLE_RATE,
                 room_tone_dbfs=ROOM_TONE_TARGET_DBFS,
                 seed=seed,
+                clean_text=clean_text,
+                word_timestamps=effective_words,
             )
             _write_wav_pcm16_mono(output_wav_path, assembled, sample_rate=TARGET_SAMPLE_RATE)
             report = measure_ebur128(output_wav_path, ffmpeg_bin=ffmpeg_bin)
@@ -784,10 +1040,17 @@ def master_voice_wav(
         if p_samples:
             measured_rt_db = compute_pcm16_rms_dbfs(p_samples)
 
+    eff_cps = (
+        round(spoken_chars_eq / max(0.2, report.duration_sec), 2)
+        if spoken_chars_eq > 0
+        else None
+    )
     return report.model_copy(
         update={
             "room_tone_dbfs": measured_rt_db,
             "pause_total_sec": pause_total,
+            "effective_speaking_cps": eff_cps,
+            "atempo_applied": atempo_factor,
             "within_target_gate": (
                 abs(report.integrated_lufs - TARGET_LUFS) <= LUFS_TOLERANCE
                 and report.true_peak_dbfs <= TARGET_TRUE_PEAK_DBFS

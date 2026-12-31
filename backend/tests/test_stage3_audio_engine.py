@@ -318,3 +318,169 @@ def test_xeon_x5670_no_avx2_guard_and_cer_alignment(
     assert single.outcome.cache_hit is False
     assert single.outcome.audio_url.startswith("/api/v1/audio/cas/")
     assert len(single.outcome.alignment.words) > 0
+
+
+def test_word_timestamp_inline_pause_anchoring_vs_valley_fallback(tmp_path: Path) -> None:
+    """Stage 4 Commit 1 Carryover Fix: Anchor inline `[PAUSE 0.4S]` to exact word boundary adjacent
+    to punctuation when Paraformer/cloud word timestamps exist, keeping 20ms valley fallback when absent."""
+    from app.audio.loudness import (
+        TARGET_SAMPLE_RATE,
+        resolve_word_anchored_split_index,
+        splice_pauses_with_room_tone,
+    )
+    from app.schemas import WordTimestamp
+
+    # Script where character-ratio (11 / 46 = 0.239 -> ~0.96s on 4.0s clip) diverges sharply
+    # from actual acoustic comma boundary after "凌晨" at 2.32s..2.42s (due to fast English tokens later).
+    script = "以前装柜对账熬到凌晨，[PAUSE 0.4S] 现在用 AI Agent Automatic Checker 核对 SKU 细账。"
+    clean_text, pauses = parse_script_segments(script)
+    inline_p = next(p for p in pauses if p.position == "inline")
+    assert inline_p.clean_char_index is not None
+
+    sr = TARGET_SAMPLE_RATE
+    dur_s = 4.0
+    total_samples = int(dur_s * sr)
+    samples = array.array("h", [0] * total_samples)
+    for i in range(total_samples):
+        t = i / float(sr)
+        # Insert a realistic quiet inter-clause breath gap at [2.32s, 2.42s] AND a decoy dip at 0.95s
+        if 2.32 <= t <= 2.42 or 0.93 <= t <= 0.99:
+            amp = 45.0
+        else:
+            amp = 5200.0
+        samples[i] = int(round(amp * math.sin(2.0 * math.pi * 150.0 * t)))
+
+    paraformer_words = [
+        WordTimestamp(word="以前", start_s=0.04, end_s=0.44),
+        WordTimestamp(word="装柜", start_s=0.45, end_s=0.92),
+        WordTimestamp(word="对账", start_s=0.99, end_s=1.45),
+        WordTimestamp(word="熬到", start_s=1.46, end_s=1.88),
+        WordTimestamp(word="凌晨", start_s=1.89, end_s=2.32),
+        WordTimestamp(word="现在", start_s=2.42, end_s=2.72),
+        WordTimestamp(word="用", start_s=2.73, end_s=2.86),
+        WordTimestamp(word="AI Agent Automatic Checker", start_s=2.87, end_s=3.48),
+        WordTimestamp(word="核对", start_s=3.49, end_s=3.68),
+        WordTimestamp(word="SKU", start_s=3.69, end_s=3.84),
+        WordTimestamp(word="细账", start_s=3.85, end_s=3.98),
+    ]
+
+    # 1. With word timestamps: MUST anchor directly to the comma boundary between "凌晨" (2.32s) and "现在" (2.42s)!
+    anchored_idx = resolve_word_anchored_split_index(
+        samples,
+        inline_p,
+        clean_text=clean_text,
+        word_timestamps=paraformer_words,
+        sample_rate=sr,
+    )
+    anchored_sec = anchored_idx / float(sr)
+    assert 2.28 <= anchored_sec <= 2.46, (
+        f"Expected inline pause anchored to '凌晨，|现在' (~2.37s), got {anchored_sec:.3f}s"
+    )
+
+    # 2. Without word timestamps: MUST gracefully fall back to 20ms low-energy valley near char_ratio (~0.96s)
+    fallback_idx = resolve_word_anchored_split_index(
+        samples,
+        inline_p,
+        clean_text=clean_text,
+        word_timestamps=None,
+        sample_rate=sr,
+    )
+    fallback_sec = fallback_idx / float(sr)
+    assert 0.88 <= fallback_sec <= 1.05, (
+        f"Expected char-ratio valley fallback near decoy valley (~0.96s), got {fallback_sec:.3f}s"
+    )
+
+    # 3. Verify splice_pauses_with_room_tone places the 0.4s room-tone pause range at ~2.37s when words supplied
+    spliced, pause_ranges = splice_pauses_with_room_tone(
+        samples,
+        [inline_p],
+        sample_rate=sr,
+        clean_text=clean_text,
+        word_timestamps=paraformer_words,
+    )
+    assert len(pause_ranges) == 1
+    p_start_sec = pause_ranges[0][0] / float(sr)
+    p_dur_sec = (pause_ranges[0][1] - pause_ranges[0][0]) / float(sr)
+    assert 2.28 <= p_start_sec <= 2.46
+    assert abs(p_dur_sec - 0.40) <= 0.01
+    assert len(spliced) == total_samples + int(round(0.4 * sr))
+
+    # 4. End-to-end master_voice_wav with pre_splice_word_aligner callback
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+    out_wav = tmp_path / "word_anchored_mastered.wav"
+    called = {"count": 0}
+
+    def _fake_paraformer(_trimmed_path: Path) -> list[WordTimestamp]:
+        called["count"] += 1
+        return paraformer_words
+
+    rep = master_voice_wav(
+        buf.getvalue(),
+        out_wav,
+        spoken_text=script,
+        pre_splice_word_aligner=_fake_paraformer,
+    )
+    assert called["count"] == 1
+    assert out_wav.is_file()
+    assert -14.5 <= rep.integrated_lufs <= -13.5
+    assert rep.true_peak_dbfs <= -1.0
+
+
+def test_punchy_12x_speaking_rate_and_bgm_sidechain_ducking_sfx_mixer(tmp_path: Path) -> None:
+    """Stage 4 R2 Upgrade 2 & 3: Verify 1.2x punchy speaking rate (4.6-5.6 chars/sec) and BGM sidechain ducking + SFX."""
+    from app.audio.bgm_mixer import SfxCue, mix_voice_bgm_and_sfx_to_wav, synthesize_commercial_bgm_wav
+
+    settings = Settings(
+        data_dir=tmp_path / "runtime_data",
+        offline_mode=True,
+        allow_live_network_llm=False,
+    )
+    dag = EpisodeDAGStore(settings.cas_dir, settings.episodes_dir)
+    engine = VoiceCapsuleEngine(settings=settings, dag_store=dag)
+
+    spoken = "上个月发走的一条高柜，货都到港了，仓库对账才发现少了整整两板货。"
+    sha, wav_p, _, _, _, loud, _ = engine.synthesize_capsule_to_cas(
+        spoken_text=spoken,
+        pause_cues=[PauseCue(kind="PAUSE", seconds=0.20, position="after")],
+        voice_id="voice-founder-calm",
+        tone_tag="平实算账",
+        pace_preset="punchy_1.2x",
+        provider_tier="stub_pcm",
+    )
+    assert len(sha) == 64 and wav_p.is_file()
+    assert loud.effective_speaking_cps is not None
+    assert 4.5 <= loud.effective_speaking_cps <= 5.8, f"Expected punchy 4.6-5.6 cps, got {loud.effective_speaking_cps}"
+
+    # Verify standalone multi-track BGM groove synthesis for both presets
+    for preset in ("upbeat_funk_pluck", "corporate_intel_pulse"):
+        bgm_wav = tmp_path / f"bgm_{preset}.wav"
+        synthesize_commercial_bgm_wav(bgm_wav, preset=preset, duration_sec=4.0)  # type: ignore[arg-type]
+        bgm_rep = measure_ebur128(bgm_wav)
+        assert bgm_wav.is_file()
+        assert -19.0 <= bgm_rep.integrated_lufs <= -13.0
+
+    # Verify voice + sidechain-ducked BGM + timed SFX mixdown hits -14.0 ± 0.5 LUFS & TP <= -1.0 dBFS
+    mixed_wav = tmp_path / "mixed_voice_bgm_sfx.wav"
+    mix_rep = mix_voice_bgm_and_sfx_to_wav(
+        mixed_wav,
+        voice_wav_path=wav_p,
+        target_duration_sec=loud.duration_sec + 0.35,
+        bgm_preset="upbeat_funk_pluck",
+        sfx_cues=[
+            SfxCue("whoosh", 0.10),
+            SfxCue("pop", 0.85),
+            SfxCue("stamp", 2.40, gain_db=-12.0),
+        ],
+    )
+    assert mixed_wav.is_file()
+    assert mix_rep.bgm_non_silent is True
+    assert -43.0 <= mix_rep.bgm_bed_rms_dbfs <= -26.0
+    assert mix_rep.sfx_cues_applied == 3
+    assert -14.5 <= mix_rep.integrated_lufs <= -13.5
+    assert mix_rep.true_peak_dbfs <= -1.0
+    assert mix_rep.duration_sec >= loud.duration_sec
