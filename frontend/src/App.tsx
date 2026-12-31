@@ -12,10 +12,12 @@ import { VoiceStage } from './components/VoiceStage';
 import type {
   Beat,
   BgmPresetId,
+  CriticIssue,
   DomainPackManifest,
   EpisodeDetailResponse,
   EpisodeProposal,
   EpisodeTreeResponse,
+  ExportArtifact,
   FlightPlan,
   FocusContext,
   IntentConfirmSpec,
@@ -66,6 +68,11 @@ export default function App() {
   const [voices, setVoices] = useState<VoiceProfile[]>([]);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [criticArtifact, setCriticArtifact] = useState<SpecialistArtifact | null>(null);
+  const [exportArtifact, setExportArtifact] = useState<ExportArtifact | null>(null);
+  const [previousExportRevId, setPreviousExportRevId] = useState<string | null>(null);
+  const [hotfixSummary, setHotfixSummary] = useState<string | null>(null);
+  const [criticVerdict, setCriticVerdict] = useState<'pass' | 'block' | null>(null);
+  const [criticIssues, setCriticIssues] = useState<CriticIssue[]>([]);
 
   const [focusedBeatId, setFocusedBeatId] = useState<string>('beat-01');
   const [playbackSec, setPlaybackSec] = useState<number>(0);
@@ -142,6 +149,11 @@ export default function App() {
     setEpisodeTree(tree);
     setFlightPlan(plan);
     setCriticArtifact(null);
+    setExportArtifact(null);
+    setPreviousExportRevId(null);
+    setHotfixSummary(null);
+    setCriticVerdict(null);
+    setCriticIssues([]);
     const firstBeat = detail.episode.beats[0];
     setFocusedBeatId(firstBeat?.beat_id ?? 'beat-01');
     setPlaybackSec(0);
@@ -259,14 +271,27 @@ export default function App() {
       setStage(target);
       if (target === 'reel' && activeEpisodeId) {
         try {
-          const audit = await api.runSpecialist('RuthlessCritic', activeEpisodeId);
+          const [audit, gate, exps] = await Promise.all([
+            api.runSpecialist('RuthlessCritic', activeEpisodeId),
+            api.runCriticGate(activeEpisodeId, activePackId),
+            api.listExports(activeEpisodeId).catch(() => [] as ExportArtifact[]),
+          ]);
           setCriticArtifact(audit);
+          setCriticVerdict(gate.verdict);
+          setCriticIssues(gate.report?.issues ?? []);
+          if (exps.length > 0) {
+            const latest = exps[exps.length - 1];
+            setExportArtifact(latest);
+            if (exps.length > 1) {
+              setPreviousExportRevId(exps[exps.length - 2].revision_id);
+            }
+          }
         } catch {
           // Non-blocking audit
         }
       }
     },
-    [activeEpisodeId],
+    [activeEpisodeId, activePackId],
   );
 
   const refreshPacks = useCallback(async () => {
@@ -540,6 +565,129 @@ export default function App() {
       setError(err instanceof Error ? err.message : '上传实拍素材失败。');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExportReel = async () => {
+    try {
+      setSaving(true);
+      const res = await api.exportEpisode(activeEpisodeId, {
+        mode: 'auto',
+        pack_id: activePackId,
+      });
+      setEpisodeDetail(res.episode_detail);
+      setExportArtifact(res.export_artifact);
+      setCriticVerdict(res.critic_verdict);
+      setCriticIssues(res.critic_report?.issues ?? []);
+      setHotfixSummary(
+        `成片已生成：复用未改镜头 ${res.export_artifact.reused_beats} 个，新渲染 ${res.export_artifact.rerendered_beats} 个。`,
+      );
+      flashNotice('成片已合成完成');
+      await refreshDiagnostics();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '生成成片失败。';
+      // Parse 409 structured critic block report cleanly into human alert banner
+      if (msg.includes('409')) {
+        try {
+          const jsonPart = msg.slice(msg.indexOf('{'));
+          const parsed = JSON.parse(jsonPart);
+          const det = parsed?.detail;
+          if (det?.verdict === 'block' && Array.isArray(det.issues)) {
+            setCriticVerdict('block');
+            setCriticIssues(det.issues as CriticIssue[]);
+            return;
+          }
+        } catch {
+          // Fallback to re-running critic gate endpoint
+        }
+        try {
+          const gate = await api.runCriticGate(activeEpisodeId, activePackId);
+          setCriticVerdict(gate.verdict);
+          setCriticIssues(gate.report?.issues ?? []);
+          return;
+        } catch {
+          // ignore
+        }
+      }
+      setError(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleHotfixBeat = async (payload: {
+    beat_id: string;
+    mode: 'script' | 'voice' | 'visual';
+    new_text?: string;
+    instruction?: string;
+    new_source_kind?: VisualSourceKind;
+  }) => {
+    try {
+      setSaving(true);
+      const prevRev = episodeDetail?.current_revision.rev_id ?? null;
+      const res = await api.hotfixBeat(activeEpisodeId, {
+        ...payload,
+        render_mode: 'auto',
+        pack_id: activePackId,
+      });
+      setEpisodeDetail(res.episode_detail);
+      setExportArtifact(res.export_artifact);
+      setPreviousExportRevId(res.previous_revision_id || prevRev);
+      setHotfixSummary(
+        `已完成单镜热修：复用未改镜头 ${res.reused_beat_ids.length} 个，仅更新 ${res.rerendered_beat_ids.length} 个镜头。`,
+      );
+      const gate = await api.runCriticGate(activeEpisodeId, activePackId);
+      setCriticVerdict(gate.verdict);
+      setCriticIssues(gate.report?.issues ?? []);
+      flashNotice('已局部更新这一镜');
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '单镜热修失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRollbackExport = async (targetRevisionId: string) => {
+    try {
+      setSaving(true);
+      const res = await api.rollbackExport(activeEpisodeId, targetRevisionId);
+      setEpisodeDetail(res.episode_detail);
+      setExportArtifact(res.export_artifact);
+      setPreviousExportRevId(null);
+      setHotfixSummary('已回到修改前版本，成片与对话进度已同步还原。');
+      setCriticVerdict('pass');
+      setCriticIssues([]);
+      flashNotice('已回到修改前');
+      await refreshDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '回退热修前版本失败。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOneClickFixIssue = async (issue: CriticIssue) => {
+    const payload = issue.suggested_hotfix_payload ?? {};
+    if (payload.action === 'reexport') {
+      await handleExportReel();
+      return;
+    }
+    const targetBeatId = (payload.beat_id as string | undefined) ?? issue.beat_id;
+    if (!targetBeatId) return;
+    await handleUpdateBeat(targetBeatId, {
+      spoken_text: typeof payload.new_text === 'string' ? payload.new_text : undefined,
+      note: `一键修复：${issue.one_click_fix_label_zh || '合规风险'}`,
+    });
+    try {
+      const gate = await api.runCriticGate(activeEpisodeId, activePackId);
+      setCriticVerdict(gate.verdict);
+      setCriticIssues(gate.report?.issues ?? []);
+      if (gate.verdict === 'pass') {
+        flashNotice('风险已消除，现在可以导出成片');
+      }
+    } catch {
+      // Non-blocking refresh
     }
   };
 
@@ -1136,7 +1284,12 @@ export default function App() {
                 episode={episodeDetail.episode}
                 focusedBeatId={focusedBeatId}
                 playbackSec={playbackSec}
-                criticArtifact={criticArtifact}
+                exportArtifact={exportArtifact}
+                previousExportRevId={previousExportRevId}
+                hotfixSummary={hotfixSummary}
+                criticVerdict={criticVerdict}
+                criticIssues={criticIssues}
+                busy={saving}
                 hotfixLockedBeatId={hotfixLockedBeatId}
                 onFocusBeat={handleFocusBeat}
                 onSeekSec={handleSeekSec}
@@ -1144,15 +1297,14 @@ export default function App() {
                   if (beat) {
                     setHotfixLockedBeatId(beat.beat_id);
                     handleFocusBeat(beat);
-                    setFocusInputSignal((n) => n + 1);
                   } else {
                     setHotfixLockedBeatId(null);
                   }
                 }}
-                onQuickFixIssue={async (beatId) => {
-                  await handleSubmitUtterance(`把 ${beatId} 改得更顺口自然`);
-                }}
-                onNotice={flashNotice}
+                onExportReel={handleExportReel}
+                onHotfixBeat={handleHotfixBeat}
+                onRollbackExport={handleRollbackExport}
+                onOneClickFixIssue={handleOneClickFixIssue}
               />
             )}
           </>

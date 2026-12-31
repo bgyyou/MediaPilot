@@ -9,9 +9,13 @@ import type {
   EpisodeProposal,
   EpisodeSynthesisResponse,
   EpisodeTreeResponse,
+  ExportArtifact,
+  ExportResponse,
+  ExportRollbackResponse,
   FlightPlan,
   FocusContext,
   HealthResponse,
+  HotfixResponse,
   IntentForkOption,
   IntentResponse,
   IntentUndoResponse,
@@ -367,4 +371,49 @@ export const api = {
       method: 'POST',
     }),
   getVault: () => request<VaultResponse>('/api/v1/vault'),
+  runCriticGate: (episodeId: string, packId = 'fde_enterprise') =>
+    request<{
+      verdict: 'pass' | 'block';
+      pointer: string;
+      pointer_bytes: number;
+      report: import('../types').CriticReport;
+    }>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/critic?pack_id=${encodeURIComponent(packId)}`, {
+      method: 'POST',
+    }),
+  exportEpisode: (
+    episodeId: string,
+    body: { mode?: 'auto' | 'live' | 'stub'; force_rerender?: boolean; pack_id?: string } = {},
+  ) =>
+    request<ExportResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/export`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  hotfixBeat: (
+    episodeId: string,
+    body: {
+      beat_id: string;
+      mode: 'script' | 'voice' | 'visual';
+      instruction?: string | null;
+      new_text?: string | null;
+      new_source_kind?: VisualSourceKind | null;
+      new_visual_theme?: VideoThemeId | null;
+      new_template_id?: string | null;
+      render_mode?: 'auto' | 'live' | 'stub';
+      pack_id?: string;
+    },
+  ) =>
+    request<HotfixResponse>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/hotfix`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rollbackExport: (episodeId: string, targetRevisionId: string) =>
+    request<ExportRollbackResponse>(
+      `/api/v1/episodes/${encodeURIComponent(episodeId)}/export/rollback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_revision_id: targetRevisionId }),
+      },
+    ),
+  listExports: (episodeId: string) =>
+    request<ExportArtifact[]>(`/api/v1/episodes/${encodeURIComponent(episodeId)}/exports`),
 };
