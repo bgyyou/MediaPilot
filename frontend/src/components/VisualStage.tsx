@@ -146,7 +146,7 @@ export function VisualStage({
   };
 
   return (
-    <section className="mx-auto max-w-[1320px] px-5 pb-32 pt-7 sm:px-10 sm:pt-9">
+    <section className="mx-auto max-w-[1320px] px-5 pb-32 pt-5 sm:px-10 sm:pt-6">
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left 4 Columns: Minimalist Vertical Filmstrip Shot Rail */}
         <div className="lg:col-span-4">
@@ -252,7 +252,10 @@ export function VisualStage({
               />
 
               {/* Shot Channel, Bright Theme & BGM Strip Underneath Canvas */}
-              <div className="mt-4 w-full max-w-[560px] space-y-2.5 border-t border-[rgba(244,241,234,0.12)] pt-3.5">
+              <div
+                data-testid="visual-controls-strip"
+                className="mt-3 w-full max-w-[720px] space-y-2 border-t border-[rgba(244,241,234,0.12)] pt-2.5"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="mr-0.5 text-telemetry">成片风格：</span>

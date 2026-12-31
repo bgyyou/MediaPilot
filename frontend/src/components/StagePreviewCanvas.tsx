@@ -191,12 +191,15 @@ export function StagePreviewCanvas({
   const hasRealVideo = Boolean(beat.visual_url);
   const hasBakedMotionCaption =
     hasRealVideo && (beat.source_kind ?? 'hyperframes_motion') === 'hyperframes_motion';
+  const showExternalSubtitleTray = hasRealVideo && !hasBakedMotionCaption;
 
   const safeTotal = Math.max(1, totalSec);
   const progressPct = Math.min(100, Math.max(0, (currentSec / safeTotal) * 100));
   const localOffsetSec = Math.max(0, Math.min(beat.duration_sec, currentSec - beatStartSec));
   const maxWidthClass =
-    size === 'large' ? 'max-w-[330px] sm:max-w-[376px]' : 'max-w-[310px] sm:max-w-[344px]';
+    size === 'large'
+      ? 'max-w-[272px] lg:max-w-[280px] 2xl:max-w-[320px]'
+      : 'max-w-[264px] sm:max-w-[292px]';
 
   // Sync HTML5 <video> (which already carries mixed -14 LUFS voice + ducked BGM + SFX when muxed!)
   // and fallback standalone <audio> (used only when beat does not yet have a rendered video clip)
@@ -326,11 +329,11 @@ export function StagePreviewCanvas({
           )}
         </div>
 
-        {/* Lower-Third Spoken Subtitle (hidden on HyperFrames clips that already bake dynamic karaoke captions) */}
-        {!hasBakedMotionCaption ? (
+        {/* Lower-Third Spoken Subtitle Overlay ONLY for unrendered dark poster state */}
+        {!hasRealVideo && (
           <div className="relative z-10 px-4 pb-3">
             <p
-              className={`border-l-2 bg-obsidian/88 px-2.5 py-1.5 text-[12px] leading-relaxed shadow-sm transition-colors ${
+              className={`border-l-2 bg-obsidian/95 px-2.5 py-1.5 text-[12px] leading-relaxed shadow-sm transition-colors ${
                 playing
                   ? 'border-vermilion text-ivory'
                   : 'border-[rgba(244,241,234,0.42)] text-ivory/95'
@@ -351,60 +354,91 @@ export function StagePreviewCanvas({
               )}
             </p>
           </div>
-        ) : (
-          <div className="relative z-10 h-4" />
         )}
+      </div>
 
-        {/* Ultra-Minimal Bottom Time Progress Bar (00:06 / 00:23 only) */}
-        <div className="relative z-10 border-t border-[rgba(244,241,234,0.12)] bg-obsidian/92 px-3.5 py-2">
-          <div className="flex items-center gap-2.5">
-            {onTogglePlay && (
-              <button
-                type="button"
-                data-testid="preview-play-toggle"
-                onClick={onTogglePlay}
-                aria-label={playing ? '暂停预览' : '播放预览'}
-                className="flex h-5 w-5 shrink-0 items-center justify-center text-ivory/85 hover:text-ivory"
-              >
-                {playing ? (
-                  <Pause className="h-3.5 w-3.5" strokeWidth={1.5} />
-                ) : (
-                  <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
+      {/* External Subtitle Tray for real non-HyperFrames videos (computer-use capture, stills, AI b-roll, uploads) — ZERO overlap with bottom video cards */}
+      {showExternalSubtitleTray && (
+        <div
+          data-testid="preview-external-subtitle-tray"
+          className="border-x border-t border-[rgba(244,241,234,0.10)] bg-obsidian px-3 py-1.5"
+        >
+          <p
+            className={`line-clamp-2 border-l-2 pl-2 text-[11px] leading-[1.45] transition-colors ${
+              playing
+                ? 'border-vermilion text-ivory'
+                : 'border-[rgba(244,241,234,0.42)] text-ivory/95'
+            }`}
+          >
+            {playing && activeWord && beat.spoken_text.includes(activeWord) ? (
+              <>
+                {beat.spoken_text.split(activeWord)[0]}
+                <span className="bg-ivory/15 px-0.5 text-ivory underline decoration-vermilion decoration-1 underline-offset-2">
+                  {activeWord}
+                </span>
+                {beat.spoken_text.slice(
+                  beat.spoken_text.indexOf(activeWord) + activeWord.length,
                 )}
-              </button>
+              </>
+            ) : (
+              beat.spoken_text
             )}
+          </p>
+        </div>
+      )}
 
-            <div
-              role={onSeekSec ? 'slider' : undefined}
-              data-testid="preview-progress-scrubber"
-              aria-label="播放进度"
-              aria-valuemin={0}
-              aria-valuemax={Math.round(safeTotal)}
-              aria-valuenow={Math.round(currentSec)}
-              tabIndex={onSeekSec ? 0 : undefined}
-              onClick={(e) => {
-                if (!onSeekSec) return;
-                const rect = e.currentTarget.getBoundingClientRect();
-                const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                onSeekSec(Number((ratio * safeTotal).toFixed(1)));
-              }}
-              className={`relative h-2 flex-1 py-[3.5px] ${onSeekSec ? 'cursor-pointer' : ''}`}
+      {/* Dedicated External Bottom Monitor Transport Bar — opaque bg-obsidian, symmetrical with top tally bezel */}
+      <div
+        data-testid="preview-transport-bar"
+        className="border-x border-b border-t border-[rgba(244,241,234,0.12)] bg-obsidian px-3.5 py-2"
+      >
+        <div className="flex items-center gap-2.5">
+          {onTogglePlay && (
+            <button
+              type="button"
+              data-testid="preview-play-toggle"
+              onClick={onTogglePlay}
+              aria-label={playing ? '暂停预览' : '播放预览'}
+              className="flex h-5 w-5 shrink-0 items-center justify-center text-ivory/90 hover:text-ivory"
             >
-              <div className="h-px w-full bg-[rgba(244,241,234,0.18)]">
-                <div
-                  className="h-px bg-ivory transition-all duration-150"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
+              {playing ? (
+                <Pause className="h-3.5 w-3.5" strokeWidth={1.5} />
+              ) : (
+                <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </button>
+          )}
+
+          <div
+            role={onSeekSec ? 'slider' : undefined}
+            data-testid="preview-progress-scrubber"
+            aria-label="播放进度"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(safeTotal)}
+            aria-valuenow={Math.round(currentSec)}
+            tabIndex={onSeekSec ? 0 : undefined}
+            onClick={(e) => {
+              if (!onSeekSec) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              onSeekSec(Number((ratio * safeTotal).toFixed(1)));
+            }}
+            className={`relative h-2 flex-1 py-[3.5px] ${onSeekSec ? 'cursor-pointer' : ''}`}
+          >
+            <div className="h-px w-full bg-[rgba(244,241,234,0.20)]">
+              <div
+                className="h-px bg-ivory transition-all duration-150"
+                style={{ width: `${progressPct}%` }}
+              />
             </div>
-
-            <span
-              data-testid="preview-timecode"
-              className="timecode-mono shrink-0 text-[11px] text-ivory/80"
-            >
-              {formatMmSs(currentSec)} / {formatMmSs(safeTotal)}
-            </span>
           </div>
+
+          <span
+            data-testid="preview-timecode"
+            className="timecode-mono shrink-0 text-[11px] text-ivory/85"
+          >
+            {formatMmSs(currentSec)} / {formatMmSs(safeTotal)}
+          </span>
         </div>
       </div>
     </div>
