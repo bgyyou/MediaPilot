@@ -37,7 +37,8 @@ from app.knowledge.parent_store import (
 )
 from app.schemas import utc_now_iso
 
-TriageBucket = Literal["fde_enterprise", "fde_frontier_ai_pm", "filtered_noise"]
+# Dynamic multi-pack buckets are driven by DomainPackManager manifests (`triage_signals`)
+TriageBucket = str
 
 _HASHTAG_AT_URL_RE = re.compile(r"(?:#[^\s#]+|@[^\s@]+|https?://\S+)")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -429,6 +430,31 @@ class ViralBatchTriageEngine:
             ]
         ).lower()
 
+        # ---- Gate 0: Declarative multi-pack triage_signals scoring (all non-legacy packs) ----
+        # Legacy packs (`fde_enterprise` / `fde_frontier_ai_pm`) keep their tuned two-class scorer below,
+        # while any additional/future pack is routed purely by its manifest `triage_signals`.
+        _legacy_pack_ids = {"fde_enterprise", "fde_frontier_ai_pm"}
+        dynamic_pack_match: str | None = None
+        dynamic_pack_score: float = 0.0
+        try:
+            _packs = self.pack_manager.list_packs()
+        except Exception:
+            _packs = []
+        for _manifest in _packs:
+            if _manifest.pack_id in _legacy_pack_ids:
+                continue
+            _sig = _manifest.triage_signals if isinstance(_manifest.triage_signals, dict) else {}
+            _pos = [str(k) for k in (_sig.get("positive_keywords") or []) if str(k).strip()]
+            _veto = [str(k) for k in (_sig.get("veto_keywords") or []) if str(k).strip()]
+            if any(v.lower() in combined_signal_text for v in _veto):
+                continue
+            _score = 3.0 * _count_term_hits(combined_signal_text, _pos)
+            if _score > dynamic_pack_score:
+                dynamic_pack_score = _score
+                dynamic_pack_match = _manifest.pack_id
+        if dynamic_pack_score < 3.0:
+            dynamic_pack_match = None
+
         if (raw_cat in _GREYHAT_NOISE_CATEGORIES) or any(
             kw in combined_signal_text for kw in _GREYHAT_NOISE_KEYWORDS
         ):
@@ -558,8 +584,9 @@ class ViralBatchTriageEngine:
         frontier_total = dev_veto_hits * 2 + pm_soft_hits
         has_domain_anchor = any(a in combined_signal_text for a in _AI_OR_FDE_DOMAIN_ANCHORS)
 
-        # Require genuine AI / FDE / enterprise automation domain relevance to enter either pack
-        if (
+        # Require genuine AI / FDE / enterprise automation domain relevance to enter either legacy pack
+        # (items matched by a declarative non-legacy pack's `triage_signals` bypass this legacy noise gate)
+        if dynamic_pack_match is None and (
             (enterprise_hits == 0 and frontier_total == 0)
             or (not has_domain_anchor and raw_cat is None and enterprise_hits < 3 and frontier_total == 0)
         ) and raw_cat not in {"FDE 与企业服务", "FDE与企业服务", "AI 变现 / 创业", "AI 行业观察"}:
@@ -586,14 +613,16 @@ class ViralBatchTriageEngine:
 
         # Hard protection rule: NEVER allow `enterprise_hits == 0` items or `frontier_total > enterprise_hits`
         # developer/RAG/Skill/GitHub/interview/AI-PM posts to pollute `fde_enterprise`!
-        if (
+        if dynamic_pack_match is not None:
+            target_pack = dynamic_pack_match
+        elif (
             raw_cat in _FRONTIER_PM_CATEGORIES
             or dev_veto_hits >= 2
             or (dev_veto_hits >= 1 and enterprise_hits < 4)
             or frontier_total > enterprise_hits
             or (enterprise_hits == 0 and frontier_total >= 1)
         ):
-            target_pack: Literal["fde_enterprise", "fde_frontier_ai_pm"] = "fde_frontier_ai_pm"
+            target_pack = "fde_frontier_ai_pm"
         elif enterprise_hits == 0:
             # Uncategorized general AI industry observation with zero enterprise/boss signals belongs in Pack 2
             target_pack = "fde_frontier_ai_pm"
@@ -636,6 +665,7 @@ class ViralBatchTriageEngine:
             "enterprise_score": enterprise_hits,
             "frontier_pm_score": frontier_total,
             "dev_jargon_hits": dev_veto_hits,
+            "dynamic_pack_score": dynamic_pack_score,
         }
         if client_type_raw:
             structured_meta["industry"] = client_type_raw[:120]

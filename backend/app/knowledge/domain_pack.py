@@ -1,15 +1,15 @@
-"""Multi-Domain Pack Manifest, 4-Tier Vertical Seeds, and One-Click Import/Export (`backend/app/knowledge/domain_pack.py`).
+"""Multi-Domain Pack Manifest v2, 4-Tier Vertical Seeds, and One-Click Import/Export (`backend/app/knowledge/domain_pack.py`).
 
-Implements the owner-locked 4-Step Vertical Validation Ladder:
-  - Pack 1: `fde_enterprise` (`企业落地 · 老板获客`) — 100% sanitized open-source seed pack
-    with complete 5-category ammo (`viral_scripts`, `boss_quotes`, `delivery_ledger`,
-    `risk_blacklist`, `visual_rhythm_dna`).
-  - Pack 2: `fde_frontier_ai_pm` (`FDE 前沿 · AI 产品经理`) — 100% sanitized open-source
-    seed pack strictly isolated from owner-acquisition copy.
-  - Pack 3: `hk_insurance` (`香港保险 · 强合规预设`) — cold-start template skeleton pack
-    with financial regulatory redlines ready for 30-minute onboarding.
-  - Pack 4: `cross_border` (`跨境出海 · 多市场预设`) — cold-start template skeleton pack
-    for global fulfillment & cross-border commerce compliance.
+Implements the owner-locked 4-Step Vertical Validation Ladder & 30-minute zero-engine-change
+replication contract:
+  - Pack 1: `fde_enterprise` (`企业落地 · 老板获客`) — owner plain-speech accounting pack.
+  - Pack 2: `fde_frontier_ai_pm` (`FDE 前沿 · AI 产品经理`) — FDE/AI-PM methodology pack.
+  - Pack 3: `hk_insurance` (`香港保险 · 强合规`) — strict financial compliance pack.
+  - Pack 4: `cross_border` (`跨境出海 · 多市场`) — overseas warehouse & cross-border net-profit pack.
+
+Canonical pack id order is locked to `DOMAIN_PACK_ORDER`. Every industry-specific behavior
+(topic seed, voice profile, visual profile, real scene style, motion copy slots, redline policy,
+triage signals) is declarative inside `packs/{pack_id}/pack.json` (DomainPackManifest v2).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -44,11 +44,30 @@ ComplianceLevel = Literal[
     "cross_border_trade",
 ]
 PackStatus = Literal["active", "template_ready"]
+VideoThemeIdLiteral = Literal[
+    "editorial_bright_magazine",
+    "clean_white_infographic",
+    "dark_cinema",
+]
+VIDEO_THEME_IDS: tuple[str, ...] = (
+    "editorial_bright_magazine",
+    "clean_white_infographic",
+    "dark_cinema",
+)
+MIN_COLD_START_COUNTS: dict[str, int] = {
+    "viral_scripts": 5,
+    "boss_quotes": 3,
+    "delivery_ledger": 3,
+    "risk_blacklist": 3,
+    "visual_rhythm_dna": 2,
+}
 
 _PACK_ID_RE = re.compile(r"^[a-z0-9_]{2,64}$")
 
 
 class DomainPackManifest(BaseModel):
+    """DomainPackManifest v2 — declarative industry configuration (all v2 blocks have safe defaults)."""
+
     pack_id: str = Field(..., min_length=2, max_length=64)
     display_name: str = Field(..., min_length=2, max_length=120)
     short_label: str = Field(default="", max_length=80)
@@ -59,8 +78,102 @@ class DomainPackManifest(BaseModel):
     benchmark_accounts: list[str] = Field(default_factory=list)
     tone_rules: list[str] = Field(default_factory=list)
     compliance_level: ComplianceLevel = "standard_b2b"
+    # --- v2 Declarative Industry Config Blocks (backward-compatible defaults) ---
+    default_seed_topic: str = Field(default="", max_length=400)
+    voice_profile: dict[str, Any] = Field(default_factory=dict)
+    visual_profile: dict[str, Any] = Field(default_factory=dict)
+    real_scene_style: dict[str, Any] = Field(default_factory=dict)
+    motion_copy_slots: dict[str, Any] = Field(default_factory=dict)
+    redline_policy: dict[str, Any] = Field(default_factory=dict)
+    triage_signals: dict[str, Any] = Field(default_factory=dict)
     category_counts: dict[str, int] = Field(default_factory=dict)
     updated_at: str = Field(default_factory=utc_now_iso)
+
+    # ---- Derived accessors consumed by engine modules (zero hardcoded pack branches) ----
+    @property
+    def default_theme_id(self) -> str:
+        raw = str(self.visual_profile.get("default_theme_id") or "").strip()
+        return raw if raw in VIDEO_THEME_IDS else "editorial_bright_magazine"
+
+    @property
+    def allowed_theme_ids(self) -> list[str]:
+        raw = self.visual_profile.get("allowed_theme_ids")
+        if isinstance(raw, list):
+            valid = [str(t).strip() for t in raw if str(t).strip() in VIDEO_THEME_IDS]
+            if valid:
+                return valid
+        return [self.default_theme_id]
+
+    @property
+    def preferred_plate_ids(self) -> list[str]:
+        raw = self.visual_profile.get("preferred_plate_ids")
+        if isinstance(raw, list):
+            return [str(t).strip() for t in raw if str(t).strip()]
+        return []
+
+    @property
+    def requires_disclaimer(self) -> bool:
+        return bool(self.redline_policy.get("require_disclaimer", False))
+
+    @property
+    def mandatory_disclaimers(self) -> list[str]:
+        raw = self.redline_policy.get("mandatory_disclaimers")
+        if isinstance(raw, list):
+            return [str(t).strip() for t in raw if str(t).strip()]
+        single = str(self.redline_policy.get("disclaimer_footer") or "").strip()
+        return [single] if single else []
+
+    @property
+    def disclaimer_footer(self) -> str:
+        footer = str(self.motion_copy_slots.get("disclaimer_footer") or "").strip()
+        if footer:
+            return footer
+        mand = self.mandatory_disclaimers
+        return mand[0] if mand else ""
+
+    @property
+    def forbidden_cross_pack_tokens(self) -> list[str]:
+        raw = (
+            self.redline_policy.get("forbidden_cross_pack_tokens")
+            or self.redline_policy.get("block_terms_extra")
+            or []
+        )
+        return [str(t).strip() for t in raw if str(t).strip()]
+
+    @property
+    def exempt_terms(self) -> list[str]:
+        raw = self.redline_policy.get("exempt_terms") or []
+        return [str(t).strip() for t in raw if str(t).strip()]
+
+    def speech_rate_cps(self, default: float = 4.2) -> float:
+        raw = self.voice_profile.get(
+            "speech_rate_cps", self.voice_profile.get("chars_per_sec", default)
+        )
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return default
+        return val if val > 0 else default
+
+    # Backward compatible alias
+    def chars_per_sec(self, default: float = 4.2) -> float:
+        return self.speech_rate_cps(default)
+
+    def jargon_policy(self) -> str:
+        raw = str(self.voice_profile.get("jargon_policy") or "").strip()
+        if raw in {"strip_engineering_jargon", "preserve_domain_terms"}:
+            return raw
+        return "strip_engineering_jargon"
+
+    def rewrite_mode(self) -> str:
+        return str(self.voice_profile.get("rewrite_mode") or "").strip()
+
+    def allowed_domain_terms(self) -> list[str]:
+        raw = self.voice_profile.get("allowed_domain_terms") or []
+        return [str(t).strip() for t in raw if str(t).strip()]
+
+    def redline_policy_for(self, key: str, default: Any = None) -> Any:
+        return self.redline_policy.get(key, default)
 
 
 class DomainPackCreateRequest(BaseModel):
@@ -74,10 +187,17 @@ class DomainPackCreateRequest(BaseModel):
     benchmark_accounts: list[str] = Field(default_factory=list)
     tone_rules: list[str] = Field(default_factory=list)
     compliance_level: ComplianceLevel = "standard_b2b"
+    default_seed_topic: str = Field(default="", max_length=400)
+    voice_profile: dict[str, Any] = Field(default_factory=dict)
+    visual_profile: dict[str, Any] = Field(default_factory=dict)
+    real_scene_style: dict[str, Any] = Field(default_factory=dict)
+    motion_copy_slots: dict[str, Any] = Field(default_factory=dict)
+    redline_policy: dict[str, Any] = Field(default_factory=dict)
+    triage_signals: dict[str, Any] = Field(default_factory=dict)
 
 
 class DomainPackBundle(BaseModel):
-    schema_version: str = "1.0"
+    schema_version: str = "2.0"
     manifest: DomainPackManifest
     documents: list[ParentDocument] = Field(default_factory=list)
     exported_at: str = Field(default_factory=utc_now_iso)
@@ -110,6 +230,77 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "转折处留 0.4 秒停顿，核心亏损或回本数字揭晓前留 0.9 秒静默",
             ],
             compliance_level="standard_b2b",
+            default_seed_topic="装柜前三方单据差 48 箱：AI 3 分钟标红异常，别等月底盘账白干半个月",
+            voice_profile={
+                "speaker_role": "驻场企业落地交付顾问（老板算账口吻）",
+                "rewrite_mode": "boss_plain_accounting",
+                "jargon_policy": "strip_engineering_jargon",
+                "allowed_domain_terms": ["单据核验", "报价工时", "应收对账", "损耗率", "毛利测算"],
+                "speech_rate_cps": 4.4,
+                "pause_pivot_ms": 400,
+                "pause_reveal_ms": 900,
+                "voice_profile_id": "boss_plain_cn",
+                "bgm_mood": "upbeat_warm_pluck",
+            },
+            visual_profile={
+                "default_theme_id": "editorial_bright_magazine",
+                "allowed_theme_ids": ["editorial_bright_magazine", "clean_white_infographic"],
+                "preferred_plate_ids": [
+                    "bright_daylight_ledger_desk",
+                    "bright_factory_packaging_daylight",
+                    "bright_sunny_container_dock",
+                ],
+                "primary_visual_mix": [
+                    "hyperframes_motion",
+                    "ai_image_still",
+                    "hyperframes_motion",
+                    "ai_image_still",
+                ],
+            },
+            real_scene_style={
+                "prompt_prefix": "Bright sunlit Chinese manufacturing office and logistics ledger desk, clean commercial editorial photography, zero readable numbers or logos",
+                "negative_prompt_extra": "neon casino, gold coins, cash stacks, luxury yacht, fantasy lighting",
+                "camera_lens": "35mm editorial documentary lens",
+                "lighting_mood": "soft natural daylight",
+                "scene_templates": {
+                    "opening_tension": "Bright sunlit factory office desk with stacked purchase orders and a clean tablet checklist",
+                    "ledger_review": "Daylight warehouse packing bench with neatly arranged cartons and clipboard audit sheets",
+                    "boss_verdict": "Warm bright small-business owner office at morning window with tidy ledger folder and ceramic tea cup",
+                },
+                "capture_demo_urls": [],
+            },
+            motion_copy_slots={
+                "kicker_badge": "实体老板算账现场",
+                "evidence_label": "单据实测核对",
+                "fallback_headline": "三张单差 48 箱，月底盘账白干半个月",
+                "fallback_sub_caption": "装柜前预核对，差额自动标红",
+                "old_card_label": "过去 · 人工熬夜核单",
+                "new_card_label": "现在 · 装柜前自动标红",
+                "step_labels": ["STEP 01 · 单据拉齐", "STEP 02 · 差异标红", "VERDICT · 人工终审"],
+                "doc_pills": ["单据 ① · 工厂装箱单", "单据 ② · 货代水单", "单据 ③ · 出库回执"],
+                "cta_footer": "对照自家单据核验",
+                "disclaimer_footer": "",
+            },
+            redline_policy={
+                "enable_tier0_universal": True,
+                "require_disclaimer": False,
+                "mandatory_disclaimers": [],
+                "exempt_terms": ["单据核验", "毛利测算"],
+                "block_terms_extra": ["100%零失误", "无人值守打款", "3天回本", "免人工签字"],
+                "forbidden_cross_pack_tokens": [
+                    "保单分红",
+                    "分红实现率",
+                    "签单返佣",
+                    "虚拟仓",
+                    "头程海运",
+                    "免箱期",
+                    "多智能体编排",
+                ],
+            },
+            triage_signals={
+                "positive_keywords": ["工厂", "老板", "装柜", "报价", "对账", "档口", "车间", "供货", "毛利", "损耗"],
+                "veto_keywords": ["MCP", "LangGraph", "Prompt工程", "知识图谱", "保单", "分红实现率", "海外仓"],
+            },
         ),
         DomainPackManifest(
             pack_id="fde_frontier_ai_pm",
@@ -129,40 +320,337 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "严禁泄露任何客户私有数据库表名、真实接口地址或未脱敏生产日志",
             ],
             compliance_level="tech_editorial",
+            default_seed_topic="为什么 90% 企业 Agent 死在 Demo 之后？拆解从聊天框到状态机的 3 道工程鸿沟",
+            voice_profile={
+                "speaker_role": "驻场 FDE / B 端 AI 产品经理深度复盘者",
+                "rewrite_mode": "technical_review",
+                "jargon_policy": "preserve_domain_terms",
+                "allowed_domain_terms": [
+                    "状态机",
+                    "脏数据",
+                    "黄金评测集",
+                    "回归门禁",
+                    "前缀缓存",
+                    "上下文工程",
+                    "爆炸半径",
+                    "整篇 Parent",
+                ],
+                "speech_rate_cps": 4.5,
+                "pause_pivot_ms": 400,
+                "pause_reveal_ms": 750,
+                "voice_profile_id": "fde_calm_review_cn",
+                "bgm_mood": "minimal_tech_pulse",
+            },
+            visual_profile={
+                "default_theme_id": "clean_white_infographic",
+                "allowed_theme_ids": ["clean_white_infographic", "editorial_bright_magazine"],
+                "preferred_plate_ids": [
+                    "bright_whiteboard_analytics_grid",
+                    "bright_daylight_ledger_desk",
+                    "bright_factory_packaging_daylight",
+                ],
+                "primary_visual_mix": [
+                    "hyperframes_motion",
+                    "ai_image_still",
+                    "computer_use_capture",
+                    "ai_image_still",
+                ],
+            },
+            real_scene_style={
+                "prompt_prefix": "Bright modern enterprise AI product team whiteboard room, clean glass desk, crisp editorial photography, zero readable numbers or logos",
+                "negative_prompt_extra": "factory floor, shipping containers, warehouse cartons, insurance policy binder, gold coins",
+                "camera_lens": "50mm prime editorial",
+                "lighting_mood": "cool clean daylight",
+                "scene_templates": {
+                    "opening_tension": "Bright minimalist engineering whiteboard with abstract architecture boxes and sticky notes, blurred unreadable",
+                    "eval_gate": "Clean sunlit product review desk with laptop showing abstract blue evaluation dashboard charts",
+                    "delivery_verdict": "Modern bright tech studio meeting room with two product managers reviewing a clean binder",
+                },
+                "capture_demo_urls": [],
+            },
+            motion_copy_slots={
+                "kicker_badge": "驻场 FDE 工程复盘",
+                "evidence_label": "真实交付边界记录",
+                "fallback_headline": "90% 企业 Agent 死在 Demo 之后",
+                "fallback_sub_caption": "从聊天框到状态机的 3 道工程鸿沟",
+                "old_card_label": "玩具原型 · 靠自由对话硬撑",
+                "new_card_label": "生产架构 · 状态机加回归门禁",
+                "step_labels": [
+                    "STEP 01 · 脏数据归一化",
+                    "STEP 02 · 黄金评测门禁",
+                    "VERDICT · 交付兜底底线",
+                ],
+                "doc_pills": [
+                    "文件 ① · 异构主数据清单",
+                    "文件 ② · 黄金回归评测集",
+                    "文件 ③ · 端到端 P95 延迟报告",
+                ],
+                "cta_footer": "按真实交付边界做架构",
+                "disclaimer_footer": "",
+            },
+            redline_policy={
+                "enable_tier0_universal": True,
+                "require_disclaimer": False,
+                "mandatory_disclaimers": [],
+                "exempt_terms": ["零幻觉", "回归评测", "P95 延迟"],
+                "block_terms_extra": ["替代全员", "开除整个研发部", "百分百全网最强模型", "客户库表泄露"],
+                "forbidden_cross_pack_tokens": [
+                    "装柜",
+                    "档口",
+                    "保单分红",
+                    "分红实现率",
+                    "签单返佣",
+                    "虚拟仓",
+                    "头程海运",
+                    "免箱期",
+                ],
+            },
+            triage_signals={
+                "positive_keywords": [
+                    "Agent",
+                    "FDE",
+                    "RAG",
+                    "MCP",
+                    "Harness",
+                    "评测集",
+                    "状态机",
+                    "上下文",
+                    "提示词",
+                    "AI 产品经理",
+                ],
+                "veto_keywords": ["装柜", "档口", "工厂报价", "保单", "分红实现率", "海外仓", "头程海运"],
+            },
         ),
         DomainPackManifest(
             pack_id="hk_insurance",
-            display_name="香港保险 · 强合规预设",
+            display_name="香港保险 · 强合规",
             short_label="香港保险 · 强合规",
             stage_tier=3,
-            status="template_ready",
-            description="预留强金融监管合规冷启动骨架包，内置保监与平台红线词库及精算条款拆解边界模板。",
+            status="active",
+            description="强金融监管合规冷启动包，覆盖持牌顾问条款客观拆解、储蓄分红实现率口径与高净值家庭保障结构分析。",
             target_audience="持牌财富管理顾问、家庭保障规划师、高净值跨境资产配置研究读者",
             benchmark_accounts=[
-                "持牌精算条款客观拆解样板（脱敏预设）",
+                "持牌精算条款客观拆解样板（脱敏样板）",
+                "香港储蓄险分红实现率口径拆解号（脱敏样板）",
             ],
             tone_rules=[
                 "客观拆解保单现金价值结构、保证与非保证分红口径差异，必须声明过往分红实现率不代表未来表现",
                 "严禁任何保本高息、百分百达成或跨境违规返佣诱导话术",
+                "先立条款口径边界，再拆结构，语速克制留白充分",
             ],
             compliance_level="strict_financial",
+            default_seed_topic="拆解香港储蓄险分红实现率：保证收益与非保证演示之间，普通家庭最容易看错的 3 行小字",
+            voice_profile={
+                "speaker_role": "持牌跨境财富与精算条款拆解顾问",
+                "rewrite_mode": "compliant_advisory",
+                "jargon_policy": "preserve_domain_terms",
+                "allowed_domain_terms": ["分红实现率", "保证现金价值", "非保证终期红利", "冷静期", "退保价值"],
+                "speech_rate_cps": 3.6,
+                "pause_pivot_ms": 450,
+                "pause_reveal_ms": 850,
+                "voice_profile_id": "steady_advisory_cn",
+                "bgm_mood": "minimal_editorial_piano",
+            },
+            visual_profile={
+                "default_theme_id": "clean_white_infographic",
+                "allowed_theme_ids": ["clean_white_infographic", "editorial_bright_magazine"],
+                "preferred_plate_ids": [
+                    "bright_whiteboard_analytics_grid",
+                    "bright_daylight_ledger_desk",
+                ],
+                "primary_visual_mix": [
+                    "hyperframes_motion",
+                    "ai_image_still",
+                    "hyperframes_motion",
+                    "ai_image_still",
+                ],
+            },
+            real_scene_style={
+                "prompt_prefix": "Bright sunlit Hong Kong Central private wealth advisory lounge, clean glass desk, understated editorial photography, zero readable numbers or logos",
+                "negative_prompt_extra": "factory floor, shipping containers, warehouse cartons, neon casino, gold coins, cash stacks",
+                "camera_lens": "50mm prime editorial",
+                "lighting_mood": "soft natural daylight",
+                "scene_templates": {
+                    "opening_tension": "Bright minimalist financial consultation table with closed policy binder beside Victoria Harbour daylight window",
+                    "clause_review": "Two advisors reviewing neutral binder charts in sunlit modern meeting room, blurred unreadable graphics",
+                    "family_verdict": "Calm sunlit study desk with neat folder and ceramic tea cup, clean bright editorial tone",
+                },
+                "capture_demo_urls": [],
+            },
+            motion_copy_slots={
+                "kicker_badge": "条款口径客观拆解",
+                "evidence_label": "官方披露口径核对",
+                "fallback_headline": "看清保证与非保证，再谈长期配置",
+                "fallback_sub_caption": "先核条款结构，不盲信演示总数",
+                "old_card_label": "常见误区 · 只看非保证总演示",
+                "new_card_label": "合规核对 · 拆开保证与实现率",
+                "step_labels": [
+                    "STEP 01 · 保证现金价值",
+                    "STEP 02 · 历史实现率披露",
+                    "VERDICT · 理性配置边界",
+                ],
+                "doc_pills": [
+                    "文件 ① · 保单利益演示表",
+                    "文件 ② · 保司官方实现率披露",
+                    "文件 ③ · 冷静期与退保条款",
+                ],
+                "cta_footer": "按家庭现金流结构理性评估",
+                "disclaimer_footer": "过往分红实现率不代表未来表现，非保证红利存在波动风险",
+            },
+            redline_policy={
+                "enable_tier0_universal": True,
+                "require_disclaimer": True,
+                "mandatory_disclaimers": ["过往分红实现率不代表未来表现"],
+                "exempt_terms": ["分红实现率", "演示收益口径", "历史分红实现率披露", "保证现金价值"],
+                "block_terms_extra": [
+                    "保本高息",
+                    "保本保收益",
+                    "稳赚七厘",
+                    "稳赚八厘",
+                    "保证百分百实现分红",
+                    "签单返佣",
+                    "私下返佣",
+                ],
+                "forbidden_cross_pack_tokens": [
+                    "装柜",
+                    "盐田晚班",
+                    "货代码头水单",
+                    "车间",
+                    "档口",
+                    "虚拟仓",
+                    "头程海运",
+                    "免箱期",
+                    "多智能体编排",
+                ],
+            },
+            triage_signals={
+                "positive_keywords": [
+                    "香港保险",
+                    "储蓄分红",
+                    "分红实现率",
+                    "保证现金价值",
+                    "冷静期",
+                    "重疾条款",
+                    "保单",
+                    "退保",
+                ],
+                "veto_keywords": ["装柜", "刷单", "尾程物流", "MCP", "Prompt工程"],
+            },
         ),
         DomainPackManifest(
             pack_id="cross_border",
-            display_name="跨境出海 · 多市场预设",
+            display_name="跨境出海 · 多市场",
             short_label="跨境出海 · 多市场",
             stage_tier=4,
-            status="template_ready",
-            description="预留欧美与东南亚跨境独立站、海外仓履约与多语种合规带货冷启动骨架包。",
+            status="active",
+            description="覆盖欧美与东南亚跨境独立站、海外仓履约、头程免箱期与尾程净利实操的跨境出海弹药包。",
             target_audience="跨境独立站卖家、海外仓与尾程物流负责人、出海品牌内容运营团队",
             benchmark_accounts=[
-                "北美海外仓履约与退换货算账样板（脱敏预设）",
+                "北美海外仓履约与退换货算账样板（脱敏样板）",
+                "独立站 SKU 净利红线测算号（脱敏样板）",
             ],
             tone_rules=[
                 "围绕头程海运免箱期、海外仓动销周转率与真实签收时效算净利账",
                 "严格遵守目标市场广告披露与物流时效真实性规范，严禁虚构本地仓现货",
+                "直给数据与实操清单，拒绝空泛出海口号",
             ],
             compliance_level="cross_border_trade",
+            default_seed_topic="北美海外仓旺季滞港费暴涨：用头程免箱期 + 尾程超重看板 5 分钟算出真实 SKU 净利红线",
+            voice_profile={
+                "speaker_role": "北美海外仓与独立站一线运营操盘手",
+                "rewrite_mode": "field_ops_direct",
+                "jargon_policy": "preserve_domain_terms",
+                "allowed_domain_terms": ["头程海运", "免箱期", "尾程分区", "动销周转", "滞港费", "退货二次上架"],
+                "speech_rate_cps": 4.6,
+                "pause_pivot_ms": 400,
+                "pause_reveal_ms": 700,
+                "voice_profile_id": "sharp_ops_cn",
+                "bgm_mood": "crisp_modern_beat",
+            },
+            visual_profile={
+                "default_theme_id": "editorial_bright_magazine",
+                "allowed_theme_ids": ["editorial_bright_magazine", "clean_white_infographic"],
+                "preferred_plate_ids": [
+                    "bright_sunny_container_dock",
+                    "bright_daylight_ledger_desk",
+                    "bright_factory_packaging_daylight",
+                ],
+                "primary_visual_mix": [
+                    "hyperframes_motion",
+                    "computer_use_capture",
+                    "ai_image_still",
+                    "hyperframes_motion",
+                ],
+            },
+            real_scene_style={
+                "prompt_prefix": "Bright sunlit North American overseas warehouse fulfillment bay and cross-border ops desk, clean commercial editorial photography, zero readable numbers or logos",
+                "negative_prompt_extra": "insurance policy, private wealth lounge, factory CNC workshop, wholesale market stall, gold coins",
+                "camera_lens": "35mm editorial documentary lens",
+                "lighting_mood": "crisp morning daylight",
+                "scene_templates": {
+                    "opening_tension": "Sunlit overseas warehouse pallet bay with export cartons and a clean tablet inventory checklist",
+                    "freight_review": "Bright cross-border operations desk with abstract shipping timeline dashboard on laptop, blurred unreadable details",
+                    "netprofit_verdict": "Clean morning logistics office with neatly stacked folders and a small parcel sample on desk",
+                },
+                "capture_demo_urls": ["demo_pages/cross_border_fba_ledger.html"],
+            },
+            motion_copy_slots={
+                "kicker_badge": "海外仓净利实操",
+                "evidence_label": "真实履约成本核对",
+                "fallback_headline": "滞港费吃掉净利：先算免箱期和尾程账",
+                "fallback_sub_caption": "头程 + 仓储 + 尾程三段拆账",
+                "old_card_label": "粗算 · 只看平台售价减采购价",
+                "new_card_label": "实算 · 免箱期与超重尾程全计入",
+                "step_labels": [
+                    "STEP 01 · 头程免箱期",
+                    "STEP 02 · 尾程分区计费",
+                    "VERDICT · SKU 净利红线",
+                ],
+                "doc_pills": [
+                    "文件 ① · 头程海运提单与免箱期",
+                    "文件 ② · 海外仓入库签收单",
+                    "文件 ③ · 尾程分区超重账单",
+                ],
+                "cta_footer": "按真实成本核算净利红线",
+                "disclaimer_footer": "",
+            },
+            redline_policy={
+                "enable_tier0_universal": True,
+                "require_disclaimer": False,
+                "mandatory_disclaimers": [],
+                "exempt_terms": ["免箱期", "尾程分区计费", "限时达时效说明"],
+                "block_terms_extra": [
+                    "虚拟仓冒充本土",
+                    "刷单测评包过",
+                    "百分百防封店",
+                    "躺赚美金",
+                ],
+                "forbidden_cross_pack_tokens": [
+                    "装柜",
+                    "盐田晚班",
+                    "货代码头水单",
+                    "车间",
+                    "档口",
+                    "保单",
+                    "分红实现率",
+                    "签单返佣",
+                    "多智能体编排",
+                ],
+            },
+            triage_signals={
+                "positive_keywords": [
+                    "海外仓",
+                    "独立站",
+                    "头程海运",
+                    "免箱期",
+                    "尾程",
+                    "跨境",
+                    "SKU",
+                    "FBA",
+                    "滞港费",
+                ],
+                "veto_keywords": ["保单", "分红实现率", "车间", "档口", "MCP", "Prompt工程"],
+            },
         ),
     ]
 
@@ -514,7 +1002,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
                 "自动对齐柜号、品名、箱数、毛重、材积与港杂费字段，生成一页式差异复核台账。\n"
                 "【已验证真实交付指标】单票多单据初核时间从人工平均 40 分钟缩短至 3 分钟以内；"
                 "金额差异超过 50 元或箱数不一致项自动高亮标红；历史驻场抽样漏检率显著下降，最终放行由人工财务或单证主管签字确认。\n"
-                "【严禁夸大的能力硬边界】1. 严禁承诺『100% 零差错免人工复核』或『彻底裁掉财务单证团队』；"
+                "【严禁夸大的能力硬边界】1. 严禁承诺『100% 零差错跳过人工终审复核』或『彻底裁掉财务单证团队』；"
                 "2. 极端手写潦草或污损印章单据仍会转入人工待核队列；"
                 "3. 不替代注册会计师法定审计与海关正式申报法律责任；4. 严禁承诺保底增加外贸订单量。"
             ),
@@ -531,7 +1019,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
                     "requires_human_signoff": True,
                 },
                 "hard_boundaries": [
-                    "不承诺100%零差错免人工复核",
+                    "不承诺100%零差错跳过人工终审复核",
                     "不承诺裁撤财务或单证岗位",
                     "不替代法定审计与海关申报责任",
                     "不承诺保底涨单或业绩翻倍",
@@ -964,7 +1452,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
             full_text=(
                 "【交付范围】基于真实业务场景构建 20 至 50 道全脱敏黄金评测题，覆盖离线确定性桩模式（接入持续集成秒级回归）与真实模型实跑模式（统计原始命中率、安全护栏介入率与端到端 P95 延迟）。\n"
                 "【真实指标边界】意图定位与防越权回归可量化追踪，随机位置交换盲评消除裁判位置偏好。\n"
-                "【能力硬边界】严禁宣称评测集通过即代表线上『100% 绝对零幻觉』；严禁透传测试答案提示或将超时样本伪装成毫秒级成功。"
+                "【能力硬边界】严禁宣称评测集通过即代表线上『100% 完全准确』；严禁透传测试答案提示或将超时样本伪装成毫秒级成功。"
             ),
             tags=["评测账本", "双模式门禁", "诚信红线"],
             verified=True,
@@ -1108,7 +1596,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
             title="冷启动边界模板 HKI-01：储蓄分红与重疾条款客观拆解边界",
             full_text=(
                 "【允许范围】基于官方公开产品小册子与历史分红实现率披露报告，客观说明保证现金价值与非保证终期红利结构差异。\n"
-                "【强合规硬边界】必须声明过往分红实现率不代表未来表现；严禁承诺非保证收益必定 100% 达成；严禁任何返佣回扣诱导或无牌跨境招揽。"
+                "【强合规硬边界】必须声明过往分红实现率不代表未来表现；严禁承诺非保证收益必定 100% 达成；严禁任何返佣回扣诱导或无牌跨境展业。"
             ),
             tags=["香港保险预设", "强合规边界", "冷启动模板"],
             verified=True,
@@ -1205,6 +1693,72 @@ def _seed_documents() -> list[ParentIngestRequest]:
             },
         ),
     ]
+    from app.knowledge.pack_seed_content import enrich_seed_documents, extra_seed_documents
+
+    docs.extend(extra_seed_documents())
+    docs = _normalize_viral_script_lengths(docs)
+    docs = enrich_seed_documents(docs)
+    return docs
+
+
+_VIRAL_TAIL_SENTENCES: dict[str, tuple[str, ...]] = {
+    "fde_enterprise": (
+        "老板算账最实在，月底少漏一笔冤枉钱，比听十句漂亮口号都管用。",
+        "把单据核验和人工终审两道关口守住，辛苦赚来的毛利才留得住。",
+    ),
+    "fde_frontier_ai_pm": (
+        "把真实翻车案例沉淀成回归评测门禁，交付质量才不靠个人手感。",
+        "先画清状态机边界再调模型，生产上线才不会被脏数据拖垮。",
+    ),
+    "hk_insurance": (
+        "把条款口径和风险提示讲在前面，家庭长期配置才更从容。",
+        "所有讨论都以官方条款和披露文件为准，过往分红实现率不代表未来表现。",
+    ),
+    "cross_border": (
+        "把真实履约成本和时效如实摊开算清，跨境净利才守得住。",
+        "按公开账单逐项核对成本，别让隐形费用吃掉辛苦跑出来的利润。",
+    ),
+}
+
+
+def _normalize_viral_script_lengths(
+    docs: list[ParentIngestRequest],
+) -> list[ParentIngestRequest]:
+    """Keep every viral_scripts transcript within the 360-490 char cold-start window."""
+    for doc in docs:
+        if doc.category != "viral_scripts":
+            continue
+        text = doc.full_text.replace("\r\n", "\n").strip()
+        if len(text) > 490:
+            parts = [p for p in re.split(r"(?<=[。！？])", text) if p.strip()]
+            acc = ""
+            for part in parts:
+                if len(acc) + len(part) > 490:
+                    break
+                acc += part
+            if len(acc) > 490 or len(acc) < 360:
+                # Single oversized sentence: hard-trim at last clause boundary under 490 chars
+                clauses = [c for c in re.split(r"(?<=[，；、])", text) if c.strip()]
+                acc = ""
+                for clause in clauses:
+                    if len(acc) + len(clause) > 488:
+                        break
+                    acc += clause
+                acc = acc.rstrip("，；、") + "。" if acc and not acc.endswith(("。", "！", "？")) else acc
+            text = acc.strip() if len(acc.strip()) >= 360 else text[:488].rstrip("，；、") + "。"
+        if len(text) < 360:
+            tails = _VIRAL_TAIL_SENTENCES.get(doc.pack_id, ())
+            for tail in tails:
+                if len(text) >= 360:
+                    break
+                if tail not in text and len(text) + len(tail) <= 490:
+                    text = text + tail
+            while len(text) < 360 and len(text) < 490:
+                filler = "把真实条款和成本口径逐项核对清楚，再做长期决策。"
+                if filler in text:
+                    break
+                text = text + filler
+        doc.full_text = text.strip()
     return docs
 
 
@@ -1318,6 +1872,13 @@ class DomainPackManager:
             benchmark_accounts=[a.strip() for a in req.benchmark_accounts if a.strip()],
             tone_rules=[r.strip() for r in req.tone_rules if r.strip()],
             compliance_level=req.compliance_level,
+            default_seed_topic=req.default_seed_topic.strip(),
+            voice_profile=dict(req.voice_profile),
+            visual_profile=dict(req.visual_profile),
+            real_scene_style=dict(req.real_scene_style),
+            motion_copy_slots=dict(req.motion_copy_slots),
+            redline_policy=dict(req.redline_policy),
+            triage_signals=dict(req.triage_signals),
             category_counts=self.parent_store.count_by_category(clean_id),
             updated_at=utc_now_iso(),
         )
@@ -1331,7 +1892,7 @@ class DomainPackManager:
         manifest = self.get_pack(pack_id)
         docs = self.parent_store.list_documents(pack_id)
         return DomainPackBundle(
-            schema_version="1.0",
+            schema_version="2.0",
             manifest=manifest,
             documents=docs,
             exported_at=utc_now_iso(),

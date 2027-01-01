@@ -1301,6 +1301,7 @@ def create_router(state: StudioState) -> APIRouter:
             cas_dir=state.settings.cas_dir,
             redline_scanner=state.redline_scanner,
             pack_id=pack_id,
+            pack_manager=state.pack_manager,
             telemetry=tel,
             contact_sheet_path=sheet_path,
         )
@@ -1324,6 +1325,7 @@ def create_router(state: StudioState) -> APIRouter:
             cas_dir=state.settings.cas_dir,
             redline_scanner=state.redline_scanner,
             pack_id=req.pack_id,
+            pack_manager=state.pack_manager,
         )
         if not req.bypass_critic_for_test and pre_report.verdict == "block":
             raise HTTPException(
@@ -1382,6 +1384,7 @@ def create_router(state: StudioState) -> APIRouter:
             cas_dir=state.settings.cas_dir,
             redline_scanner=state.redline_scanner,
             pack_id=req.pack_id,
+            pack_manager=state.pack_manager,
             telemetry=post_tel,
             contact_sheet_path=str(stitcher.get_export_contact_sheet_path(artifact.video_sha256)),
         )

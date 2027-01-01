@@ -121,6 +121,10 @@ BUILTIN_REDLINE_RULES: tuple[RedlineRuleEntry, ...] = (
     RedlineRuleEntry("包上首页爆单", "pack_risk_blacklist", "block", "夸大承诺", "违规流量操纵与虚假销量承诺", "优化海外仓动销周转率"),
     RedlineRuleEntry("躺赚美金", "pack_risk_blacklist", "block", "夸大诱导", "低俗暴利躺赚诱导词易被封禁", "细算头程海运与尾程净利账"),
     RedlineRuleEntry("刷单测评包过", "pack_risk_blacklist", "block", "违规黑产", "违反 FTC 与电商平台反刷单法规", "积累真实买家履约评价"),
+    # --- 5. Universal Zero-Risk / Passive Income Claims (Tier-0 across ALL packs) ---
+    RedlineRuleEntry("100%零风险", "ad_law_absolute", "block", "夸大承诺", "违反广告法绝对化零风险收益承诺规定", "保留人工复核并明确业务边界"),
+    RedlineRuleEntry("百分百零风险", "ad_law_absolute", "block", "夸大承诺", "违反广告法绝对化零风险收益承诺规定", "保留人工复核并明确业务边界"),
+    RedlineRuleEntry("躺赚", "ad_law_absolute", "block", "夸大诱导", "虚假被动收益诱导词违反平台商业宣传规范", "算清真实投入产出与执行成本"),
 )
 
 
@@ -286,12 +290,43 @@ def deduplicate_replacement_overlap(
     return eff_rep, 0
 
 
-def _default_safe_replacement_for_pack_pattern(pattern: str, pack_id: str) -> str:
+# Tier-1 compliance-level scoped builtin categories:
+#   - universal baseline (platform_redirect + ad_law_absolute) always applies (Tier-0);
+#   - `financial_regulatory` builtin terms load ONLY when `manifest.compliance_level == "strict_financial"`;
+#   - `pack_risk_blacklist` builtin terms load ONLY when `manifest.compliance_level == "cross_border_trade"`.
+COMPLIANCE_LEVEL_BUILTIN_CATEGORIES: dict[str, str] = {
+    "financial_regulatory": "strict_financial",
+    "pack_risk_blacklist": "cross_border_trade",
+}
+# Legacy hardcoded pack-id fallback used ONLY when no manifest exists on disk (very old isolated stores).
+PACK_SCOPED_BUILTIN_CATEGORIES: dict[str, str] = {
+    "financial_regulatory": "hk_insurance",
+    "pack_risk_blacklist": "cross_border",
+}
+# 广告法/商业常识层面的通用虚假收益承诺，任何行业包都必须阻断
+TIER0_UNIVERSAL_TERMS: frozenset[str] = frozenset({"稳赚不赔", "100%零风险", "百分百零风险"})
+DEFAULT_COMPLIANCE_LEVEL_BY_PACK: dict[str, str] = {
+    "fde_enterprise": "standard_b2b",
+    "fde_frontier_ai_pm": "tech_editorial",
+    "hk_insurance": "strict_financial",
+    "cross_border": "cross_border_trade",
+}
+
+def _default_safe_replacement_for_pack_pattern(
+    pattern: str,
+    pack_id: str,
+    *,
+    compliance_level: str = "",
+) -> str:
     low = pattern.lower()
     if any(k in low for k in ("微信", "私信", "扫码", "加群", "v")):
         return "查看公开案例清单"
-    if pack_id == "hk_insurance" or any(k in low for k in ("保本", "高息", "分红", "返佣", "保费", "稳赚")):
+    if compliance_level == "strict_financial" and any(
+        k in low for k in ("保本", "高息", "分红", "返佣", "保费", "稳赚")
+    ):
         return "按官方条款区分保证与非保证利益（过往实现率不代表未来表现）"
+    if any(k in low for k in ("保本", "高息", "分红", "返佣", "保费", "稳赚")):
+        return "按真实合约条款披露并保留风险提示"
     return "在真实交付账本边界内实测核验"
 
 
@@ -315,10 +350,69 @@ class RedlineScanner:
         except ImportError:
             return False
 
+    def _load_pack_manifest_dict(self, pack_id: str) -> dict[str, Any]:
+        """Read raw `packs/{pack_id}/pack.json` (if present) without importing heavier modules."""
+        if self.parent_store is None:
+            return {}
+        try:
+            m_path = self.parent_store.packs_root / pack_id / "pack.json"
+            if m_path.is_file():
+                import json as _json
+
+                raw = _json.loads(m_path.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+        return {}
+
     def _collect_rules_for_pack(self, pack_id: str) -> dict[str, RedlineRuleEntry]:
+        manifest = self._load_pack_manifest_dict(pack_id)
+        policy = manifest.get("redline_policy") if isinstance(manifest.get("redline_policy"), dict) else {}
+        voice = manifest.get("voice_profile") if isinstance(manifest.get("voice_profile"), dict) else {}
+        compliance_level = str(
+            manifest.get("compliance_level")
+            or DEFAULT_COMPLIANCE_LEVEL_BY_PACK.get(pack_id, "standard_b2b")
+        )
+        enable_tier0 = bool(policy.get("enable_tier0_universal", True))
+        exempt_terms = [
+            str(t).strip().lower() for t in (policy.get("exempt_terms") or []) if str(t).strip()
+        ]
+        block_extra = [
+            str(t).strip() for t in (policy.get("block_terms_extra") or []) if str(t).strip()
+        ]
+
         rules_by_low: dict[str, RedlineRuleEntry] = {}
         for entry in BUILTIN_REDLINE_RULES:
-            rules_by_low[entry.term.lower()] = entry
+            required_level = COMPLIANCE_LEVEL_BUILTIN_CATEGORIES.get(entry.category)
+            if required_level is None:
+                if not enable_tier0:
+                    continue
+                rules_by_low[entry.term.lower()] = entry
+                continue
+            if compliance_level == required_level or entry.term in TIER0_UNIVERSAL_TERMS:
+                rules_by_low[entry.term.lower()] = entry
+
+        # Tier-2 declarative `block_terms_extra` from manifest policy
+        strict_label = "合规高压" if compliance_level == "strict_financial" else "风控红线"
+        for term in block_extra:
+            key = term.lower()
+            if key in rules_by_low:
+                continue
+            rules_by_low[key] = RedlineRuleEntry(
+                term=term,
+                category=(
+                    "financial_regulatory"
+                    if compliance_level == "strict_financial"
+                    else "pack_risk_blacklist"
+                ),
+                severity="block",
+                human_label=strict_label,
+                reason="命中当前行业垂类专属合规红线词",
+                safe_replacement=_default_safe_replacement_for_pack_pattern(
+                    term, pack_id, compliance_level=compliance_level
+                ),
+                source_doc_id="manifest_redline_policy",
+            )
 
         if self.parent_store is not None:
             try:
@@ -339,21 +433,21 @@ class RedlineScanner:
                 reason = str(
                     doc.structured_meta.get("rejection_reason") or doc.full_text[:120]
                 ).strip()
-                label = (
-                    "合规高压"
-                    if pack_id == "hk_insurance"
-                    else ("容易限流" if "导流" in reason or "引流" in reason else "风控红线")
+                label = strict_label if compliance_level == "strict_financial" else (
+                    "容易限流" if "导流" in reason or "引流" in reason else "风控红线"
                 )
                 custom_replacements = doc.structured_meta.get("safe_replacements", {})
                 for pat in pats:
                     key = pat.lower()
+                    if any(key and key in ex for ex in exempt_terms):
+                        continue
                     if key in rules_by_low:
-                        # Keep builtin rich replacement while tagging pack doc_id if helpful
                         prev = rules_by_low[key]
+                        sev_final = severity if severity == "block" else prev.severity
                         rules_by_low[key] = RedlineRuleEntry(
-                            term=pat,
+                            term=prev.term,
                             category=prev.category,
-                            severity=severity if severity == "block" else prev.severity,
+                            severity=sev_final,
                             human_label=prev.human_label,
                             reason=reason or prev.reason,
                             safe_replacement=(
@@ -367,11 +461,13 @@ class RedlineScanner:
                         rep = (
                             str(custom_replacements[pat])
                             if isinstance(custom_replacements, dict) and pat in custom_replacements
-                            else _default_safe_replacement_for_pack_pattern(pat, pack_id)
+                            else _default_safe_replacement_for_pack_pattern(
+                                pat, pack_id, compliance_level=compliance_level
+                            )
                         )
                         cat: RedlineCategory = (
                             "financial_regulatory"
-                            if pack_id == "hk_insurance"
+                            if compliance_level == "strict_financial"
                             else "pack_risk_blacklist"
                         )
                         rules_by_low[key] = RedlineRuleEntry(
@@ -383,6 +479,12 @@ class RedlineScanner:
                             safe_replacement=rep,
                             source_doc_id=doc.doc_id,
                         )
+
+        # Drop any rule whose term is contained in an exempt term whitelist entry
+        if exempt_terms:
+            for key in list(rules_by_low.keys()):
+                if any(key and key in ex for ex in exempt_terms):
+                    rules_by_low.pop(key, None)
         return rules_by_low
 
     def _build_automaton(

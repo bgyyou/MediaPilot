@@ -36,6 +36,8 @@ from app.schemas import VideoThemeId, WordTimestamp
 from app.visual.hyperframes_engine import (
     build_karaoke_caption_schedule,
     resolve_editorial_backdrop_path,
+    resolve_pack_real_scene_style,
+    resolve_pack_theme_id,
 )
 from app.visual.themes import (
     ensure_bright_backdrop_plate,
@@ -105,6 +107,43 @@ class AIMediaOutcome:
     prompt_summary: str = ""
     fallback_used: bool = True
     scene_template: str = ""
+
+
+def build_pack_still_prompt(
+    pack_manifest: Any | None,
+    visual_directive: str,
+    framing_label: str = "",
+    *,
+    scene_index: int = 1,
+    exclude_scene_keys: Sequence[str] = (),
+) -> tuple[str, str]:
+    """Compose a pack-scoped still prompt + scene template key using `real_scene_style`."""
+    if pack_manifest is None:
+        return "", ""
+    style = resolve_pack_real_scene_style(pack_manifest)
+    prefix = str(style.get("prompt_prefix") or "").strip()
+    negative = str(style.get("negative_prompt_extra") or "").strip()
+    lens = str(style.get("camera_lens") or "").strip()
+    mood = str(style.get("lighting_mood") or "").strip()
+    templates = style.get("scene_templates") if isinstance(style.get("scene_templates"), dict) else {}
+    ordered_keys = list(templates.keys())
+    usable = [k for k in ordered_keys if k not in set(exclude_scene_keys)] or ordered_keys
+    scene_key = usable[(max(1, int(scene_index)) - 1) % len(usable)] if usable else ""
+    scene_desc = str(templates.get(scene_key) or "").strip()
+    parts = [
+        x
+        for x in (
+            prefix,
+            scene_desc,
+            f"Lens: {lens}" if lens else "",
+            f"Lighting: {mood}" if mood else "",
+            f"Subject: {visual_directive.strip()}" if visual_directive.strip() else "",
+            f"Framing: {framing_label.strip()}" if framing_label.strip() else "",
+            f"Avoid: {negative}" if negative else "",
+        )
+        if x
+    ]
+    return ". ".join(parts), scene_key
 
 
 def _load_cjk_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -800,9 +839,19 @@ class GeminiImageStillEngine:
         mode: Literal["auto", "live", "stub"] = "auto",
         exclude_scene_keys: Sequence[str] = (),
         scene_scope_id: str = "",
+        pack_manifest: Any | None = None,
     ) -> AIMediaOutcome:
         t0 = time.perf_counter()
-        theme = resolve_video_theme(theme_id)
+        theme = resolve_video_theme(resolve_pack_theme_id(pack_manifest, theme_id))
+        pack_scene_style = resolve_pack_real_scene_style(pack_manifest)
+        preferred_plate_override = str(
+            (pack_scene_style.get("backdrop_plate") or "")
+            or (
+                pack_manifest.preferred_plate_ids[0]
+                if (pack_manifest is not None and getattr(pack_manifest, "preferred_plate_ids", None))
+                else ""
+            )
+        )
         use_live = mode == "live" or (
             mode == "auto"
             and self.settings.allow_live_network_llm
@@ -829,6 +878,18 @@ class GeminiImageStillEngine:
             spoken_text=spoken_text,
             exclude_scene_keys=effective_excludes,
         )
+        if pack_manifest is not None:
+            pack_prompt, pack_scene_key = build_pack_still_prompt(
+                pack_manifest,
+                visual_directive,
+                framing_label,
+                scene_index=scene_index,
+                exclude_scene_keys=effective_excludes,
+            )
+            if pack_prompt:
+                prompt = pack_prompt
+                if pack_scene_key:
+                    scene_template_key = pack_scene_key
 
         if use_live:
             # 1. Priority: Alibaba Cloud DashScope Wanx (Beijing endpoint)
@@ -909,11 +970,18 @@ class GeminiImageStillEngine:
 
         # 3. Offline / stub high-key bright editorial plate fallback (zero outbound network)
         if theme.is_bright:
-            plate_id = select_distinct_bright_plate_id(
-                scene_index=scene_index,
-                source_kind="ai_image_still",
+            plate_id = (
+                preferred_plate_override
+                if preferred_plate_override
+                else select_distinct_bright_plate_id(
+                    scene_index=scene_index,
+                    source_kind="ai_image_still",
+                )
             )
-            chosen_plate: Path | None = ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
+            try:
+                chosen_plate: Path | None = ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
+            except Exception:
+                chosen_plate = ensure_bright_backdrop_plate(self.scratch_dir, "bright_daylight_ledger_desk")
             prov_name = "bright_editorial_plate+ffmpeg_ken_burns"
             provider_id = "offline_editorial_plate"
         else:
@@ -923,7 +991,8 @@ class GeminiImageStillEngine:
                 "slate-03-dispatch.webp",
             )
             chosen_plate = resolve_editorial_backdrop_path(
-                fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
+                preferred_plate_override
+                or fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
             )
             prov_name = "editorial_plate_fallback+ffmpeg_ken_burns"
             provider_id = "offline_editorial_plate"
@@ -992,18 +1061,29 @@ class BudgetGuardedAIVideoEngine:
         scene_index: int = 1,
         theme_id: VideoThemeId = "editorial_bright_magazine",
         preferred_adapter: Literal["veo_3_1", "seedance_2_0", "auto"] = "auto",
+        pack_manifest: Any | None = None,
     ) -> AIMediaOutcome:
         """Enforce zero paid video quota spend during automated runs while producing valid 1080x1920@30fps H.264."""
         _ = visual_directive
         t0 = time.perf_counter()
-        theme = resolve_video_theme(theme_id)
+        theme = resolve_video_theme(resolve_pack_theme_id(pack_manifest, theme_id))
+        pack_scene_style = resolve_pack_real_scene_style(pack_manifest)
+        preferred_plate_override = str(pack_scene_style.get("backdrop_plate") or "")
+        if not preferred_plate_override and pack_manifest is not None and getattr(pack_manifest, "preferred_plate_ids", None):
+            preferred_plate_override = pack_manifest.preferred_plate_ids[0]
         adapter_tag = "veo_3_1_lite" if preferred_adapter in {"auto", "veo_3_1"} else "seedance_2_0_mini"
 
         if theme.is_bright:
-            plate: Path | None = ensure_bright_backdrop_plate(
-                self.scratch_dir,
-                "bright_factory_packaging_daylight",
-            )
+            try:
+                plate: Path | None = ensure_bright_backdrop_plate(
+                    self.scratch_dir,
+                    preferred_plate_override or "bright_factory_packaging_daylight",
+                )
+            except Exception:
+                plate = ensure_bright_backdrop_plate(
+                    self.scratch_dir,
+                    "bright_factory_packaging_daylight",
+                )
             eq_str = "eq=contrast=1.04:brightness=0.01:saturation=1.05"
         else:
             fallback_names = (
@@ -1012,7 +1092,8 @@ class BudgetGuardedAIVideoEngine:
                 "slate-02-swatch.webp",
             )
             plate = resolve_editorial_backdrop_path(
-                fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
+                preferred_plate_override
+                or fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
             )
             eq_str = "eq=contrast=1.05:brightness=-0.03:saturation=0.88"
 

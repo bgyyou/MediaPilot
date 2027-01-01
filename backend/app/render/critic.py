@@ -59,15 +59,28 @@ def run_ruthless_critic_audit(
     cas_dir: Path,
     redline_scanner: RedlineScanner | None = None,
     pack_id: str = "fde_enterprise",
+    pack_manifest: Any | None = None,
+    pack_manager: Any | None = None,
     telemetry: dict[str, Any] | None = None,
     contact_sheet_path: str | None = None,
 ) -> tuple[CriticReport, str]:
     """Run an isolated stateless audit over an episode + optional rendered export telemetry.
 
     Returns `(full_critic_report, compact_pointer_json_under_300b)`.
+    When a Domain Pack manifest is supplied (directly via `pack_manifest` or looked up via
+    `pack_manager.get_pack(pack_id)`), the critic also enforces:
+      - `manifest.redline_policy.require_disclaimer`: missing `disclaimer_footer` is a hard `block`
+      - `manifest.forbidden_cross_pack_tokens`: any cross-industry token is a hard `block`
     """
     issues: list[CriticIssue] = []
     seen_keys: set[tuple[str | None, str, str]] = set()
+
+    resolved_manifest = pack_manifest
+    if resolved_manifest is None and pack_manager is not None:
+        try:
+            resolved_manifest = pack_manager.get_pack(pack_id)
+        except Exception:
+            resolved_manifest = None
 
     def _add_issue(issue: CriticIssue, dedupe_tag: str = "") -> None:
         key = (issue.beat_id, issue.code, dedupe_tag or issue.message_zh)
@@ -103,6 +116,112 @@ def run_ruthless_critic_audit(
                     ),
                     dedupe_tag=m.matched_text,
                 )
+
+    # 1b. Domain Pack v2 declarative compliance policy:
+    #     (a) mandatory disclaimer in spoken text AND footer (missing -> block)
+    #     (b) forbidden_cross_pack_tokens across spoken_text + visual_directive + rendered HTML (leak -> block)
+    if resolved_manifest is not None:
+        policy = dict(getattr(resolved_manifest, "redline_policy", {}) or {})
+        require_disclaimer = bool(policy.get("require_disclaimer", False))
+        if require_disclaimer:
+            raw_mand = policy.get("mandatory_disclaimers")
+            if isinstance(raw_mand, list):
+                mandatory = [str(t).strip() for t in raw_mand if str(t).strip()]
+            else:
+                single = str(policy.get("disclaimer_footer") or "").strip()
+                mandatory = [single] if single else []
+            spoken_blob = "\n".join(b.spoken_text for b in episode.beats)
+            for req_term in mandatory:
+                if req_term not in spoken_blob:
+                    _add_issue(
+                        CriticIssue(
+                            beat_id=None,
+                            code="missing_mandatory_disclaimer",
+                            severity="block",
+                            message_zh=f"口播台词缺少强合规强制披露：「{req_term}」，导出前必须补齐。",
+                            one_click_fix_label_zh="一键补披露",
+                            suggested_hotfix_payload={
+                                "action": "append_disclaimer",
+                                "disclaimer_footer": req_term,
+                            },
+                        ),
+                        dedupe_tag=f"spoken:{req_term}",
+                    )
+            footer_expected = str(getattr(resolved_manifest, "disclaimer_footer", "") or "").strip()
+            footer_actual = str(getattr(episode, "disclaimer_footer", "") or "").strip()
+            if footer_expected and footer_expected not in footer_actual:
+                _add_issue(
+                    CriticIssue(
+                        beat_id=None,
+                        code="missing_disclaimer_footer",
+                        severity="block",
+                        message_zh=f"画面底部缺少强制免责声明条：「{footer_expected}」，导出前必须补齐。",
+                        one_click_fix_label_zh="一键补底栏披露",
+                        suggested_hotfix_payload={
+                            "action": "append_disclaimer_footer",
+                            "disclaimer_footer": footer_expected,
+                        },
+                    ),
+                    dedupe_tag=f"footer:{footer_expected}",
+                )
+
+        forbidden_tokens = [
+            str(t).strip()
+            for t in (getattr(resolved_manifest, "forbidden_cross_pack_tokens", []) or [])
+            if str(t).strip()
+        ]
+        tel_probe = dict(telemetry or {})
+        rendered_html_text = str(
+            tel_probe.get("composition_html")
+            or tel_probe.get("rendered_html")
+            or tel_probe.get("hyperframes_html")
+            or ""
+        )
+        if forbidden_tokens:
+            for beat in episode.beats:
+                haystack = " ".join(
+                    p for p in (beat.spoken_text, beat.visual_directive) if p
+                )
+                low_spoken = beat.spoken_text.lower()
+                low_directive = beat.visual_directive.lower()
+                low_html = rendered_html_text.lower()
+                for tok in forbidden_tokens:
+                    low_tok = tok.lower()
+                    if low_tok in low_spoken or low_tok in low_directive or low_tok in low_html:
+                        _add_issue(
+                            CriticIssue(
+                                beat_id=beat.beat_id,
+                                code="cross_pack_leak",
+                                severity="block",
+                                message_zh=(
+                                    f"第 {beat.scene_index:02d} 镜出现跨行业串台词「{tok}」，"
+                                    "请按当前垂类口径改写后再导出。"
+                                ),
+                                one_click_fix_label_zh="一键改垂类口径",
+                                suggested_hotfix_payload={
+                                    "beat_id": beat.beat_id,
+                                    "mode": "script",
+                                    "new_text": beat.spoken_text.replace(tok, "本行业真实场景"),
+                                },
+                            ),
+                            dedupe_tag=f"token:{tok}",
+                        )
+                _ = haystack
+            if rendered_html_text:
+                low_html = rendered_html_text.lower()
+                for tok in forbidden_tokens:
+                    if tok.lower() in low_html:
+                        _add_issue(
+                            CriticIssue(
+                                beat_id=None,
+                                code="cross_pack_leak_html",
+                                severity="block",
+                                message_zh=f"渲染出的 HyperFrames 画面文案出现跨行业串台词「{tok}」。",
+                                one_click_fix_label_zh="重渲染修正",
+                                suggested_hotfix_payload={"action": "reexport", "force_rerender": True},
+                            ),
+                            dedupe_tag=f"html:{tok}",
+                        )
 
     for beat in episode.beats:
         for term, safe in _EXTRA_BLOCK_TERMS:

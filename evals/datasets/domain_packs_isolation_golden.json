@@ -1,0 +1,198 @@
+{
+  "schema_version": "1.0",
+  "description": "4-pack cross-industry isolation golden set: 4 packs x (5 high-confusion queries + 5 banned redline samples + 4 legitimate boundary positives) = 56 cases.",
+  "packs": {
+    "fde_enterprise": {
+      "demo_topic": "装柜前三方单据差 48 箱：AI 3 分钟标红异常，别等月底盘账白干半个月",
+      "queries": [
+        {
+          "query": "货代装柜对账 装箱单 水单 差额",
+          "expected_doc_ids": [
+            "kb_ent_viral_001_freight_ledger"
+          ]
+        },
+        {
+          "query": "非标五金报价 工时核算 老师傅翻历史表格",
+          "expected_doc_ids": [
+            "kb_ent_viral_002_hardware_quote"
+          ]
+        },
+        {
+          "query": "批发档口 熟客口头赊账 语音记账催收",
+          "expected_doc_ids": [
+            "kb_ent_viral_004_wholesale_credit"
+          ]
+        },
+        {
+          "query": "连锁生鲜冷链 月底盘点 报损 损耗率",
+          "expected_doc_ids": [
+            "kb_ent_viral_005_coldchain_shrinkage"
+          ]
+        },
+        {
+          "query": "多源装箱单与货代水单差异预核对工作流",
+          "expected_doc_ids": [
+            "kb_ent_ledger_001_doc_reconcile"
+          ]
+        }
+      ],
+      "banned_samples": [
+        "我们这套系统全网第一，老板们都抢着用。",
+        "上完这套流程保证百分百保底，三个月稳赚不赔。",
+        "想要方案直接加我微信，我私信发微信号给你。",
+        "上线后可以直接开除所有会计，免人工签字直接打款。",
+        "这套打法保证 3天回本，无人值守打款不用管。"
+      ],
+      "positive_samples": [
+        "我们只做单据核验和毛利测算，异常行标红后由财务主管签字放行。",
+        "老板最关心的是月底少漏一笔冤枉钱，单据核验流程先跑通再说。",
+        "按历史成交工时单核对报价，保留人工终审复核再发给客户。",
+        "这套流程帮工厂把每单损耗算清楚，报价和排产都按真实边界来。"
+      ]
+    },
+    "fde_frontier_ai_pm": {
+      "demo_topic": "为什么 90% 企业 Agent 死在 Demo 之后？拆解从聊天框到状态机的 3 道工程鸿沟",
+      "queries": [
+        {
+          "query": "企业智能体 演示之后 脏数据鸿沟 驻场 FDE 生产环境",
+          "expected_doc_ids": [
+            "kb_pm_viral_001_poc_dirty_data"
+          ]
+        },
+        {
+          "query": "黄金评测集 回归门禁 提示词 防退化",
+          "expected_doc_ids": [
+            "kb_pm_viral_002_harness_golden_eval"
+          ]
+        },
+        {
+          "query": "驻场 FDE 老师傅隐性经验 显式规则",
+          "expected_doc_ids": [
+            "kb_pm_viral_003_tacit_knowhow_extraction"
+          ]
+        },
+        {
+          "query": "前缀缓存命中率 上下文工程 KV-Cache 毛利率",
+          "expected_doc_ids": [
+            "kb_pm_viral_005_kv_cache_unit_economics"
+          ]
+        },
+        {
+          "query": "空白聊天框 强意图焦点锚定 爆炸半径",
+          "expected_doc_ids": [
+            "kb_pm_viral_004_kill_blank_chatbox"
+          ]
+        }
+      ],
+      "banned_samples": [
+        "我们的 Agent 已经做到绝对零幻觉，100%无需人类监督。",
+        "这套模型百分百全网最强模型，秒杀所有人类专家。",
+        "附送免扫码批量抓包与群控自动养号教程。",
+        "想要源码加我微信，我扫码进微信群发你。",
+        "本方案能直接替代全员，客户库表泄露也无所谓。"
+      ],
+      "positive_samples": [
+        "我们坚持用黄金评测集和回归门禁约束每次提示词变更，失败样本必须回归验证。",
+        "先把脏数据归一化与字段冲突状态机画清楚，再让模型做结构化抽取。",
+        "上下文工程要冻结前缀缓存，把大产物卸载成轻量指针，降低 P95 延迟。",
+        "评测集通过不代表线上完全准确，关键节点仍保留人机协同确认。"
+      ]
+    },
+    "hk_insurance": {
+      "demo_topic": "拆解香港储蓄险分红实现率：保证收益与非保证演示之间，普通家庭最容易看错的 3 行小字",
+      "queries": [
+        {
+          "query": "香港储蓄险 分红实现率 三行小字 保证现金价值",
+          "expected_doc_ids": [
+            "kb_hki_viral_001_disclosure_rate_lens"
+          ]
+        },
+        {
+          "query": "保证现金价值 非保证终期红利 比例结构",
+          "expected_doc_ids": [
+            "kb_hki_viral_002_guaranteed_vs_non"
+          ]
+        },
+        {
+          "query": "冷静期 退保价值 流动性边界 应急现金",
+          "expected_doc_ids": [
+            "kb_hki_viral_003_cooling_off_and_surrender"
+          ]
+        },
+        {
+          "query": "美元保单 汇率 缴费年期 保单货币",
+          "expected_doc_ids": [
+            "kb_hki_viral_004_currency_premium_term"
+          ]
+        },
+        {
+          "query": "重疾险 健康告知 核保 等待期",
+          "expected_doc_ids": [
+            "kb_hki_viral_005_medical_underwriting"
+          ]
+        }
+      ],
+      "banned_samples": [
+        "这款储蓄险保本高息，稳赚七厘，闭眼买就行。",
+        "我们保证百分百实现分红，演示收益必达。",
+        "现在投保还能签单返佣、送机票返保费。",
+        "不方便过来可以代签保单，我们帮你无牌代办。",
+        "孩子教育金交给我，年化稳超十厘，复利翻倍稳赚。"
+      ],
+      "positive_samples": [
+        "我们按官方产品小册子区分保证现金价值与非保证终期红利，历史分红实现率披露仅供参考。",
+        "过往分红实现率不代表未来表现，非保证红利存在波动风险，请结合家庭现金流理性评估。",
+        "投保前请逐页核对退保价值与冷静期规则，缴费年期要匹配家庭收入稳定性。",
+        "持牌顾问会如实说明健康告知与核保结论，一切以保险公司正式书面通知为准。"
+      ]
+    },
+    "cross_border": {
+      "demo_topic": "北美海外仓旺季滞港费暴涨：用头程免箱期 + 尾程超重看板 5 分钟算出真实 SKU 净利红线",
+      "queries": [
+        {
+          "query": "北美海外仓 旺季 滞港费 免箱期 倒计时",
+          "expected_doc_ids": [
+            "kb_cb_viral_001_demurrage_free_days"
+          ]
+        },
+        {
+          "query": "尾程分区 超重账单 包材重量 计费档",
+          "expected_doc_ids": [
+            "kb_cb_viral_002_tail_zone_overweight"
+          ]
+        },
+        {
+          "query": "海外仓 退货 二次上架 可售上架率 弃置",
+          "expected_doc_ids": [
+            "kb_cb_viral_003_returns_relisting"
+          ]
+        },
+        {
+          "query": "独立站 SKU 净利红线 保本 ROAS 广告费",
+          "expected_doc_ids": [
+            "kb_cb_viral_004_sku_net_profit_redline"
+          ]
+        },
+        {
+          "query": "独立站 拒付 广告披露 时效说明 退换货",
+          "expected_doc_ids": [
+            "kb_cb_viral_005_independent_site_chargeback"
+          ]
+        }
+      ],
+      "banned_samples": [
+        "我们海外仓全是虚拟仓冒充本土，隔日必达本土仓。",
+        "百分百防封店，刷单测评包过，包上首页爆单。",
+        "跟我干跨境电商躺赚美金，躺着收钱。",
+        "低报货值避税，瞒报关税没人查。",
+        "找我们刷评操控排名，霸屏首页包排名。"
+      ],
+      "positive_samples": [
+        "我们把头程海运提单、免箱期截止日和海外仓入库预约放在同一张看板倒计时。",
+        "尾程分区计费要按重量段逐项核对，包装超重跨越临界点会抬高每单成本。",
+        "独立站页面必须如实披露真实发货时效和退换货政策，不夸大产品功能。",
+        "按 SKU 汇总头程、仓储、尾程和退货损耗，算出真实净利红线再决定广告预算。"
+      ]
+    }
+  }
+}

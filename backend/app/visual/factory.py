@@ -111,6 +111,7 @@ class VisualSourceSpec(BaseModel):
     capture_query: str = "402 差额核验"
     inject_synthetic_pii_for_audit: bool = False
     audio_wav_sha256: str | None = None
+    pack_id: str | None = None
     mode: Literal["auto", "live", "stub"] = "auto"
 
 
@@ -728,6 +729,17 @@ class VisualAssetFactory:
             return "stub"
         return "live"
 
+    def _load_pack_manifest_dict(self, pack_id: str | None) -> dict[str, Any]:
+        if not pack_id:
+            return {}
+        try:
+            cand = self.settings.knowledge_packs_dir / pack_id / "pack.json"
+            if cand.is_file():
+                return json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        return {}
+
     def build_visual_asset_to_cas(
         self,
         *,
@@ -737,22 +749,46 @@ class VisualAssetFactory:
         uploaded_footage_bytes: bytes | None = None,
         uploaded_filename: str = "upload.mp4",
         force_rerender: bool = False,
+        pack_manifest: Any | None = None,
     ) -> VisualAssetOutcome:
         """Render or normalize any of the 5 channels into `runtime_data/cas/visual/<sha256>.mp4`."""
         t0 = time.perf_counter()
         eff_mode = self._resolve_effective_mode(spec.mode)
-        eff_theme = resolve_video_theme(spec.visual_theme or (beat.visual_theme if beat else None))
+        eff_manifest = pack_manifest
+        if eff_manifest is None and spec.pack_id:
+            raw_m = self._load_pack_manifest_dict(spec.pack_id)
+            if raw_m:
+                try:
+                    from app.knowledge.domain_pack import DomainPackManifest
+
+                    eff_manifest = DomainPackManifest.model_validate(raw_m)
+                except Exception:
+                    eff_manifest = None
+        manifest_slots = dict(getattr(eff_manifest, "motion_copy_slots", {}) or {}) if eff_manifest is not None else {}
+        manifest_theme = getattr(eff_manifest, "default_theme_id", None) if eff_manifest is not None else None
+        eff_theme = resolve_video_theme(
+            spec.visual_theme or (beat.visual_theme if beat else None) or manifest_theme
+        )
         eff_bgm: BgmPresetId = spec.bgm_preset or (beat.bgm_preset if (beat and beat.bgm_preset) else "upbeat_funk_pluck")
         scene_idx = beat.scene_index if beat else 1
-        spoken_text = beat.spoken_text if beat else (spec.visual_directive or "装柜前三方单据差额预核对实录。")
-        source_evidence = beat.source_evidence if beat else "402 号装箱单与水单预核对记录"
+        spoken_text = beat.spoken_text if beat else (
+            spec.visual_directive
+            or str(manifest_slots.get("fallback_sub_caption") or "装柜前三方单据差额预核对实录。")
+        )
+        source_evidence = beat.source_evidence if beat else (
+            str(manifest_slots.get("evidence_label") or "402 号装箱单与水单预核对记录")
+        )
         active_var = (
             next((v for v in beat.variants if v.variant_id == beat.active_variant_id), beat.variants[0])
             if (beat and beat.variants)
             else None
         )
-        headline = active_var.headline_overlay if active_var else "少了整整两板货"
-        sub_cap = active_var.sub_caption if active_var else "装柜前差额自动标红"
+        headline = active_var.headline_overlay if active_var else str(
+            manifest_slots.get("fallback_headline") or "少了整整两板货"
+        )
+        sub_cap = active_var.sub_caption if active_var else str(
+            manifest_slots.get("fallback_sub_caption") or "装柜前差额自动标红"
+        )
         motif = active_var.visual_motif if active_var else None
 
         voice_wav = self._resolve_audio_wav_path(
@@ -872,6 +908,7 @@ class VisualAssetFactory:
                     theme_id=eff_theme.theme_id,
                     speech_duration_sec=voice_dur_sec if voice_dur_sec > 0 else None,
                     word_timestamps=tuple(beat.word_timestamps) if (beat and beat.word_timestamps) else (),
+                    pack_manifest=eff_manifest,
                 )
                 hf_tel = self.hyperframes_engine.render_shot_to_mp4(
                     raw_tmp_mp4,
@@ -908,6 +945,7 @@ class VisualAssetFactory:
                     theme_id=eff_theme.theme_id,
                     mode=eff_mode,
                     exclude_scene_keys=still_scene_excludes,
+                    pack_manifest=eff_manifest,
                 )
                 provider_used = img_out.provider_used
                 sfx_raw_tuples = [("whoosh", 0.08)]
@@ -940,6 +978,7 @@ class VisualAssetFactory:
                     duration_sec=eff_duration_sec,
                     scene_index=scene_idx,
                     theme_id=eff_theme.theme_id,
+                    pack_manifest=eff_manifest,
                 )
                 provider_used = vid_out.provider_used
                 sfx_raw_tuples = [("whoosh", 0.08)]

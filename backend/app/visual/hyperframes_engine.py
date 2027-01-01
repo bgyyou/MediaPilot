@@ -95,6 +95,121 @@ HYPERFRAMES_TEMPLATES_CATALOG: tuple[dict[str, str], ...] = (
 )
 
 
+VALID_VIDEO_THEME_IDS: tuple[str, ...] = (
+    "editorial_bright_magazine",
+    "clean_white_infographic",
+    "dark_cinema",
+)
+
+
+def resolve_pack_theme_id(
+    pack_manifest: Any | None,
+    fallback: VideoThemeId = "editorial_bright_magazine",
+) -> VideoThemeId:
+    """Prefer the active Domain Pack manifest `default_theme_id` over caller fallback."""
+    if pack_manifest is None:
+        return fallback
+    raw = str(getattr(pack_manifest, "default_theme_id", "") or "").strip()
+    if raw in VALID_VIDEO_THEME_IDS:
+        return raw  # type: ignore[return-value]
+    return fallback
+
+
+def resolve_pack_motion_copy_slots(pack_manifest: Any | None) -> dict[str, Any]:
+    """Normalize the manifest v2 declarative `motion_copy_slots` block."""
+    if pack_manifest is None:
+        return {}
+    raw_slots = dict(getattr(pack_manifest, "motion_copy_slots", {}) or {})
+    disclaimer = str(raw_slots.get("disclaimer_footer") or "").strip()
+    if not disclaimer:
+        getter = getattr(pack_manifest, "disclaimer_footer", "")
+        disclaimer = str(getter or "").strip() if not callable(getter) else str(getter()).strip()
+    steps_raw = raw_slots.get("step_labels") or []
+    pills_raw = raw_slots.get("doc_pills") or []
+    steps = [str(x).strip() for x in steps_raw if str(x).strip()] if isinstance(steps_raw, list) else []
+    pills = [str(x).strip() for x in pills_raw if str(x).strip()] if isinstance(pills_raw, list) else []
+    return {
+        "kicker": str(raw_slots.get("kicker_badge") or raw_slots.get("kicker") or "").strip(),
+        "evidence_label": str(raw_slots.get("evidence_label") or "").strip(),
+        "headline": str(
+            raw_slots.get("fallback_headline") or raw_slots.get("headline_suffix") or ""
+        ).strip(),
+        "sub_caption": str(
+            raw_slots.get("fallback_sub_caption") or raw_slots.get("cta_footer") or ""
+        ).strip(),
+        "old_card_label": str(raw_slots.get("old_card_label") or "").strip(),
+        "new_card_label": str(raw_slots.get("new_card_label") or "").strip(),
+        "step_labels": steps,
+        "doc_pills": pills,
+        "cta": str(raw_slots.get("cta_footer") or "").strip(),
+        "disclaimer_slot": disclaimer,
+    }
+
+
+def resolve_pack_real_scene_style(pack_manifest: Any | None) -> dict[str, Any]:
+    """Normalize the manifest v2 `real_scene_style` block (nested `scene_templates` preserved)."""
+    if pack_manifest is None:
+        return {}
+    raw = dict(getattr(pack_manifest, "real_scene_style", {}) or {})
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        if isinstance(v, dict):
+            out[k] = {str(ik): str(iv).strip() for ik, iv in v.items() if str(iv).strip()}
+        elif isinstance(v, list):
+            out[k] = [str(x).strip() for x in v if str(x).strip()]
+        elif str(v).strip():
+            out[k] = str(v).strip()
+    return out
+
+
+def build_pack_storyboard_specs(
+    pack_manifest: Any,
+    source_lines: Sequence[str],
+    *,
+    scene_offset: int = 0,
+) -> list[HyperFramesBeatSpec]:
+    """Derive declarative storyboard beat specs purely from a Domain Pack manifest.
+
+    Uses `voice_profile.chars_per_sec` for speech-matched duration, `default_theme_id` for theme,
+    `real_scene_style.motif` for template choice, and `motion_copy_slots` for headline/CTA copy.
+    """
+    cps = 4.2
+    if pack_manifest is not None:
+        getter = getattr(pack_manifest, "chars_per_sec", None)
+        if callable(getter):
+            cps = float(getter())
+    theme_id = resolve_pack_theme_id(pack_manifest)
+    slots = resolve_pack_motion_copy_slots(pack_manifest)
+    style = resolve_pack_real_scene_style(pack_manifest)
+    motif = style.get("motif") or None
+    if motif is None:
+        style_templates = style.get("scene_templates")
+        motif = "receipt_proof" if isinstance(style_templates, dict) else None
+    specs: list[HyperFramesBeatSpec] = []
+    for idx, line in enumerate(source_lines, start=1):
+        spoken = str(line).strip()
+        if not spoken:
+            continue
+        scene_index = scene_offset + idx
+        dur = round(max(2.5, min(25.0, len(spoken) / max(1.0, cps))), 2)
+        headline = (slots.get("headline") or spoken[:16] or "实盘拆解")[:18]
+        sub_caption = (slots.get("sub_caption") or slots.get("cta") or slots.get("kicker") or "实盘拆解")[:36]
+        specs.append(
+            HyperFramesBeatSpec(
+                beat_id=f"pack-{getattr(pack_manifest, 'pack_id', 'pack')}-{scene_index:02d}",
+                scene_index=scene_index,
+                duration_sec=dur,
+                headline=headline,
+                sub_caption=sub_caption,
+                spoken_text=spoken,
+                source_evidence=(slots.get("evidence_label") or "公开脱敏台账记录"),
+                template_id=select_template_for_motif(motif, scene_index=scene_index),
+                theme_id=theme_id,
+            )
+        )
+    return specs
+
+
 def canonicalize_template_id(template_id: str | None, scene_index: int = 1) -> CanonicalTemplateId:
     if template_id and template_id in _TEMPLATE_ALIAS_MAP:
         return _TEMPLATE_ALIAS_MAP[template_id]
@@ -131,6 +246,7 @@ class HyperFramesBeatSpec:
     speech_duration_sec: float | None = None
     word_timestamps: tuple[WordTimestamp, ...] = ()
     emphasis_terms: tuple[str, ...] = ()
+    pack_manifest: Any | None = None
 
 
 @dataclass
@@ -554,12 +670,18 @@ def _is_foreign_trade_theme(text: str) -> bool:
     return any(k in (text or "") for k in _FOREIGN_TRADE_KEYWORDS)
 
 
-def resolve_beat_template_copy(spec: HyperFramesBeatSpec, *, esc_evidence: str = "") -> HyperFramesBeatCopy:
-    """Resolve all template copy strictly from the current Beat.
+def resolve_beat_template_copy(
+    spec: HyperFramesBeatSpec,
+    *,
+    esc_evidence: str = "",
+    pack_manifest: Any | None = None,
+) -> HyperFramesBeatCopy:
+    """Resolve all template copy strictly from the current Beat / Domain Pack manifest slots.
 
-    Foreign-trade Beats (Stage 4 legacy: 装柜/水单/码头) keep the original editorial wording.
-    Every other Beat (e.g. AI Agent 3 小时 vs 3 分钟) gets dynamically computed comparison
-    numbers, speedup multiplier and three-step kinetic card copy — zero 外贸 leakage.
+    When `pack_manifest` is provided (all Domain Pack driven renders), every visible card /
+    step / pill / CTA string comes exclusively from `manifest.motion_copy_slots`, so ZERO
+    legacy foreign-trade fallback copy can leak into other industries. The legacy fallback
+    branch only serves direct unit-test callers that pass no manifest.
     """
     combined = " ".join(
         p.strip()
@@ -567,6 +689,73 @@ def resolve_beat_template_copy(spec: HyperFramesBeatSpec, *, esc_evidence: str =
         if p and p.strip()
     )
     low = combined.lower()
+    mentions = _extract_duration_mentions(combined)
+    distinct_minutes = sorted({round(m[2], 4) for m in mentions if m[2] > 0})
+    old_mention: tuple[float, str, float] | None = None
+    new_mention: tuple[float, str, float] | None = None
+    if len(distinct_minutes) >= 2 and distinct_minutes[-1] > distinct_minutes[0]:
+        new_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[0])
+        old_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[-1])
+
+    if pack_manifest is not None:
+        slots = resolve_pack_motion_copy_slots(pack_manifest)
+        steps = list(slots.get("step_labels") or [])
+        pills = list(slots.get("doc_pills") or [])
+        while len(steps) < 3:
+            steps.append(["STEP 01 · 关键动作", "STEP 02 · 核心指标", "VERDICT · 结论"][len(steps)])
+        while len(pills) < 3:
+            pills.append(["文件 ① · 原始记录", "文件 ② · 核对底稿", "文件 ③ · 结论确认"][len(pills)])
+        old_display = _fmt_duration_mention(old_mention) if old_mention else "人工慢流程"
+        new_display = _fmt_duration_mention(new_mention) if new_mention else "标准流程"
+        speedup_badge = "效率跃升"
+        if old_mention and new_mention and new_mention[2] > 0:
+            ratio = old_mention[2] / new_mention[2]
+            if ratio >= 1.5:
+                speedup_badge = f"{int(round(ratio))}× 效率提升"
+        ev_label = slots.get("evidence_label") or esc_evidence
+        return HyperFramesBeatCopy(
+            is_foreign_trade=False,
+            is_ai_theme=True,
+            old_num=int(round(old_mention[0])) if old_mention is not None else None,
+            old_unit=f" {old_mention[1]}" if old_mention is not None else "",
+            new_num=int(round(new_mention[0])) if new_mention is not None else None,
+            new_unit=f" {new_mention[1]}" if new_mention is not None else "",
+            old_display=old_display,
+            new_display=new_display,
+            speedup_badge=speedup_badge,
+            old_card_label=slots.get("old_card_label") or "常见误区",
+            new_card_label=slots.get("new_card_label") or "规范流程",
+            old_note=f"{slots.get('old_card_label') or '常见误区'} · {ev_label}",
+            new_note=f"{slots.get('new_card_label') or '规范流程'} · {ev_label}",
+            step1_index=steps[0],
+            step1_prefix="",
+            step1_tag=steps[0].split("·")[-1].strip() if "·" in steps[0] else steps[0],
+            step2_index=steps[1],
+            step2_prefix=steps[1].split("·")[-1].strip() if "·" in steps[1] else steps[1],
+            step2_num="100%",
+            step2_suffix="按条款核对",
+            step3_index=steps[2],
+            step3_prefix="",
+            step3_tag=steps[2].split("·")[-1].strip() if "·" in steps[2] else steps[2],
+            stamp_top=slots.get("kicker") or "标准流程拦截",
+            stamp_main=slots.get("headline") or "按条款核对",
+            doc_unit="项",
+            doc_pill_1=pills[0],
+            doc_code_1="文件一",
+            doc_title_1=pills[0],
+            doc_sub_1=ev_label,
+            doc_num_1="100",
+            doc_pill_2=pills[1],
+            doc_code_2="文件二",
+            doc_title_2=pills[1],
+            doc_sub_2=ev_label,
+            doc_num_2="80",
+            doc_pill_3=pills[2],
+            doc_code_3="文件三",
+            doc_title_3=pills[2],
+            doc_num_3="20",
+        )
+
     is_foreign = _is_foreign_trade_theme(combined)
     is_ai = (
         any(k in low for k in ("ai", "agent", "智能体", "大模型"))
@@ -617,14 +806,6 @@ def resolve_beat_template_copy(spec: HyperFramesBeatSpec, *, esc_evidence: str =
             doc_title_3="三张单据对撞检出缺口",
             doc_num_3="-48",
         )
-
-    mentions = _extract_duration_mentions(combined)
-    distinct_minutes = sorted({round(m[2], 4) for m in mentions if m[2] > 0})
-    old_mention: tuple[float, str, float] | None = None
-    new_mention: tuple[float, str, float] | None = None
-    if len(distinct_minutes) >= 2 and distinct_minutes[-1] > distinct_minutes[0]:
-        new_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[0])
-        old_mention = next(m for m in mentions if round(m[2], 4) == distinct_minutes[-1])
 
     old_display = _fmt_duration_mention(old_mention) if old_mention else "人工慢流程"
     new_display = _fmt_duration_mention(new_mention) if new_mention else "自动快闭环"
@@ -775,17 +956,54 @@ def build_hyperframes_composition_html(
     spec: HyperFramesBeatSpec,
     *,
     has_local_backdrop: bool = True,
+    pack_manifest: Any | None = None,
 ) -> str:
     """Author 100% deterministic, lint-clean, WCAG-compliant 9:16 (`1080×1920`) high-energy HTML."""
+    if pack_manifest is None:
+        pack_manifest = getattr(spec, "pack_manifest", None)
     canon_tpl = canonicalize_template_id(spec.template_id, scene_index=spec.scene_index)
-    theme: VideoVisualTheme = resolve_video_theme(spec.theme_id)
+    effective_theme_id = resolve_pack_theme_id(pack_manifest, spec.theme_id)
+    theme: VideoVisualTheme = resolve_video_theme(effective_theme_id)
     dur = round(max(2.5, min(25.0, float(spec.duration_sec))), 2)
 
-    esc_headline = html.escape(spec.headline.strip()[:18] or "少了整整两板货")
-    esc_sub = html.escape(spec.sub_caption.strip()[:36] or "402 号装箱单与码头水单实时比对")
-    esc_evidence = html.escape(spec.source_evidence.strip()[:36] or "402 号出厂单与码头水单记录")
+    pack_slots = resolve_pack_motion_copy_slots(pack_manifest)
+    ev_shot_tag = html.escape(pack_slots.get("kicker") or "实账拆解")
+    ev_sub_tag = html.escape(pack_slots.get("evidence_label") or pack_slots.get("cta") or "高能干货")
+    ev_kicker = html.escape(pack_slots.get("kicker") or "")
+    ev_cta = html.escape(pack_slots.get("cta") or "")
+    ev_disclaimer = html.escape(pack_slots.get("disclaimer_slot") or "")
+    pack_slot_css = ""
+    pack_slot_html = ""
+    if pack_manifest is not None:
+        pack_slot_css = (
+            "\n      #pack-kicker-slot { position: absolute; top: 36px; left: 56px; z-index: 30; "
+            "font-size: 22px; font-weight: 700; letter-spacing: 1px; color: var(--mp-ink); opacity: 0.82; }\n"
+            "      #pack-cta-slot { position: absolute; bottom: 96px; right: 56px; z-index: 30; "
+            "font-size: 20px; font-weight: 600; color: var(--mp-sub); }\n"
+            "      #pack-disclaimer-footer { position: absolute; bottom: 40px; left: 56px; right: 56px; "
+            "z-index: 30; font-size: 18px; line-height: 1.35; color: var(--mp-sub); opacity: 0.92; }\n"
+        )
+        parts: list[str] = []
+        if ev_kicker:
+            parts.append(f'<div id="pack-kicker-slot" data-layout-ignore>{ev_kicker}</div>')
+        if ev_cta:
+            parts.append(f'<div id="pack-cta-slot" data-layout-ignore>{ev_cta}</div>')
+        if ev_disclaimer:
+            parts.append(f'<div id="pack-disclaimer-footer" data-layout-ignore>{ev_disclaimer}</div>')
+        pack_slot_html = "\n      ".join(parts)
+
+    default_headline = pack_slots.get("headline") or "少了整整两板货"
+    default_sub = pack_slots.get("sub_caption") or "402 号装箱单与码头水单实时比对"
+    default_evidence = pack_slots.get("evidence_label") or "402 号出厂单与码头水单记录"
+    esc_headline = html.escape(spec.headline.strip()[:18] or default_headline)
+    esc_sub = html.escape(spec.sub_caption.strip()[:36] or default_sub)
+    esc_evidence = html.escape(spec.source_evidence.strip()[:36] or default_evidence)
     scene_str = f"{max(1, spec.scene_index):02d}"
-    beat_copy = resolve_beat_template_copy(spec, esc_evidence=esc_evidence)
+    beat_copy = resolve_beat_template_copy(
+        spec,
+        esc_evidence=esc_evidence,
+        pack_manifest=pack_manifest,
+    )
 
     karaoke_sched = build_karaoke_caption_schedule(
         spec.spoken_text,
@@ -1787,7 +2005,7 @@ def build_hyperframes_composition_html(
         color: #FFFFFF;
         box-shadow: 0 4px 0 #141413;
       }}
-    </style>
+    </style>{pack_slot_css}
   </head>
   <body>
     <div
@@ -1803,6 +2021,7 @@ def build_hyperframes_composition_html(
         <div class="vignette-mask" data-layout-ignore></div>
         <canvas id="bg-motion-canvas" data-layout-ignore width="1080" height="1920"></canvas>
       </div>
+      {pack_slot_html}
       <section id="shot-scene" class="clip" data-start="0" data-duration="{dur}" data-track-index="1">
         <div id="camera-world">
           <div class="safe-stage">
@@ -1810,9 +2029,9 @@ def build_hyperframes_composition_html(
               <div id="top-bar" class="top-badge-bar">
                 <div class="badge-left">
                   <span class="rec-dot"></span>
-                  <span class="shot-tag">镜 {scene_str} · 实账拆解</span>
+                  <span class="shot-tag">镜 {scene_str} · {ev_shot_tag}</span>
                 </div>
-                <span class="sub-tag">高能干货</span>
+                <span class="sub-tag">{ev_sub_tag}</span>
               </div>
 
               <div id="hero-title-box" class="title-group">
@@ -2121,6 +2340,18 @@ class HyperFramesMotionEngine:
                     return dark_cand
 
         if theme.is_bright:
+            preferred_ids: list[str] = []
+            manifest = getattr(spec, "pack_manifest", None)
+            if manifest is not None:
+                getter = getattr(manifest, "preferred_plate_ids", None)
+                if isinstance(getter, list) and getter:
+                    preferred_ids = [str(x) for x in getter if str(x).strip()]
+            if preferred_ids:
+                plate_id = preferred_ids[(max(1, spec.scene_index) - 1) % len(preferred_ids)]
+                try:
+                    return ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
+                except Exception:
+                    pass
             plate_id = select_distinct_bright_plate_id(
                 scene_index=spec.scene_index,
                 template_id=spec.template_id,

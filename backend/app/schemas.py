@@ -165,6 +165,7 @@ class EpisodeSnapshot(BaseModel):
     bgm_preset: BgmPresetId = "upbeat_funk_pluck"
     pace_preset: VoicePacePreset = "punchy_1.2x"
     beats: list[Beat]
+    disclaimer_footer: str = ""
     active_export_sha256: str | None = None
     active_export_url: str | None = None
     updated_at: str = Field(default_factory=utc_now_iso)
