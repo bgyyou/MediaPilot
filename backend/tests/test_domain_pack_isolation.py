@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from app.compliance.plain_rewriter import (
     deterministic_boss_plain_rewrite,
@@ -62,7 +68,12 @@ def test_g1_four_packs_v2_schema_cold_start_counts_and_script_window(tmp_path: P
             "preserve_domain_terms",
         }
         assert float(manifest.voice_profile["speech_rate_cps"]) > 0
-        assert manifest.default_theme_id in BRIGHT_THEMES
+        assert manifest.default_theme_id in {
+            "editorial_bright_magazine",
+            "clean_white_infographic",
+            "dark_cinema",
+        }
+        assert manifest.default_theme_id in manifest.allowed_theme_ids
         assert len(manifest.real_scene_style["scene_templates"]) >= 3
         assert manifest.real_scene_style["prompt_prefix"]
         assert manifest.real_scene_style["negative_prompt_extra"]
@@ -531,3 +542,449 @@ def test_g7_synthetic_fifth_pack_zero_engine_change_pipeline(tmp_path: Path) -> 
     )
     assert rep.verdict == "pass"
     assert len(ptr.encode("utf-8")) < CRITIC_POINTER_MAX_BYTES
+
+
+# ============================================================================
+# Regression gates for the 3 live-render bugs found by the 4-vertical live run
+# ============================================================================
+_ALL_HYPERFRAMES_TEMPLATES = (
+    "bright_paper_collage_slam",
+    "bright_bar_race_vs_split",
+    "bright_roi_kinetic_punch",
+)
+
+
+def _visible_body_text(html_doc: str) -> str:
+    """Strip <style>/<script>/tags so assertions only see user-visible on-screen copy."""
+    text = re.sub(r"<style[^>]*>.*?</style>", " ", html_doc, flags=re.S | re.I)
+    text = re.sub(r"<script[^>]*>.*?</script>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _pack_hyperframes_docs(manifest, *, spoken_text: str) -> list[tuple[str, str]]:
+    from app.visual.hyperframes_engine import HyperFramesBeatSpec
+
+    docs: list[tuple[str, str]] = []
+    for tpl in _ALL_HYPERFRAMES_TEMPLATES:
+        spec = HyperFramesBeatSpec(
+            beat_id=f"reg-{manifest.pack_id}-{tpl[:10]}",
+            scene_index=1,
+            duration_sec=5.6,
+            headline="核验标题",
+            sub_caption="副标题",
+            spoken_text=spoken_text,
+            source_evidence="脱敏核验台账",
+            template_id=tpl,
+            theme_id=manifest.default_theme_id,
+            pack_manifest=manifest,
+        )
+        docs.append(
+            (
+                tpl,
+                build_hyperframes_composition_html(
+                    spec, has_local_backdrop=True, pack_manifest=manifest
+                ),
+            )
+        )
+    return docs
+
+
+def test_regression_bug1_pack_css_stays_inside_style_and_never_leaks_to_body(tmp_path: Path) -> None:
+    """Bug ①: `{pack_slot_css}` must live INSIDE <style>, never after `</style>` as visible text."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    for pid in DOMAIN_PACK_ORDER:
+        manifest = mgr.get_pack(pid)
+        for tpl, doc in _pack_hyperframes_docs(
+            manifest, spoken_text="演示表上的非保证终期红利会随投资表现波动。"
+        ):
+            head_after_style = doc.split("</style>", 1)[1].split("</head>", 1)[0]
+            assert head_after_style.strip() == "", f"{pid}/{tpl} leaked CSS after </style>"
+
+            style_block = doc.split("</style>", 1)[0]
+            assert "#pack-kicker-slot" in style_block, f"{pid}/{tpl} pack CSS missing from <style>"
+            assert "#pack-disclaimer-footer" in style_block
+
+            marker = doc.split("<body>", 1)[1].split("<script>", 1)[0]
+            visible = _visible_body_text(doc)
+            for leak_token in ("position: absolute", "z-index:", "#pack-kicker-slot", "font-size: 22px"):
+                assert leak_token not in visible, f"{pid}/{tpl} raw CSS token visible: {leak_token}"
+                assert leak_token not in marker
+
+            assert 'id="pack-disclaimer-footer"' in doc or not manifest.requires_disclaimer
+            if manifest.requires_disclaimer:
+                assert manifest.disclaimer_footer in visible
+
+
+def test_regression_bug2_cross_border_demo_page_matches_capture_worker_contract() -> None:
+    """Bug ②: `cross_border_fba_ledger.html` must expose every selector the capture choreography drives."""
+    page_path = (
+        REPO_ROOT / "backend" / "app" / "visual" / "demo_pages" / "cross_border_fba_ledger.html"
+    )
+    assert page_path.is_file()
+    html_src = page_path.read_text(encoding="utf-8")
+
+    # 1) Every selector used by HumanPacedCaptureWorker._execute_human_choreography must exist.
+    worker_src = (
+        REPO_ROOT / "backend" / "app" / "visual" / "capture_worker.py"
+    ).read_text(encoding="utf-8")
+    required_selectors = sorted(set(re.findall(r'page\.locator\("(#[A-Za-z0-9_-]+)"\)', worker_src)))
+    assert "#order-filter-input" in required_selectors
+    assert "#ledger-scroll-table" in required_selectors
+    assert "#verify-diff-btn" in required_selectors
+    assert "#proof-metric-card" in required_selectors
+    for sel in required_selectors:
+        elem_id = sel.lstrip("#")
+        assert f'id="{elem_id}"' in html_src, f"cross_border page missing {sel}"
+
+    # 2) Exactly-6+ pre-record privacy redaction targets covering the 6 required sensitive fields.
+    redact_keys = set(re.findall(r'data-redact="([^"]+)"', html_src))
+    assert len(re.findall(r'data-redact="', html_src)) >= 6
+    assert {
+        "store_id",
+        "api_key",
+        "wh_phone",
+        "tax_id",
+        "customs_contact",
+        "ops_email",
+    }.issubset(redact_keys)
+
+    # 3) Portrait 540×960 capture viewport contract (matches fde / AI-PM demo pages).
+    assert 'content="width=540, height=960' in html_src
+    assert "width: 540px;" in html_src
+    assert "height: 960px;" in html_src
+    assert "width: 1080px" not in html_src
+
+    # 4) Cross-border pack isolation: no tokens that belong to other verticals.
+    for tok in ("装柜", "盐田晚班", "货代码头水单", "车间", "档口", "保单", "分红实现率"):
+        assert tok not in html_src
+
+
+def test_regression_bug3_pack_motion_copy_has_no_hardcoded_100pct_or_placeholder_dump(tmp_path: Path) -> None:
+    """Bug ③: pack-mode HyperFrames copy must be declarative & compliance-safe (no 100% / 100-80-20)."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    for pid in DOMAIN_PACK_ORDER:
+        manifest = mgr.get_pack(pid)
+        slots = manifest.motion_copy_slots
+        assert str(slots.get("step2_metric") or "").strip(), f"{pid} missing declarative step2_metric"
+        assert len(slots.get("doc_metrics") or []) == 3, f"{pid} missing declarative doc_metrics"
+        for tpl, doc in _pack_hyperframes_docs(
+            manifest, spoken_text="先按官方披露口径逐项核对，再谈长期配置。"
+        ):
+            visible = _visible_body_text(doc)
+            assert not re.search(r"100\s*%", visible), f"{pid}/{tpl} visible copy leaks 100%"
+            assert not re.search(r"实现率.{0,12}100\s*%", visible), f"{pid}/{tpl} 实现率 near 100%"
+            if pid != "fde_enterprise":
+                assert "-48" not in visible, f"{pid}/{tpl} inherited fde placeholder -48"
+                assert 'v: 48,' not in doc, f"{pid}/{tpl} inherited hardcoded odometer target 48"
+            # No JS-driven percentage counter may overwrite the declared metric label (e.g. 100%).
+            assert "Math.round(roiState.pct)" not in doc, f"{pid}/{tpl} JS overwrites metric with pct counter"
+            assert "pct: 100" not in doc, f"{pid}/{tpl} hardcoded pct: 100 tween"
+        # Declared metrics actually render (and survive JS-driven updates: no pct overwrite)
+        kinetic_doc = _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")[2][1]
+        kinetic_visible = _visible_body_text(kinetic_doc)
+        assert slots["step2_metric"] in kinetic_visible
+        assert "Math.round(roiState.pct)" not in kinetic_doc
+        assert "pct: 100" not in kinetic_doc
+        # Step label must not be duplicated on the big metric line (index already prints it).
+        first_step_label = str(slots["step_labels"][1]).split("·")[-1].strip()
+        assert kinetic_visible.count(first_step_label) == 1
+        for metric in slots["doc_metrics"]:
+            assert metric in _visible_body_text(
+                _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")[0][1]
+            )
+
+    # hk_insurance strict-financial guard: no "100%" anywhere in visible copy, disclaimer footer present.
+    hk = mgr.get_pack("hk_insurance")
+    for _tpl, doc in _pack_hyperframes_docs(hk, spoken_text="历史分红实现率披露只作参考。"):
+        visible = _visible_body_text(doc)
+        assert "100%" not in visible
+        assert "保证" in visible and "非保证" in visible
+        assert hk.disclaimer_footer in visible
+
+    # Synthetic 5th pack that declares NO doc_metrics/step2_metric must still render safe defaults.
+    req = DomainPackCreateRequest(
+        pack_id="synthetic_default_copy_pack",
+        display_name="合成测试 · 默认文案包",
+        stage_tier=6,
+        status="active",
+        description="验证未声明 doc_metrics / step2_metric 时的安全默认值",
+        target_audience="测试读者",
+        compliance_level="standard_b2b",
+        default_seed_topic="默认文案安全兜底验证",
+        visual_profile={"default_theme_id": "clean_white_infographic"},
+        motion_copy_slots={
+            "kicker_badge": "默认包",
+            "evidence_label": "脱敏记录",
+            "fallback_headline": "默认标题",
+            "fallback_sub_caption": "默认副标题",
+            "step_labels": ["STEP 01 · 记录", "STEP 02 · 核对", "VERDICT · 结论"],
+            "doc_pills": ["文件 ① · 记录", "文件 ② · 底稿", "文件 ③ · 结论"],
+        },
+    )
+    manifest = mgr.create_or_update_pack(req)
+    default_docs = _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")
+    for tpl, doc in default_docs:
+        visible = _visible_body_text(doc)
+        assert not re.search(r"100\s*%", visible), f"default pack leaked 100% in {tpl}"
+        assert "-48" not in visible
+    kinetic_visible = _visible_body_text(default_docs[2][1])
+    assert "关键项" in kinetic_visible
+    collage_visible = _visible_body_text(default_docs[0][1])
+    for fallback_label in ("记录", "底稿", "结论"):
+        assert fallback_label in collage_visible
+
+
+# ============================================================================
+# Regression gates for the 5 Neon QA blockers (4-vertical live bundle round 2)
+# ============================================================================
+def test_regression_bug6_capture_search_query_is_pack_isolated(tmp_path: Path) -> None:
+    """Blockers #1/#2: per-pack capture_search_query, zero `402` leakage into 02/04."""
+    from app.visual.factory import resolve_capture_search_query
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    expected = {
+        "fde_enterprise": "402 差额核验",
+        "fde_frontier_ai_pm": "PO-903 错额核验",
+        "cross_border": "FBA-06 超重核验",
+    }
+    refs = {pid: mgr.get_pack(pid).capture_anomaly_ref() for pid in expected}
+    assert refs == {"fde_enterprise": "402", "fde_frontier_ai_pm": "PO-903", "cross_border": "FBA-06"}
+
+    for pid, query in expected.items():
+        manifest = mgr.get_pack(pid)
+        assert manifest.capture_search_query() == query
+        assert manifest.capture_query_ok(query)
+        assert refs[pid].lower() in query.lower()
+        if pid != "fde_enterprise":
+            assert "402" not in query, f"{pid} capture query leaks fde ledger id 402"
+        for other_pid, other_ref in refs.items():
+            if other_pid != pid:
+                assert other_ref.lower() not in query.lower(), f"{pid} query references {other_pid} ref"
+        # Engine resolver is manifest-driven and validates the anomaly ref contract.
+        assert resolve_capture_search_query("", manifest) == query
+
+    # Mismatched foreign query must be rejected by the engine contract.
+    with pytest.raises(ValueError) as excinfo:
+        resolve_capture_search_query("402 差额核验", mgr.get_pack("fde_frontier_ai_pm"))
+    assert "capture_query_missing_anomaly_ref" in str(excinfo.value)
+    with pytest.raises(ValueError):
+        resolve_capture_search_query("402 超重核验", mgr.get_pack("cross_border"))
+
+    # Demo pages + capture worker carry zero hardcoded `402` outside the fde_enterprise page.
+    demo_dir = REPO_ROOT / "backend" / "app" / "visual" / "demo_pages"
+    cb_html = (demo_dir / "cross_border_fba_ledger.html").read_text(encoding="utf-8")
+    assert "402" not in cb_html
+    assert 'placeholder="输入 SKU 或异常筛选，如：FBA-06 超重核验"' in cb_html
+    assert 'data-anomaly-ref="FBA-06"' in cb_html
+    pm_html = (demo_dir / "ai_agent_order_desk.html").read_text(encoding="utf-8")
+    assert 'data-anomaly-ref="PO-903"' in pm_html
+    assert 'includes("402")' not in pm_html
+    fde_html = (demo_dir / "fde_container_ledger.html").read_text(encoding="utf-8")
+    assert 'data-anomaly-ref="402"' in fde_html
+    worker_src = (REPO_ROOT / "backend" / "app" / "visual" / "capture_worker.py").read_text(encoding="utf-8")
+    assert "402" not in worker_src
+
+
+def test_regression_bug7_global_disclaimer_overlay_png_and_ffmpeg(tmp_path: Path) -> None:
+    """Blocker #3: mandatory hk disclaimer is burned as a global bottom-safe bar (frame 0..end)."""
+    from PIL import Image
+
+    from app.render.stitcher import (
+        DISCLAIMER_BOTTOM_MARGIN_PX,
+        DISCLAIMER_TEXT_MIN_PX,
+        overlay_disclaimer_on_mp4,
+        render_disclaimer_overlay_png,
+        resolve_export_disclaimer_text,
+    )
+    from app.visual.factory import probe_mp4_stream_metrics
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    hk = mgr.get_pack("hk_insurance")
+    text = resolve_export_disclaimer_text(hk)
+    assert text == hk.disclaimer_footer
+    assert "过往分红实现率不代表未来表现" in text
+    for pid in ("fde_enterprise", "fde_frontier_ai_pm", "cross_border"):
+        assert resolve_export_disclaimer_text(mgr.get_pack(pid)) == ""
+
+    png_path = render_disclaimer_overlay_png(text, tmp_path / "disclaimer.png")
+    im = Image.open(png_path)
+    assert im.size == (1080, 1920) and im.mode == "RGBA"
+    px = im.load()
+    bar_y_bottom = 1920 - DISCLAIMER_BOTTOM_MARGIN_PX
+    assert DISCLAIMER_BOTTOM_MARGIN_PX == 36
+    assert DISCLAIMER_TEXT_MIN_PX >= 22
+    assert px[10, bar_y_bottom][:4] == (0, 0, 0, 184)  # rgba(0,0,0,0.72) bar edge
+    assert px[10, bar_y_bottom + 1][3] == 0  # 36px bottom safe margin stays transparent
+    assert px[10, 200][3] == 0  # top of frame untouched
+    white_pixels = sum(
+        1 for x in range(1080) for y in range(1600, bar_y_bottom) if px[x, y][:3] == (255, 255, 255)
+    )
+    assert white_pixels > 2000  # crisp pure-white CJK text actually rendered
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    assert ffmpeg_bin
+    src = tmp_path / "plain_bright.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-nostats", "-hide_banner", "-y",
+            "-f", "lavfi", "-i", "color=c=0xEDE7DA:s=1080x1920:r=30:d=1.4",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src),
+        ],
+        capture_output=True, check=True, timeout=60,
+    )
+    out = tmp_path / "overlaid.mp4"
+    overlay_disclaimer_on_mp4(src, png_path, out, ffmpeg_bin=ffmpeg_bin)
+    metrics = probe_mp4_stream_metrics(out, inspect_black_and_motion=False)
+    assert (metrics.width, metrics.height) == (1080, 1920)
+    assert abs(metrics.fps - 30.0) <= 0.5
+
+    def _gray_rows(ts: float) -> list[int]:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin, "-nostats", "-hide_banner", "-ss", f"{ts:.2f}", "-i", str(out),
+                "-frames:v", "1", "-vf", "scale=90:160,format=gray", "-f", "rawvideo", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        )
+        return list(proc.stdout[: 90 * 160])
+
+    for ts in (0.0, 1.2):  # frame 0 and near-end frame both carry the bar
+        rows = _gray_rows(ts)
+        top_band = [rows[r * 90 + c] for r in range(4, 60) for c in range(0, 90, 3)]
+        bar_band = [rows[r * 90 + c] for r in range(153, 157) for c in range(0, 90, 3)]
+        assert sum(top_band) / len(top_band) > 180.0  # cream background untouched
+        assert sum(bar_band) / len(bar_band) < 120.0  # dark bar visibly burned in
+
+
+def test_regression_bug8_pack_bgm_presets_are_distinct_and_safe(tmp_path: Path) -> None:
+    """Blocker #4a: four verticals carry four distinct declarative BGM presets."""
+    from app.audio.bgm_mixer import (
+        BGM_DUCKED_BED_DB,
+        BGM_PRESET_LABELS_ZH,
+        mix_voice_bgm_and_sfx_to_wav,
+        synthesize_commercial_bgm_wav,
+    )
+    from app.audio.loudness import _read_wav_pcm16_mono, compute_pcm16_rms_dbfs, measure_ebur128
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    expected = {
+        "fde_enterprise": "upbeat_funk_pluck",
+        "fde_frontier_ai_pm": "minimal_tech_pulse",
+        "hk_insurance": "calm_financial_piano",
+        "cross_border": "crisp_business_groove",
+    }
+    for pid, preset in expected.items():
+        manifest = mgr.get_pack(pid)
+        assert manifest.bgm_preset() == preset
+        assert manifest.voice_profile.get("bgm_preset") == preset
+        assert preset in BGM_PRESET_LABELS_ZH
+        assert preset in BGM_DUCKED_BED_DB
+    assert len(set(expected.values())) == 4
+    assert mgr.get_pack("hk_insurance").bgm_preset() != "upbeat_funk_pluck"
+
+    digests: dict[str, str] = {}
+    for preset in sorted(set(expected.values())):
+        wav = tmp_path / f"{preset}.wav"
+        synthesize_commercial_bgm_wav(wav, preset=preset, duration_sec=3.0)
+        samples, sr = _read_wav_pcm16_mono(wav)
+        assert len(samples) >= int(2.9 * sr)
+        rms = compute_pcm16_rms_dbfs(samples)
+        assert -30.0 < rms < -6.0, f"{preset} rms out of range: {rms}"
+        rep = measure_ebur128(wav)
+        assert rep.true_peak_dbfs <= -1.0, f"{preset} peak too hot: {rep.true_peak_dbfs}"
+        digests[preset] = hashlib.sha256(wav.read_bytes()).hexdigest()
+    assert len(set(digests.values())) == len(digests)
+
+    # Mix gate: voice + each vertical BGM + SFX still lands on the -14.0 LUFS broadcast target.
+    voice = tmp_path / "voice_dummy.wav"
+    synthesize_commercial_bgm_wav(voice, preset="upbeat_funk_pluck", duration_sec=4.0)
+    for preset in sorted(set(expected.values())):
+        out = tmp_path / f"mix_{preset}.wav"
+        rep = mix_voice_bgm_and_sfx_to_wav(
+            out,
+            voice_wav_path=voice,
+            target_duration_sec=4.0,
+            bgm_preset=preset,  # type: ignore[arg-type]
+            sfx_cues=[],
+        )
+        assert rep.bgm_preset == preset
+        assert rep.bgm_non_silent is True
+        assert abs(rep.integrated_lufs + 14.0) <= 0.5, f"{preset} mix LUFS {rep.integrated_lufs}"
+        assert rep.true_peak_dbfs <= -1.0, f"{preset} mix TP {rep.true_peak_dbfs}"
+
+
+def test_regression_bug9_theme_split_and_wanx_negative_prompt(tmp_path: Path) -> None:
+    """Blocker #4b/#4c: dark_cinema for hk, clean white infographic for 02/04, mandatory negative_prompt."""
+    from app.visual.ai_media import (
+        build_pack_still_prompt,
+        build_wanx_request_payload,
+        compose_wanx_negative_prompt,
+    )
+    from app.visual.themes import resolve_video_theme
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    themes = {pid: mgr.get_pack(pid).default_theme_id for pid in DOMAIN_PACK_ORDER}
+    assert themes == {
+        "fde_enterprise": "editorial_bright_magazine",
+        "fde_frontier_ai_pm": "clean_white_infographic",
+        "hk_insurance": "dark_cinema",
+        "cross_border": "clean_white_infographic",
+    }
+
+    required_negative = [
+        "cardboard boxes",
+        "shipping cartons",
+        "parcels",
+        "gold coins",
+        "piles of cash",
+        "warehouse pallets",
+        "text",
+        "watermark",
+    ]
+    banned_scene_words = ("warehouse", "carton", "cardboard", "coin", "cash stack", "pallet", "纸箱", "金币")
+    for pid in ("fde_frontier_ai_pm", "hk_insurance"):
+        manifest = mgr.get_pack(pid)
+        neg = compose_wanx_negative_prompt(manifest)
+        low_neg = neg.lower()
+        for tok in required_negative:
+            assert tok in low_neg, f"{pid} wanx negative_prompt missing '{tok}'"
+        payload = build_wanx_request_payload("wanx2.1-t2i-turbo", "a clean editorial scene", neg)
+        assert payload["input"]["negative_prompt"] == neg
+        assert "negative_prompt" in payload["input"]
+
+        style = manifest.real_scene_style
+        scene_blob = (style["prompt_prefix"] + " " + " ".join(style["scene_templates"].values())).lower()
+        for bad in banned_scene_words:
+            assert bad not in scene_blob, f"{pid} positive scene style still invites '{bad}'"
+        prompt, _key = build_pack_still_prompt(
+            manifest, visual_directive="明亮商业办公场景", framing_label="实景静帧", scene_index=1
+        )
+        # Prompt-level suppression stays intact (eval G5 contract) while API negative_prompt is mandatory.
+        assert style["negative_prompt_extra"] in prompt
+
+    # hk dark_cinema: HF composition uses dark canvas, never warm-white magazine paper.
+    hk = mgr.get_pack("hk_insurance")
+    dark_theme = resolve_video_theme("dark_cinema")
+    for _tpl, doc in _pack_hyperframes_docs(hk, spoken_text="条款口径逐项核对。"):
+        assert dark_theme.canvas_bg in doc
+        assert "#FAF6EE" not in doc
+    # Dark-cinema pack backdrop must be pure CSS gradient (no warehouse pallet plate leakage).
+    assert hk.preferred_plate_ids == ["dark_cinema_gradient"]
+
+
+def test_regression_bug10_fde_threshold_wording_matches_ledger_units(tmp_path: Path) -> None:
+    """Blocker #5: fde_enterprise script threshold is in cartons (箱) and consistent with 差 48 箱."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    fde_docs = store.list_documents("fde_enterprise")
+    blob = "\n".join(d.full_text for d in fde_docs)
+    assert "五十块" not in blob
+    assert "超过 50 元" not in blob
+    assert "超过十箱" in blob or "超过 10 箱" in blob
+
+    page = (
+        REPO_ROOT / "backend" / "app" / "visual" / "demo_pages" / "fde_container_ledger.html"
+    ).read_text(encoding="utf-8")
+    assert "差 48 箱" in page and "-48 箱" in page
+    manifest = mgr.get_pack("fde_enterprise")
+    assert 'data-anomaly-ref="' + manifest.capture_anomaly_ref() + '"' in page

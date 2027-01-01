@@ -41,7 +41,7 @@ _PUNCTUATION_CHARS = frozenset("，,。.！!？?；;：:、-")
 @dataclass(frozen=True)
 class CaptureWaypointPlan:
     target_url: str
-    filter_query: str = "402 差额核验"
+    filter_query: str = ""
     bezier_arc_px: float = 28.0
     scroll_decay_ratio: float = 0.78
     dwell_ms: int = 740
@@ -438,7 +438,7 @@ def render_deterministic_capture_stub_mp4(
     )
     rng = random.Random(20261231)
     sample_bezier = compute_cubic_bezier_path((140.0, 220.0), (420.0, 560.0), arc_deviation_px=28.0, rng=rng)
-    sample_typing = compute_jittered_typing_schedule("402 差额核验，标红", rng=rng)
+    sample_typing = compute_jittered_typing_schedule("关键词核验标红", rng=rng)
     sample_scroll = compute_inertial_scroll_impulses(150.0, decay_ratio=0.78)
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
     return CaptureExecutionTelemetry(
@@ -548,8 +548,13 @@ class HumanPacedCaptureWorker:
         cur_x, cur_y = target_1
         page.mouse.click(cur_x, cur_y)
 
-        # 2. Jittered human typing (55-120 ms/char, 200-350 ms pause at punctuation)
-        typing_sched = compute_jittered_typing_schedule(plan.filter_query, rng=rng)
+        # 2. Jittered human typing (55-120 ms/char, 200-350 ms pause at punctuation).
+        # Empty query (pack declared none) -> focus + click only, zero fabricated keystrokes.
+        typing_sched = (
+            compute_jittered_typing_schedule(plan.filter_query, rng=rng)
+            if (plan.filter_query or "").strip()
+            else []
+        )
         char_delays: list[int] = []
         for ch, delay_ms in typing_sched:
             page.keyboard.type(ch)

@@ -53,7 +53,19 @@ SfxKind = Literal["whoosh", "pop", "stamp", "tick", "click", "ding"]
 BGM_PRESET_LABELS_ZH: dict[BgmPresetId, str] = {
     "upbeat_funk_pluck": "轻快节奏",
     "corporate_intel_pulse": "商业情报",
+    "minimal_tech_pulse": "极简科技脉冲",
+    "calm_financial_piano": "沉稳钢琴氛围",
+    "crisp_business_groove": "干练商业律动",
     "none": "无配乐",
+}
+
+# Per-preset sidechain-ducked bed level under active speech (keeps narration dominant).
+BGM_DUCKED_BED_DB: dict[str, float] = {
+    "upbeat_funk_pluck": -19.5,
+    "corporate_intel_pulse": -19.5,
+    "minimal_tech_pulse": -19.0,
+    "calm_financial_piano": -20.5,
+    "crisp_business_groove": -19.5,
 }
 
 
@@ -227,6 +239,72 @@ def _add_note_rhodes(
         mix_buf[start_sample + i] += val * amp
 
 
+def _add_note_felt_piano(
+    mix_buf: array.array[float],
+    start_sample: int,
+    dur_sec: float,
+    freq_hz: float,
+    amp: float,
+    sr: int,
+) -> None:
+    """Soft felt-piano voice: mellow hammer attack, warm body, long gentle decay (zero metallic tine)."""
+    n_total = len(mix_buf)
+    if start_sample >= n_total:
+        return
+    n = min(int(dur_sec * sr), n_total - start_sample)
+    if n <= 16:
+        return
+    two_pi_sr = (2.0 * math.pi) / float(sr)
+    w1 = two_pi_sr * freq_hz
+    w2 = w1 * 2.0
+    w3 = w1 * 3.0
+    inv_sr = 1.0 / float(sr)
+    attack_n = max(1, int(0.022 * sr))
+    for i in range(n):
+        t = i * inv_sr
+        att = (i / float(attack_n)) if i < attack_n else 1.0
+        body = att * math.exp(-t * 1.45)
+        soft_hammer = att * math.exp(-t * 30.0)
+        val = (
+            0.74 * math.sin(w1 * i) * body
+            + 0.20 * math.sin(w2 * i) * (body * 0.62)
+            + 0.05 * math.sin(w3 * i) * (body * 0.34)
+            + 0.04 * math.sin(w1 * i + 0.6 * math.sin(w2 * i)) * soft_hammer
+        )
+        mix_buf[start_sample + i] += val * amp
+
+
+def _add_note_warm_pad(
+    mix_buf: array.array[float],
+    start_sample: int,
+    dur_sec: float,
+    freq_hz: float,
+    amp: float,
+    sr: int,
+) -> None:
+    """Warm bowed-cello / string pad bed: slow swell in, soft vibrato, slow release (no harsh buzz)."""
+    n_total = len(mix_buf)
+    if start_sample >= n_total:
+        return
+    n = min(int(dur_sec * sr), n_total - start_sample)
+    if n <= 16:
+        return
+    two_pi_sr = (2.0 * math.pi) / float(sr)
+    w1 = two_pi_sr * freq_hz
+    w2 = w1 * 2.0
+    inv_sr = 1.0 / float(sr)
+    attack_n = max(1, int(0.55 * sr))
+    release_n = max(1, int(0.85 * sr))
+    for i in range(n):
+        t = i * inv_sr
+        att = (i / float(attack_n)) if i < attack_n else 1.0
+        rel = ((n - i) / float(release_n)) if (n - i) < release_n else 1.0
+        vib = 1.0 + 0.0035 * math.sin(2.0 * math.pi * 4.6 * t)
+        env = att * rel * (0.85 + 0.15 * math.exp(-t * 0.8))
+        val = 0.88 * math.sin(w1 * vib * i) * env + 0.12 * math.sin(w2 * vib * i) * env
+        mix_buf[start_sample + i] += val * amp
+
+
 def _add_note_pluck_bass(
     mix_buf: array.array[float],
     start_sample: int,
@@ -323,34 +401,83 @@ def _add_drum_shaker_hat(
 def synthesize_commercial_bgm_wav(
     out_wav: Path,
     *,
-    preset: Literal["upbeat_funk_pluck", "corporate_intel_pulse"] = "upbeat_funk_pluck",
+    preset: BgmPresetId = "upbeat_funk_pluck",
     duration_sec: float = 8.0,
     sample_rate: int = TARGET_SAMPLE_RATE,
 ) -> Path:
-    """Synthesize a rich, copyright-free multi-track commercial groove BGM WAV (`48kHz Mono`)."""
+    """Synthesize a rich, copyright-free multi-track commercial groove BGM WAV (`48kHz Mono`).
+
+    Presets (per-vertical tone separation):
+      - `upbeat_funk_pluck` (116 BPM): warm Neo-Soul Rhodes + funky bass + shaker
+      - `corporate_intel_pulse` (122 BPM): crisp muted 8th-note pluck arpeggio
+      - `minimal_tech_pulse` (118 BPM): sparse cold minimal electronic pulse, no chord stabs
+      - `calm_financial_piano` (84 BPM): slow felt piano + warm cello-like pad, zero drums
+      - `crisp_business_groove` (112 BPM): tight modern business pluck stabs + pocket drums
+    """
+    if preset == "none":
+        raise ValueError("synthesize_commercial_bgm_wav does not synthesize preset 'none'")
     dur = max(1.5, min(90.0, float(duration_sec)))
-    bpm = 116.0 if preset == "upbeat_funk_pluck" else 122.0
+    bpm = {
+        "upbeat_funk_pluck": 116.0,
+        "corporate_intel_pulse": 122.0,
+        "minimal_tech_pulse": 118.0,
+        "calm_financial_piano": 84.0,
+        "crisp_business_groove": 112.0,
+    }.get(preset, 116.0)
     beat_sec = 60.0 / bpm
     bar_sec = beat_sec * 4.0
 
-    # Synthesize one seamless 4-bar musical loop (~8.2s) and tile with sample-accurate crossfades!
+    # Synthesize one seamless 4-bar musical loop and tile with sample-accurate crossfades.
     loop_bars = 4
     loop_dur = bar_sec * loop_bars
     tail_pad = 0.6
     synth_dur = min(dur + 0.25, loop_dur) if dur <= loop_dur else (loop_dur + tail_pad)
     n_synth = int(round(synth_dur * sample_rate))
     buf = array.array("d", [0.0] * n_synth)
-    rng = random.Random(20261231 if preset == "upbeat_funk_pluck" else 20270101)
+    preset_seeds = {
+        "upbeat_funk_pluck": 20261231,
+        "corporate_intel_pulse": 20270101,
+        "minimal_tech_pulse": 20270202,
+        "calm_financial_piano": 20270303,
+        "crisp_business_groove": 20270404,
+    }
+    rng = random.Random(preset_seeds.get(preset, 20261231))
 
     if preset == "upbeat_funk_pluck":
-        # Neo-Soul / Modern Creator Vlog Progression: Fmaj9 -> G6 -> Em7 -> Am9
         chords = [
-            (261.63, 329.63, 392.00, 440.00),  # Fmaj9 upper structure (C4-E4-G4-A4)
-            (293.66, 392.00, 493.88, 523.25),  # G6/add11 (D4-G4-B4-C5)
-            (246.94, 293.66, 392.00, 493.88),  # Em7 (B3-D4-G4-B4)
-            (261.63, 329.63, 392.00, 493.88),  # Am9 upper structure (C4-E4-G4-B4)
+            (261.63, 329.63, 392.00, 440.00),
+            (293.66, 392.00, 493.88, 523.25),
+            (246.94, 293.66, 392.00, 493.88),
+            (261.63, 329.63, 392.00, 493.88),
         ]
-        bass_roots = [87.31, 98.00, 82.41, 110.00]  # F2, G2, E2, A2
+        bass_roots = [87.31, 98.00, 82.41, 110.00]
+    elif preset == "minimal_tech_pulse":
+        # Cool Nordic minimal: Am9 -> Fmaj7 -> Cadd9 -> G6 (sparse, narrow register)
+        chords = [
+            (220.00, 261.63, 329.63, 392.00),
+            (174.61, 220.00, 261.63, 329.63),
+            (196.00, 261.63, 293.66, 392.00),
+            (196.00, 246.94, 293.66, 329.63),
+        ]
+        bass_roots = [55.00, 43.65, 65.41, 49.00]
+    elif preset == "calm_financial_piano":
+        # Warm restrained high-trust progression: Cmaj9 -> Am9 -> Fmaj7 -> G6
+        chords = [
+            (130.81, 196.00, 246.94, 329.63),
+            (110.00, 164.81, 196.00, 261.63),
+            (87.31, 130.81, 164.81, 220.00),
+            (98.00, 146.83, 196.00, 246.94),
+        ]
+        bass_roots = [65.41, 55.00, 43.65, 49.00]
+    elif preset == "crisp_business_groove":
+        # Bright confident commercial groove: Dmaj9 -> Bm7 -> Gmaj7 -> A6
+        chords = [
+            (146.83, 220.00, 277.18, 329.63),
+            (123.47, 185.00, 220.00, 293.66),
+            (98.00, 146.83, 185.00, 246.94),
+            (110.00, 164.81, 220.00, 277.18),
+        ]
+        bass_roots = [73.42, 61.74, 49.00, 55.00]
     else:
         # Clean Commercial Intelligence Arpeggio: Dm9 -> Bbmaj7 -> C6 -> Am7
         chords = [
@@ -359,7 +486,7 @@ def synthesize_commercial_bgm_wav(
             (261.63, 329.63, 392.00, 440.00),
             (220.00, 261.63, 329.63, 392.00),
         ]
-        bass_roots = [73.42, 58.27, 65.41, 55.00]  # D2, Bb1, C2, A1
+        bass_roots = [73.42, 58.27, 65.41, 55.00]
 
     for bar_idx in range(loop_bars + 1):
         bar_t0 = bar_idx * bar_sec
@@ -369,7 +496,6 @@ def synthesize_commercial_bgm_wav(
         bass_f = bass_roots[bar_idx % len(bass_roots)]
 
         if preset == "upbeat_funk_pluck":
-            # Syncopated Rhodes chord stabs: beat 0.0 (lush), beat 1.5 (off-beat stab), beat 2.75 (anticipation)
             for stab_beat, stab_dur, stab_amp in (
                 (0.0, beat_sec * 1.45, 0.20),
                 (1.5, beat_sec * 1.10, 0.16),
@@ -377,7 +503,6 @@ def synthesize_commercial_bgm_wav(
             ):
                 s_idx = int(round((bar_t0 + stab_beat * beat_sec) * sample_rate))
                 for n_i, f_hz in enumerate(chord):
-                    # Subtle 9ms human strum roll across chord fingers
                     _add_note_rhodes(
                         buf,
                         s_idx + int(n_i * 0.009 * sample_rate),
@@ -386,11 +511,8 @@ def synthesize_commercial_bgm_wav(
                         stab_amp,
                         sample_rate,
                     )
-            # Gentle top melody bell sparkle on beat 3.5
             top_s = int(round((bar_t0 + 3.5 * beat_sec) * sample_rate))
             _add_note_rhodes(buf, top_s, beat_sec * 0.7, chord[-1] * 2.0, 0.075, sample_rate)
-
-            # Funky pocket bassline: 0.0, 1.5, 2.0, 3.25 (octave pop)
             for b_off, b_dur, b_mult, b_amp in (
                 (0.0, beat_sec * 0.9, 1.0, 0.34),
                 (1.5, beat_sec * 0.45, 1.0, 0.25),
@@ -405,11 +527,10 @@ def synthesize_commercial_bgm_wav(
                     b_amp,
                     sample_rate,
                 )
-        else:
-            # Crisp 8th-note upward pluck arpeggio + driving eighth-note sub pulse
+
+        elif preset == "corporate_intel_pulse":
             for eighth in range(8):
-                t_e = bar_t0 + eighth * (beat_sec * 0.5)
-                s_e = int(round(t_e * sample_rate))
+                s_e = int(round((bar_t0 + eighth * (beat_sec * 0.5)) * sample_rate))
                 note_f = chord[eighth % len(chord)] * (2.0 if eighth in {3, 7} else 1.0)
                 _add_note_rhodes(buf, s_e, beat_sec * 0.55, note_f, 0.145, sample_rate)
                 if eighth % 2 == 0:
@@ -417,39 +538,110 @@ def synthesize_commercial_bgm_wav(
                 else:
                     _add_note_pluck_bass(buf, s_e, beat_sec * 0.38, bass_f * 2.0, 0.18, sample_rate)
 
-        # Drum groove per beat (0..3)
+        elif preset == "minimal_tech_pulse":
+            # Sparse 8th-note muted pulse + steady sub throb; zero lush chord stabs.
+            for eighth in range(8):
+                s_e = int(round((bar_t0 + eighth * (beat_sec * 0.5)) * sample_rate))
+                note_f = chord[eighth % len(chord)]
+                if eighth % 2 == 0:
+                    _add_note_rhodes(buf, s_e, beat_sec * 0.22, note_f, 0.105, sample_rate)
+                    _add_note_pluck_bass(buf, s_e, beat_sec * 0.30, bass_f, 0.28, sample_rate)
+                else:
+                    _add_note_rhodes(buf, s_e, beat_sec * 0.16, note_f * 2.0, 0.055, sample_rate)
+
+        elif preset == "calm_financial_piano":
+            # Slow felt-piano chords + warm sustained pad, zero percussion.
+            for half in range(2):
+                s_h = int(round((bar_t0 + half * (beat_sec * 2.0)) * sample_rate))
+                for n_i, f_hz in enumerate(chord):
+                    _add_note_felt_piano(
+                        buf,
+                        s_h + int(n_i * 0.020 * sample_rate),
+                        beat_sec * 2.6,
+                        f_hz,
+                        0.135,
+                        sample_rate,
+                    )
+                _add_note_warm_pad(buf, s_h, beat_sec * 3.4, chord[0] * 2.0, 0.085, sample_rate)
+                _add_note_warm_pad(buf, s_h, beat_sec * 3.4, chord[-1], 0.055, sample_rate)
+            _add_note_pluck_bass(
+                buf, int(round(bar_t0 * sample_rate)), bar_sec * 0.92, bass_f, 0.24, sample_rate
+            )
+
+        elif preset == "crisp_business_groove":
+            # Quarter-note pluck stabs + walking bass; tight, modern, zero funk swing.
+            for q in range(4):
+                s_q = int(round((bar_t0 + q * beat_sec) * sample_rate))
+                for n_i, f_hz in enumerate(chord):
+                    _add_note_rhodes(
+                        buf,
+                        s_q + int(n_i * 0.004 * sample_rate),
+                        beat_sec * 0.42,
+                        f_hz * 2.0,
+                        0.125,
+                        sample_rate,
+                    )
+                _add_note_pluck_bass(
+                    buf,
+                    s_q,
+                    beat_sec * 0.44,
+                    bass_f * (1.5 if q == 3 else 1.0),
+                    0.30,
+                    sample_rate,
+                )
+            _add_note_pluck_bass(
+                buf,
+                int(round((bar_t0 + 2.5 * beat_sec) * sample_rate)),
+                beat_sec * 0.40,
+                bass_f * 1.5,
+                0.20,
+                sample_rate,
+            )
+
+        # Drum groove per beat (0..3) — calm_financial_piano is intentionally percussion-free.
+        if preset == "calm_financial_piano":
+            continue
         for beat_i in range(4):
             bt = bar_t0 + beat_i * beat_sec
             if bt >= synth_dur:
                 break
             b_samp = int(round(bt * sample_rate))
-            if beat_i in {0, 2}:
-                _add_drum_kick(buf, b_samp, 0.38, sample_rate)
-                if preset == "upbeat_funk_pluck" and beat_i == 2:
-                    # Ghost kick on 2-and
-                    _add_drum_kick(
-                        buf,
-                        int(round((bt + 0.5 * beat_sec) * sample_rate)),
-                        0.19,
-                        sample_rate,
-                    )
+            if preset == "minimal_tech_pulse":
+                _add_drum_kick(buf, b_samp, 0.30 if beat_i in {0, 2} else 0.20, sample_rate)
+            elif preset == "crisp_business_groove":
+                if beat_i in {0, 2}:
+                    _add_drum_kick(buf, b_samp, 0.36, sample_rate)
+                else:
+                    _add_drum_rim_snare(buf, b_samp, 0.23, sample_rate, rng)
             else:
-                _add_drum_rim_snare(buf, b_samp, 0.25, sample_rate, rng)
+                if beat_i in {0, 2}:
+                    _add_drum_kick(buf, b_samp, 0.38, sample_rate)
+                    if preset == "upbeat_funk_pluck" and beat_i == 2:
+                        _add_drum_kick(
+                            buf,
+                            int(round((bt + 0.5 * beat_sec) * sample_rate)),
+                            0.19,
+                            sample_rate,
+                        )
+                else:
+                    _add_drum_rim_snare(buf, b_samp, 0.25, sample_rate, rng)
 
-            # 16th-note brushed shaker/hi-hat with subtle swing
-            for sub in range(4):
+            shaker_steps = range(4) if preset != "minimal_tech_pulse" else range(0, 4, 2)
+            for sub in shaker_steps:
                 swing = (0.04 * beat_sec) if (sub % 2 == 1 and preset == "upbeat_funk_pluck") else 0.0
                 ht = bt + sub * 0.25 * beat_sec + swing
                 if ht >= synth_dur:
                     continue
                 vel = (0.14, 0.06, 0.10, 0.07)[sub]
+                if preset == "minimal_tech_pulse":
+                    vel *= 0.45
                 _add_drum_shaker_hat(
                     buf,
                     int(round(ht * sample_rate)),
                     vel,
                     sample_rate,
                     rng,
-                    open_hat=(beat_i == 3 and sub == 2),
+                    open_hat=(beat_i == 3 and sub == 2 and preset != "minimal_tech_pulse"),
                 )
 
     # Tile seamlessly to exact requested `dur` samples with smooth loop-point overlap
@@ -620,13 +812,15 @@ def mix_voice_bgm_and_sfx_to_wav(
     target_duration_sec: float,
     bgm_preset: BgmPresetId = "upbeat_funk_pluck",
     sfx_cues: Sequence[SfxCue] = (),
-    bgm_ducked_bed_db: float = -19.5,
+    bgm_ducked_bed_db: float | None = None,
 ) -> AudioMixReport:
     """Mix mastered voiceover + sidechain-ducked BGM (`-18 ~ -22 dB` under speech) + frame-accurate SFX,
     then closed-loop master to `-14.0 ± 0.4 LUFS` & `True Peak <= -1.0 dBFS`."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise RuntimeError("FFmpeg binary is required for BGM sidechain ducking and broadcast mixdown")
+    if bgm_ducked_bed_db is None:
+        bgm_ducked_bed_db = BGM_DUCKED_BED_DB.get(str(bgm_preset), -19.5)
 
     voice_dur = 0.0
     if voice_wav_path is not None and voice_wav_path.is_file():

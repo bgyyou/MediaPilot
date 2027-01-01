@@ -128,6 +128,12 @@ def resolve_pack_motion_copy_slots(pack_manifest: Any | None) -> dict[str, Any]:
     pills_raw = raw_slots.get("doc_pills") or []
     steps = [str(x).strip() for x in steps_raw if str(x).strip()] if isinstance(steps_raw, list) else []
     pills = [str(x).strip() for x in pills_raw if str(x).strip()] if isinstance(pills_raw, list) else []
+    metrics_raw = raw_slots.get("doc_metrics") or []
+    doc_metrics = (
+        [str(x).strip() for x in metrics_raw if str(x).strip()]
+        if isinstance(metrics_raw, list)
+        else []
+    )
     return {
         "kicker": str(raw_slots.get("kicker_badge") or raw_slots.get("kicker") or "").strip(),
         "evidence_label": str(raw_slots.get("evidence_label") or "").strip(),
@@ -143,6 +149,10 @@ def resolve_pack_motion_copy_slots(pack_manifest: Any | None) -> dict[str, Any]:
         "doc_pills": pills,
         "cta": str(raw_slots.get("cta_footer") or "").strip(),
         "disclaimer_slot": disclaimer,
+        "step2_metric": str(raw_slots.get("step2_metric") or "").strip(),
+        "step2_suffix": str(raw_slots.get("step2_suffix") or "").strip(),
+        "doc_unit": str(raw_slots.get("doc_unit") or "").strip(),
+        "doc_metrics": doc_metrics,
     }
 
 
@@ -303,6 +313,20 @@ def locate_hyperframes_cli_command() -> list[str] | None:
     if npx_bin:
         return [npx_bin, "--yes", "hyperframes"]
     return None
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """Convert `#RRGGBB` to `rgba(r, g, b, alpha)` (falls back to the raw value on odd inputs)."""
+    raw = (hex_color or "").strip().lstrip("#")
+    if len(raw) != 6:
+        return hex_color
+    try:
+        r = int(raw[0:2], 16)
+        g = int(raw[2:4], 16)
+        b = int(raw[4:6], 16)
+    except ValueError:
+        return hex_color
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
 
 
 def resolve_editorial_backdrop_path(preferred_name: str | None = None) -> Path | None:
@@ -705,6 +729,13 @@ def resolve_beat_template_copy(
             steps.append(["STEP 01 · 关键动作", "STEP 02 · 核心指标", "VERDICT · 结论"][len(steps)])
         while len(pills) < 3:
             pills.append(["文件 ① · 原始记录", "文件 ② · 核对底稿", "文件 ③ · 结论确认"][len(pills)])
+        # Declarative, compliance-safe metric labels (zero hardcoded 100% / 100-80-20 placeholders).
+        step2_metric = slots.get("step2_metric") or "关键项"
+        step2_suffix = slots.get("step2_suffix") or "逐项核对"
+        doc_unit = slots.get("doc_unit") or ""
+        doc_metrics = list(slots.get("doc_metrics") or [])
+        while len(doc_metrics) < 3:
+            doc_metrics.append(["记录", "底稿", "结论"][len(doc_metrics)])
         old_display = _fmt_duration_mention(old_mention) if old_mention else "人工慢流程"
         new_display = _fmt_duration_mention(new_mention) if new_mention else "标准流程"
         speedup_badge = "效率跃升"
@@ -731,29 +762,31 @@ def resolve_beat_template_copy(
             step1_prefix="",
             step1_tag=steps[0].split("·")[-1].strip() if "·" in steps[0] else steps[0],
             step2_index=steps[1],
-            step2_prefix=steps[1].split("·")[-1].strip() if "·" in steps[1] else steps[1],
-            step2_num="100%",
-            step2_suffix="按条款核对",
+            # `step2_index` already prints the step label; keep the big line to metric + suffix only
+            # so locale copy never duplicates the step name or wraps mid-phrase.
+            step2_prefix="",
+            step2_num=step2_metric,
+            step2_suffix=step2_suffix,
             step3_index=steps[2],
             step3_prefix="",
             step3_tag=steps[2].split("·")[-1].strip() if "·" in steps[2] else steps[2],
             stamp_top=slots.get("kicker") or "标准流程拦截",
             stamp_main=slots.get("headline") or "按条款核对",
-            doc_unit="项",
+            doc_unit=doc_unit,
             doc_pill_1=pills[0],
             doc_code_1="文件一",
             doc_title_1=pills[0],
             doc_sub_1=ev_label,
-            doc_num_1="100",
+            doc_num_1=doc_metrics[0],
             doc_pill_2=pills[1],
             doc_code_2="文件二",
             doc_title_2=pills[1],
             doc_sub_2=ev_label,
-            doc_num_2="80",
+            doc_num_2=doc_metrics[1],
             doc_pill_3=pills[2],
             doc_code_3="文件三",
             doc_title_3=pills[2],
-            doc_num_3="20",
+            doc_num_3=doc_metrics[2],
         )
 
     is_foreign = _is_foreign_trade_theme(combined)
@@ -978,10 +1011,13 @@ def build_hyperframes_composition_html(
         pack_slot_css = (
             "\n      #pack-kicker-slot { position: absolute; top: 36px; left: 56px; z-index: 30; "
             "font-size: 22px; font-weight: 700; letter-spacing: 1px; color: var(--mp-ink); opacity: 0.82; }\n"
-            "      #pack-cta-slot { position: absolute; bottom: 96px; right: 56px; z-index: 30; "
+            "      #pack-cta-slot { position: absolute; bottom: 132px; right: 56px; z-index: 30; "
             "font-size: 20px; font-weight: 600; color: var(--mp-sub); }\n"
-            "      #pack-disclaimer-footer { position: absolute; bottom: 40px; left: 56px; right: 56px; "
-            "z-index: 30; font-size: 18px; line-height: 1.35; color: var(--mp-sub); opacity: 0.92; }\n"
+            "      /* The compliance disclaimer is burned globally by the stitcher export overlay "
+            "(frame 0..end, bottom 36px bar) so it survives on every beat incl. live stills; keep the "
+            "DOM node for auditability but hide the in-shot copy to avoid double rendering. */\n"
+            "      #pack-disclaimer-footer { display: none; position: absolute; bottom: 40px; left: 56px; "
+            "right: 56px; z-index: 30; font-size: 18px; line-height: 1.35; color: var(--mp-sub); opacity: 0.92; }\n"
         )
         parts: list[str] = []
         if ev_kicker:
@@ -1043,6 +1079,26 @@ def build_hyperframes_composition_html(
         stamp_t = round(min(2.75, dur * 0.56), 2)
         push_start = round(stamp_t + 0.28, 2)
         push_dur = round(max(0.5, dur - push_start), 2)
+        # Only animate an odometer countdown when the 3rd card metric is a signed integer (e.g. "-48");
+        # label-style metrics (e.g. "≠" / "结论") pop in statically instead of fabricating "-48".
+        _dm3_match = re.match(r"^([-\u2212]?)(\d+)$", beat_copy.doc_num_3.strip())
+        doc_unit_html = html.escape(beat_copy.doc_unit)
+        if _dm3_match:
+            diff_tween_js = (
+                "tl.fromTo(diffCounter, { v: 0 }, { v: "
+                + _dm3_match.group(2)
+                + ", duration: 0.68, ease: \"power3.out\", onUpdate: () => { if (diffEl) { "
+                "diffEl.innerHTML = "
+                + json.dumps("-" if _dm3_match.group(1) else "")
+                + " + String(Math.round(diffCounter.v)) + "
+                + json.dumps('<span class="doc-unit">' + doc_unit_html + "</span>")
+                + "; } } }, 1.76);"
+            )
+        else:
+            diff_tween_js = (
+                'tl.fromTo(diffEl, { scale: 0.82, opacity: 0.3 }, '
+                '{ scale: 1.0, opacity: 1, duration: 0.5, ease: "back.out(1.7)" }, 1.76);'
+            )
         midground_html = f"""
         <div id="collage-arena" class="collage-arena" data-layout-allow-overflow>
           <div id="doc-card-1" class="doc-card doc-factory">
@@ -1134,21 +1190,7 @@ def build_hyperframes_composition_html(
         tl.fromTo("#doc-card-2", {{ x: 780, y: 30, rotation: 14, opacity: 0 }}, {{ x: 0, y: 0, rotation: 1.6, opacity: 1, duration: 0.48, ease: "expo.out" }}, 1.10);
         tl.fromTo("#doc-card-3", {{ y: 520, scale: 0.84, rotation: -8, opacity: 0 }}, {{ y: 0, scale: 1.0, rotation: -0.6, opacity: 1, duration: 0.48, ease: "back.out(1.4)" }}, 1.64);
 
-        tl.fromTo(
-          diffCounter,
-          {{ v: 0 }},
-          {{
-            v: 48,
-            duration: 0.68,
-            ease: "power3.out",
-            onUpdate: () => {{
-              if (diffEl) {{
-                diffEl.innerHTML = "-" + String(Math.round(diffCounter.v)) + '<span class="doc-unit">{html.escape(beat_copy.doc_unit)}</span>';
-              }}
-            }},
-          }},
-          1.76
-        );
+        {diff_tween_js}
 
         // Vermilion audit stamp SLAM + radiating ink burst + 4-step camera impact shake
         tl.fromTo("#vermilion-stamp", {{ scale: 2.85, rotation: -24, opacity: 0 }}, {{ scale: 1.0, rotation: -8, opacity: 1, duration: 0.24, ease: "power4.in" }}, {stamp_t});
@@ -1327,9 +1369,31 @@ def build_hyperframes_composition_html(
           </div>
         </div>
         """
+        zero_start = round(t2 + 0.08, 2)
+        _pct_match = re.match(r"^(\d{1,3})\s*%$", beat_copy.step2_num.strip())
+        if _pct_match:
+            roi_counter_js = (
+                "const roiState = { pct: 0 };\n"
+                '        const roiEl = document.getElementById("roi-pct-num");\n'
+                '        tl.fromTo(roiState, { pct: 12 }, { pct: '
+                + _pct_match.group(1)
+                + ', duration: 0.55, ease: "power3.out", '
+                'onUpdate: () => { if (roiEl) roiEl.textContent = String(Math.round(roiState.pct)) + "%"; } }, '
+                + str(zero_start)
+                + ");"
+            )
+        else:
+            # Label-style metric (e.g. "3 项核心条款" / "回归门禁"): pop the pill in without
+            # fabricating a numeric percentage (no JS-driven 100% overwrite).
+            roi_counter_js = (
+                'const roiEl = document.getElementById("roi-pct-num");\n'
+                '        tl.fromTo(roiEl, { scale: 0.62, opacity: 0.15 }, '
+                '{ scale: 1.0, opacity: 1, duration: 0.42, ease: "back.out(1.8)" }, '
+                + str(zero_start)
+                + ");"
+            )
         template_js = f"""
-        const roiState = {{ pct: 0 }};
-        const roiEl = document.getElementById("roi-pct-num");
+        {roi_counter_js}
         const scrib = document.getElementById("verdict-scribble");
         const scribLen = scrib && scrib.getTotalLength ? scrib.getTotalLength() : 640;
         if (scrib) {{
@@ -1363,19 +1427,6 @@ def build_hyperframes_composition_html(
         // 3 distinct motion axes on shared rhythmic beat grid (`kinetic-beat-slam`)
         tl.fromTo("#k-card-1", {{ scale: 1.48, y: -45, opacity: 0 }}, {{ scale: 1.0, y: 0, opacity: 1, duration: 0.42, ease: "power4.out" }}, 0.14);
         tl.fromTo("#k-card-2", {{ x: 760, rotation: 6, opacity: 0 }}, {{ x: 0, rotation: -1.0, opacity: 1, duration: 0.45, ease: "expo.out" }}, {t2});
-        tl.fromTo(
-          roiState,
-          {{ pct: 12 }},
-          {{
-            pct: 100,
-            duration: 0.55,
-            ease: "power3.out",
-            onUpdate: () => {{
-              if (roiEl) roiEl.textContent = String(Math.round(roiState.pct)) + "%";
-            }},
-          }},
-          {round(t2 + 0.08, 2)}
-        );
         tl.fromTo("#k-card-3", {{ y: 480, scale: 0.85, rotation: -4, opacity: 0 }}, {{ y: 0, scale: 1.0, rotation: 0.8, opacity: 1, duration: 0.48, ease: "circ.out" }}, {t3});
         if (scrib) {{
           tl.fromTo(scrib, {{ strokeDashoffset: scribLen }}, {{ strokeDashoffset: 0, duration: 0.52, ease: "power2.out" }}, {scribble_t});
@@ -1397,6 +1448,10 @@ def build_hyperframes_composition_html(
     )
     root_bg_css = theme.backdrop_css or theme.canvas_bg
     plate_opacity = "0.96" if theme.is_bright else "0.52"
+
+    # Bright themes keep the opaque fluorescent marker bar behind dark ink; dark_cinema flips to a
+    # translucent marker wash so near-white headline ink stays legible on top of the yellow accent.
+    hl_bar_bg = theme.marker_yellow if theme.is_bright else _hex_to_rgba(theme.marker_yellow, 0.30)
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -1550,7 +1605,7 @@ def build_hyperframes_composition_html(
         right: -8px;
         bottom: 4px;
         height: 28px;
-        background: var(--mp-yellow);
+        background: {hl_bar_bg};
         transform: scaleX(0) skewX(-6deg);
         transform-origin: left center;
         z-index: 0;
@@ -2005,7 +2060,8 @@ def build_hyperframes_composition_html(
         color: #FFFFFF;
         box-shadow: 0 4px 0 #141413;
       }}
-    </style>{pack_slot_css}
+      {pack_slot_css}
+    </style>
   </head>
   <body>
     <div
@@ -2360,6 +2416,21 @@ class HyperFramesMotionEngine:
             return ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
 
         dark_names = ("slate-01-warehouse.webp", "slate-02-swatch.webp", "slate-03-dispatch.webp")
+        manifest = getattr(spec, "pack_manifest", None)
+        if manifest is not None:
+            # Pack-scoped dark backdrops: use an exact editorial asset when declared; otherwise
+            # render pure theme CSS dark gradient (`None`) so a foreign-industry plate never leaks in.
+            editorial_dir = PROJECT_ROOT / "frontend" / "public" / "editorial"
+            preferred = [
+                str(x).strip()
+                for x in (getattr(manifest, "preferred_plate_ids", None) or [])
+                if str(x).strip()
+            ]
+            for name in preferred:
+                cand = editorial_dir / name
+                if cand.is_file():
+                    return cand
+            return None
         return resolve_editorial_backdrop_path(
             dark_names[(max(1, spec.scene_index) - 1) % len(dark_names)]
         )

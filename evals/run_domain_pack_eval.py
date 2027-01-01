@@ -145,8 +145,8 @@ def _gate_g1(pack_ids: list[str], mgr: DomainPackManager, store: ParentStore) ->
             blockers.append("voice_profile_invalid_jargon_policy")
         vprof = manifest.visual_profile or {}
         default_theme = str(vprof.get("default_theme_id") or "")
-        if default_theme not in BRIGHT_THEME_IDS:
-            blockers.append(f"default_theme_not_bright:{default_theme}")
+        if default_theme not in {"editorial_bright_magazine", "clean_white_infographic", "dark_cinema"}:
+            blockers.append(f"default_theme_invalid:{default_theme}")
         if default_theme not in (vprof.get("allowed_theme_ids") or []):
             blockers.append("default_theme_not_in_allowed")
         if not (vprof.get("preferred_plate_ids") or []):
@@ -601,7 +601,7 @@ def _build_pack_episode(
         title=manifest.default_seed_topic[:60],
         slate_label=f"Domain Pack v2 · {manifest.short_label or manifest.display_name}",
         visual_theme=manifest.default_theme_id,  # type: ignore[arg-type]
-        bgm_preset="upbeat_funk_pluck",
+        bgm_preset=manifest.bgm_preset(),  # type: ignore[arg-type]
         pace_preset="punchy_1.2x",
         beats=beats,
         disclaimer_footer=manifest.disclaimer_footer if manifest.requires_disclaimer else "",
@@ -649,7 +649,7 @@ def _gate_g6(
                 source_kind=beat.source_kind,
                 template_id=beat.visual_template_id,  # type: ignore[arg-type]
                 visual_theme=manifest.default_theme_id,  # type: ignore[arg-type]
-                bgm_preset="upbeat_funk_pluck",
+                bgm_preset=manifest.bgm_preset(),  # type: ignore[arg-type]
                 visual_directive=beat.visual_directive,
                 target_duration_sec=beat.duration_sec,
                 audio_wav_sha256=beat.audio_sha256,
@@ -699,6 +699,7 @@ def _gate_g6(
         metrics = probe_mp4_stream_metrics(mp4_path, inspect_black_and_motion=True)
         critic_report = body.get("critic_report") or {}
         pointer = body.get("critic_pointer") or ""
+        is_bright_theme = manifest.default_theme_id in BRIGHT_THEME_IDS
         checks = {
             "width_1080": metrics.width == 1080,
             "height_1920": metrics.height == 1920,
@@ -706,7 +707,11 @@ def _gate_g6(
             "codec_h264": metrics.codec_name == "h264",
             "pix_fmt_yuv420p": metrics.pix_fmt == "yuv420p",
             "black_frames_zero": metrics.black_frame_segments == 0,
-            "mean_luma_ge_145": metrics.mean_luma >= 145.0,
+            "mean_luma_theme_ok": (
+                metrics.mean_luma >= 145.0
+                if is_bright_theme
+                else (12.0 <= metrics.mean_luma <= 135.0)
+            ),
             "lufs_within_tolerance": (-14.5 <= float(art["lufs"]) <= -13.5),
             "true_peak_le_minus1": float(art["true_peak_dbfs"]) <= -1.0,
             "critic_pass": bool(critic_report.get("verdict") == "pass" or body.get("critic_verdict") == "pass"),

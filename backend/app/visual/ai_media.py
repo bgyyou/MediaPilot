@@ -91,6 +91,46 @@ _PAUSE_CLEAN_RE = re.compile(
 )
 
 
+WANX_BASE_NEGATIVE_PROMPT = (
+    "text, watermark, logo, letters, numbers, lowres, blurry, deformed, cartoon, illustration"
+)
+
+
+def compose_wanx_negative_prompt(pack_manifest: Any | None) -> str:
+    """Compose the mandatory DashScope Wanx `negative_prompt` (pack extra + universal base)."""
+    extra = ""
+    if pack_manifest is not None:
+        extra = str(resolve_pack_real_scene_style(pack_manifest).get("negative_prompt_extra") or "").strip()
+    seen: set[str] = set()
+    tokens: list[str] = []
+    for part in (extra, WANX_BASE_NEGATIVE_PROMPT):
+        for raw_tok in part.split(","):
+            tok = raw_tok.strip()
+            if tok and tok.lower() not in seen:
+                seen.add(tok.lower())
+                tokens.append(tok)
+    return ", ".join(tokens)
+
+
+def build_wanx_request_payload(
+    model: str,
+    prompt: str,
+    negative_prompt: str = "",
+    *,
+    size: str = "720*1280",
+) -> dict[str, Any]:
+    """Build the DashScope Wanx T2I synthesis payload, always forwarding `negative_prompt`."""
+    image_input: dict[str, Any] = {"prompt": prompt}
+    neg = (negative_prompt or "").strip()
+    if neg:
+        image_input["negative_prompt"] = neg
+    return {
+        "model": model,
+        "input": image_input,
+        "parameters": {"size": size, "n": 1, "prompt_extend": False},
+    }
+
+
 @dataclass
 class AIMediaOutcome:
     provider_used: str
@@ -105,6 +145,7 @@ class AIMediaOutcome:
     provider: str = "offline_fallback"
     model: str = ""
     prompt_summary: str = ""
+    negative_prompt_summary: str = ""
     fallback_used: bool = True
     scene_template: str = ""
 
@@ -655,6 +696,7 @@ class GeminiImageStillEngine:
         prompt: str,
         *,
         size: str = "720*1280",
+        negative_prompt: str = "",
     ) -> tuple[bytes, str, str]:
         cred = self._resolve_dashscope_key()
         if not cred:
@@ -675,11 +717,9 @@ class GeminiImageStillEngine:
                     resp = client.post(
                         synth_url,
                         headers=headers,
-                        json={
-                            "model": model,
-                            "input": {"prompt": prompt},
-                            "parameters": {"size": size, "n": 1, "prompt_extend": False},
-                        },
+                        json=build_wanx_request_payload(
+                            model, prompt, negative_prompt, size=size
+                        ),
                     )
                 except Exception as exc:
                     last_err = f"{model}:{type(exc).__name__}"
@@ -891,11 +931,14 @@ class GeminiImageStillEngine:
                 if pack_scene_key:
                     scene_template_key = pack_scene_key
 
+        wanx_negative_prompt = compose_wanx_negative_prompt(pack_manifest)
         if use_live:
             # 1. Priority: Alibaba Cloud DashScope Wanx (Beijing endpoint)
             if self._resolve_dashscope_key():
                 try:
-                    img_bytes, ext, model_used = self._generate_still_via_dashscope_wanx(prompt)
+                    img_bytes, ext, model_used = self._generate_still_via_dashscope_wanx(
+                        prompt, negative_prompt=wanx_negative_prompt
+                    )
                     tmp_img = self.scratch_dir / f"wanx-still-{int(time.time() * 1000)}{ext}"
                     try:
                         tmp_img.write_bytes(img_bytes)
@@ -923,6 +966,7 @@ class GeminiImageStillEngine:
                         provider="dashscope_wanx",
                         model=model_used,
                         prompt_summary=_summarize_prompt(spoken_text, visual_directive, model_used),
+                        negative_prompt_summary=wanx_negative_prompt,
                         fallback_used=False,
                         scene_template=scene_template_key,
                     )
@@ -985,15 +1029,21 @@ class GeminiImageStillEngine:
             prov_name = "bright_editorial_plate+ffmpeg_ken_burns"
             provider_id = "offline_editorial_plate"
         else:
-            fallback_names = (
-                "slate-01-warehouse.webp",
-                "slate-02-swatch.webp",
-                "slate-03-dispatch.webp",
-            )
-            chosen_plate = resolve_editorial_backdrop_path(
-                preferred_plate_override
-                or fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
-            )
+            chosen_plate = None
+            editorial_dir = self.settings.project_root / "frontend" / "public" / "editorial"
+            if preferred_plate_override:
+                exact = editorial_dir / preferred_plate_override
+                if exact.is_file():
+                    chosen_plate = exact
+            if chosen_plate is None:
+                fallback_names = (
+                    "slate-02-swatch.webp",
+                    "slate-03-dispatch.webp",
+                    "slate-01-warehouse.webp",
+                )
+                chosen_plate = resolve_editorial_backdrop_path(
+                    fallback_names[(max(1, scene_index) - 1) % len(fallback_names)]
+                )
             prov_name = "editorial_plate_fallback+ffmpeg_ken_burns"
             provider_id = "offline_editorial_plate"
 

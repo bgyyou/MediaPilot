@@ -168,6 +168,47 @@ class DomainPackManifest(BaseModel):
     def rewrite_mode(self) -> str:
         return str(self.voice_profile.get("rewrite_mode") or "").strip()
 
+    def bgm_preset(self) -> str:
+        """Declarative per-vertical BGM preset id (falls back to the legacy brand-safe default)."""
+        raw = str(self.voice_profile.get("bgm_preset") or "").strip()
+        valid = {
+            "upbeat_funk_pluck",
+            "corporate_intel_pulse",
+            "minimal_tech_pulse",
+            "calm_financial_piano",
+            "crisp_business_groove",
+            "none",
+        }
+        return raw if raw in valid else "upbeat_funk_pluck"
+
+    def capture_search_query(self) -> str:
+        """Declarative on-screen capture typing query for this vertical's live demo ledger."""
+        return str(self.visual_profile.get("capture_search_query") or "").strip()
+
+    def capture_anomaly_ref(self) -> str:
+        """Declarative anomaly-row reference the capture typing query MUST mention."""
+        return str(self.visual_profile.get("capture_anomaly_ref") or "").strip()
+
+    def validate_capture_search_query(self, query: str) -> list[str]:
+        """Return contract violations for a capture typing query (empty list means valid).
+
+        Generic rule (zero pack-id branches): the typed query must be non-empty and must
+        reference the pack-declared anomaly row ref, so a foreign ledger id (e.g. another
+        vertical's `402`) can never be typed into this vertical's live demo page.
+        """
+        q = (query or "").strip()
+        issues: list[str] = []
+        if not q:
+            issues.append("capture_query_empty")
+            return issues
+        ref = self.capture_anomaly_ref()
+        if ref and ref.lower() not in q.lower():
+            issues.append(f"capture_query_missing_anomaly_ref:{ref}")
+        return issues
+
+    def capture_query_ok(self, query: str) -> bool:
+        return not self.validate_capture_search_query(query)
+
     def allowed_domain_terms(self) -> list[str]:
         raw = self.voice_profile.get("allowed_domain_terms") or []
         return [str(t).strip() for t in raw if str(t).strip()]
@@ -241,6 +282,7 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "pause_reveal_ms": 900,
                 "voice_profile_id": "boss_plain_cn",
                 "bgm_mood": "upbeat_warm_pluck",
+                "bgm_preset": "upbeat_funk_pluck",
             },
             visual_profile={
                 "default_theme_id": "editorial_bright_magazine",
@@ -256,6 +298,8 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "hyperframes_motion",
                     "ai_image_still",
                 ],
+                "capture_search_query": "402 差额核验",
+                "capture_anomaly_ref": "402",
             },
             real_scene_style={
                 "prompt_prefix": "Bright sunlit Chinese manufacturing office and logistics ledger desk, clean commercial editorial photography, zero readable numbers or logos",
@@ -278,6 +322,10 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "new_card_label": "现在 · 装柜前自动标红",
                 "step_labels": ["STEP 01 · 单据拉齐", "STEP 02 · 差异标红", "VERDICT · 人工终审"],
                 "doc_pills": ["单据 ① · 工厂装箱单", "单据 ② · 货代水单", "单据 ③ · 出库回执"],
+                "step2_metric": "差额标红",
+                "step2_suffix": "交主管拍板",
+                "doc_unit": "箱",
+                "doc_metrics": ["620", "572", "-48"],
                 "cta_footer": "对照自家单据核验",
                 "disclaimer_footer": "",
             },
@@ -340,14 +388,13 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "pause_reveal_ms": 750,
                 "voice_profile_id": "fde_calm_review_cn",
                 "bgm_mood": "minimal_tech_pulse",
+                "bgm_preset": "minimal_tech_pulse",
             },
             visual_profile={
                 "default_theme_id": "clean_white_infographic",
                 "allowed_theme_ids": ["clean_white_infographic", "editorial_bright_magazine"],
                 "preferred_plate_ids": [
                     "bright_whiteboard_analytics_grid",
-                    "bright_daylight_ledger_desk",
-                    "bright_factory_packaging_daylight",
                 ],
                 "primary_visual_mix": [
                     "hyperframes_motion",
@@ -355,16 +402,18 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "computer_use_capture",
                     "ai_image_still",
                 ],
+                "capture_search_query": "PO-903 错额核验",
+                "capture_anomaly_ref": "PO-903",
             },
             real_scene_style={
-                "prompt_prefix": "Bright modern enterprise AI product team whiteboard room, clean glass desk, crisp editorial photography, zero readable numbers or logos",
-                "negative_prompt_extra": "factory floor, shipping containers, warehouse cartons, insurance policy binder, gold coins",
+                "prompt_prefix": "Bright modern enterprise AI product studio, matte white walls, frosted glass partition, brushed aluminum desk surface, cool crisp editorial photography, zero readable numbers, zero logos",
+                "negative_prompt_extra": "cardboard boxes, shipping cartons, parcels, gold coins, piles of cash, warehouse pallets, factory floor, insurance policy binder, text, watermark, logo, letters, numbers",
                 "camera_lens": "50mm prime editorial",
                 "lighting_mood": "cool clean daylight",
                 "scene_templates": {
-                    "opening_tension": "Bright minimalist engineering whiteboard with abstract architecture boxes and sticky notes, blurred unreadable",
-                    "eval_gate": "Clean sunlit product review desk with laptop showing abstract blue evaluation dashboard charts",
-                    "delivery_verdict": "Modern bright tech studio meeting room with two product managers reviewing a clean binder",
+                    "opening_tension": "Bright minimalist matte-white engineering whiteboard wall with abstract pale-blue wireframe diagrams and pastel sticky notes, clean aluminum marker tray, blurred unreadable",
+                    "eval_gate": "Clean sunlit product review desk with open laptop showing abstract blue evaluation dashboard charts, matte ceramic mug and aluminum desk lamp",
+                    "delivery_verdict": "Modern bright tech studio meeting room with two product managers reviewing a thin clean printed binder on a bare white table",
                 },
                 "capture_demo_urls": [],
             },
@@ -385,6 +434,10 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "文件 ② · 黄金回归评测集",
                     "文件 ③ · 端到端 P95 延迟报告",
                 ],
+                "step2_metric": "回归门禁",
+                "step2_suffix": "错一题就拦",
+                "doc_unit": "",
+                "doc_metrics": ["清单", "评测集", "门禁"],
                 "cta_footer": "按真实交付边界做架构",
                 "disclaimer_footer": "",
             },
@@ -450,13 +503,13 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "pause_reveal_ms": 850,
                 "voice_profile_id": "steady_advisory_cn",
                 "bgm_mood": "minimal_editorial_piano",
+                "bgm_preset": "calm_financial_piano",
             },
             visual_profile={
-                "default_theme_id": "clean_white_infographic",
-                "allowed_theme_ids": ["clean_white_infographic", "editorial_bright_magazine"],
+                "default_theme_id": "dark_cinema",
+                "allowed_theme_ids": ["dark_cinema", "clean_white_infographic"],
                 "preferred_plate_ids": [
-                    "bright_whiteboard_analytics_grid",
-                    "bright_daylight_ledger_desk",
+                    "dark_cinema_gradient",
                 ],
                 "primary_visual_mix": [
                     "hyperframes_motion",
@@ -466,14 +519,14 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 ],
             },
             real_scene_style={
-                "prompt_prefix": "Bright sunlit Hong Kong Central private wealth advisory lounge, clean glass desk, understated editorial photography, zero readable numbers or logos",
-                "negative_prompt_extra": "factory floor, shipping containers, warehouse cartons, neon casino, gold coins, cash stacks",
+                "prompt_prefix": "Moody luxury Hong Kong Central private wealth advisory salon at dusk, dark charcoal walls, warm brass table lamp, deep espresso leather, understated cinematic editorial photography, zero readable numbers, zero logos",
+                "negative_prompt_extra": "cardboard boxes, shipping cartons, parcels, gold coins, piles of cash, cash stacks, warehouse pallets, factory floor, neon casino, text, watermark, logo, letters, numbers",
                 "camera_lens": "50mm prime editorial",
-                "lighting_mood": "soft natural daylight",
+                "lighting_mood": "warm low-key tungsten and dusk harbour light",
                 "scene_templates": {
-                    "opening_tension": "Bright minimalist financial consultation table with closed policy binder beside Victoria Harbour daylight window",
-                    "clause_review": "Two advisors reviewing neutral binder charts in sunlit modern meeting room, blurred unreadable graphics",
-                    "family_verdict": "Calm sunlit study desk with neat folder and ceramic tea cup, clean bright editorial tone",
+                    "opening_tension": "Dark walnut advisory table in a dim luxury Hong Kong harbour-view salon at dusk, closed black leather policy binder and brass desk lamp, cinematic chiaroscuro",
+                    "clause_review": "Two licensed advisors reviewing neutral printed binder pages under warm low-key brass lighting in a dark charcoal meeting room, blurred unreadable graphics, cinematic editorial",
+                    "family_verdict": "Calm dark-charcoal study desk at night with neat black folder, ceramic tea cup and warm brass lamp glow, high-net-worth cinematic editorial tone",
                 },
                 "capture_demo_urls": [],
             },
@@ -494,6 +547,10 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "文件 ② · 保司官方实现率披露",
                     "文件 ③ · 冷静期与退保条款",
                 ],
+                "step2_metric": "3 项核心条款",
+                "step2_suffix": "按官方披露口径",
+                "doc_unit": "",
+                "doc_metrics": ["保证", "非保证", "≠"],
                 "cta_footer": "按家庭现金流结构理性评估",
                 "disclaimer_footer": "过往分红实现率不代表未来表现，非保证红利存在波动风险",
             },
@@ -566,10 +623,11 @@ def _seed_manifests() -> list[DomainPackManifest]:
                 "pause_reveal_ms": 700,
                 "voice_profile_id": "sharp_ops_cn",
                 "bgm_mood": "crisp_modern_beat",
+                "bgm_preset": "crisp_business_groove",
             },
             visual_profile={
-                "default_theme_id": "editorial_bright_magazine",
-                "allowed_theme_ids": ["editorial_bright_magazine", "clean_white_infographic"],
+                "default_theme_id": "clean_white_infographic",
+                "allowed_theme_ids": ["clean_white_infographic", "editorial_bright_magazine"],
                 "preferred_plate_ids": [
                     "bright_sunny_container_dock",
                     "bright_daylight_ledger_desk",
@@ -581,10 +639,12 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "ai_image_still",
                     "hyperframes_motion",
                 ],
+                "capture_search_query": "FBA-06 超重核验",
+                "capture_anomaly_ref": "FBA-06",
             },
             real_scene_style={
                 "prompt_prefix": "Bright sunlit North American overseas warehouse fulfillment bay and cross-border ops desk, clean commercial editorial photography, zero readable numbers or logos",
-                "negative_prompt_extra": "insurance policy, private wealth lounge, factory CNC workshop, wholesale market stall, gold coins",
+                "negative_prompt_extra": "insurance policy, private wealth lounge, factory CNC workshop, wholesale market stall, gold coins, piles of cash, text, watermark",
                 "camera_lens": "35mm editorial documentary lens",
                 "lighting_mood": "crisp morning daylight",
                 "scene_templates": {
@@ -611,6 +671,10 @@ def _seed_manifests() -> list[DomainPackManifest]:
                     "文件 ② · 海外仓入库签收单",
                     "文件 ③ · 尾程分区超重账单",
                 ],
+                "step2_metric": "净利红线",
+                "step2_suffix": "三段成本摊开",
+                "doc_unit": "",
+                "doc_metrics": ["头程", "仓储", "尾程"],
                 "cta_footer": "按真实成本核算净利红线",
                 "disclaimer_footer": "",
             },
@@ -671,7 +735,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
                 "珠三角一家做专线拼箱的货代团队，每周发走三十多条高柜，工厂手写装箱单、拖车行回执、目的港海外仓入库单各用各的表格，连箱规字段名都对不上，群里业务员还经常在封柜前半小时口头改两箱尾数。"
                 "上个月光是一个材积泡比和港杂附加费漏填，一票货就少收了一万四千块；老板把过去半年的旧账翻出来一盘点，半年漏收的报关改单费、超期堆存费和短装差额加起来，足足能全款买辆商务车。"
                 "我们驻场没让他们推翻老财务系统，直接搭了一套多单据预核对工作流：跟单员装柜前把杂乱水单、聊天改数截图和出库表格一股脑拖进台面，"
-                "三分钟自动拉齐柜号、实装箱数、毛重材积和港杂明细，凡是差额超过五十块的异常行全部用朱砂红标出来，交给财务主管签字拍板再放行。"
+                "三分钟自动拉齐柜号、实装箱数、毛重材积和港杂明细，凡是单行箱数差额超过十箱的异常行全部用朱砂红标出来，交给财务主管签字拍板再放行。"
                 "以前两个人熬到凌晨一点拿荧光笔划两天，现在封柜前喝杯功夫茶的工夫就把窟窿堵死了。老板算账最实在：工具本身不贵，贵的是辛苦赚来的毛利天天从表格缝里偷偷漏走。"
             ),
             tags=["外贸货代", "装柜对账", "单据核验", "利润防漏"],
@@ -1001,7 +1065,7 @@ def _seed_documents() -> list[ParentIngestRequest]:
                 "【产品范围】面向外贸工厂、专线货代与多门店供应链，接入装箱单表格、报关草单 PDF、货代水单图片及聊天改数截图，"
                 "自动对齐柜号、品名、箱数、毛重、材积与港杂费字段，生成一页式差异复核台账。\n"
                 "【已验证真实交付指标】单票多单据初核时间从人工平均 40 分钟缩短至 3 分钟以内；"
-                "金额差异超过 50 元或箱数不一致项自动高亮标红；历史驻场抽样漏检率显著下降，最终放行由人工财务或单证主管签字确认。\n"
+                "单行箱数差额超过 10 箱或金额异常项自动高亮标红；历史驻场抽样漏检率显著下降，最终放行由人工财务或单证主管签字确认。\n"
                 "【严禁夸大的能力硬边界】1. 严禁承诺『100% 零差错跳过人工终审复核』或『彻底裁掉财务单证团队』；"
                 "2. 极端手写潦草或污损印章单据仍会转入人工待核队列；"
                 "3. 不替代注册会计师法定审计与海关正式申报法律责任；4. 严禁承诺保底增加外贸订单量。"
