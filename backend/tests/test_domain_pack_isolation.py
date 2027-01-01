@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from app.compliance.plain_rewriter import (
@@ -531,3 +532,194 @@ def test_g7_synthetic_fifth_pack_zero_engine_change_pipeline(tmp_path: Path) -> 
     )
     assert rep.verdict == "pass"
     assert len(ptr.encode("utf-8")) < CRITIC_POINTER_MAX_BYTES
+
+
+# ============================================================================
+# Regression gates for the 3 live-render bugs found by the 4-vertical live run
+# ============================================================================
+_ALL_HYPERFRAMES_TEMPLATES = (
+    "bright_paper_collage_slam",
+    "bright_bar_race_vs_split",
+    "bright_roi_kinetic_punch",
+)
+
+
+def _visible_body_text(html_doc: str) -> str:
+    """Strip <style>/<script>/tags so assertions only see user-visible on-screen copy."""
+    text = re.sub(r"<style[^>]*>.*?</style>", " ", html_doc, flags=re.S | re.I)
+    text = re.sub(r"<script[^>]*>.*?</script>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _pack_hyperframes_docs(manifest, *, spoken_text: str) -> list[tuple[str, str]]:
+    from app.visual.hyperframes_engine import HyperFramesBeatSpec
+
+    docs: list[tuple[str, str]] = []
+    for tpl in _ALL_HYPERFRAMES_TEMPLATES:
+        spec = HyperFramesBeatSpec(
+            beat_id=f"reg-{manifest.pack_id}-{tpl[:10]}",
+            scene_index=1,
+            duration_sec=5.6,
+            headline="核验标题",
+            sub_caption="副标题",
+            spoken_text=spoken_text,
+            source_evidence="脱敏核验台账",
+            template_id=tpl,
+            theme_id=manifest.default_theme_id,
+            pack_manifest=manifest,
+        )
+        docs.append(
+            (
+                tpl,
+                build_hyperframes_composition_html(
+                    spec, has_local_backdrop=True, pack_manifest=manifest
+                ),
+            )
+        )
+    return docs
+
+
+def test_regression_bug1_pack_css_stays_inside_style_and_never_leaks_to_body(tmp_path: Path) -> None:
+    """Bug ①: `{pack_slot_css}` must live INSIDE <style>, never after `</style>` as visible text."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    for pid in DOMAIN_PACK_ORDER:
+        manifest = mgr.get_pack(pid)
+        for tpl, doc in _pack_hyperframes_docs(
+            manifest, spoken_text="演示表上的非保证终期红利会随投资表现波动。"
+        ):
+            head_after_style = doc.split("</style>", 1)[1].split("</head>", 1)[0]
+            assert head_after_style.strip() == "", f"{pid}/{tpl} leaked CSS after </style>"
+
+            style_block = doc.split("</style>", 1)[0]
+            assert "#pack-kicker-slot" in style_block, f"{pid}/{tpl} pack CSS missing from <style>"
+            assert "#pack-disclaimer-footer" in style_block
+
+            marker = doc.split("<body>", 1)[1].split("<script>", 1)[0]
+            visible = _visible_body_text(doc)
+            for leak_token in ("position: absolute", "z-index:", "#pack-kicker-slot", "font-size: 22px"):
+                assert leak_token not in visible, f"{pid}/{tpl} raw CSS token visible: {leak_token}"
+                assert leak_token not in marker
+
+            assert 'id="pack-disclaimer-footer"' in doc or not manifest.requires_disclaimer
+            if manifest.requires_disclaimer:
+                assert manifest.disclaimer_footer in visible
+
+
+def test_regression_bug2_cross_border_demo_page_matches_capture_worker_contract() -> None:
+    """Bug ②: `cross_border_fba_ledger.html` must expose every selector the capture choreography drives."""
+    page_path = (
+        REPO_ROOT / "backend" / "app" / "visual" / "demo_pages" / "cross_border_fba_ledger.html"
+    )
+    assert page_path.is_file()
+    html_src = page_path.read_text(encoding="utf-8")
+
+    # 1) Every selector used by HumanPacedCaptureWorker._execute_human_choreography must exist.
+    worker_src = (
+        REPO_ROOT / "backend" / "app" / "visual" / "capture_worker.py"
+    ).read_text(encoding="utf-8")
+    required_selectors = sorted(set(re.findall(r'page\.locator\("(#[A-Za-z0-9_-]+)"\)', worker_src)))
+    assert "#order-filter-input" in required_selectors
+    assert "#ledger-scroll-table" in required_selectors
+    assert "#verify-diff-btn" in required_selectors
+    assert "#proof-metric-card" in required_selectors
+    for sel in required_selectors:
+        elem_id = sel.lstrip("#")
+        assert f'id="{elem_id}"' in html_src, f"cross_border page missing {sel}"
+
+    # 2) Exactly-6+ pre-record privacy redaction targets covering the 6 required sensitive fields.
+    redact_keys = set(re.findall(r'data-redact="([^"]+)"', html_src))
+    assert len(re.findall(r'data-redact="', html_src)) >= 6
+    assert {
+        "store_id",
+        "api_key",
+        "wh_phone",
+        "tax_id",
+        "customs_contact",
+        "ops_email",
+    }.issubset(redact_keys)
+
+    # 3) Portrait 540×960 capture viewport contract (matches fde / AI-PM demo pages).
+    assert 'content="width=540, height=960' in html_src
+    assert "width: 540px;" in html_src
+    assert "height: 960px;" in html_src
+    assert "width: 1080px" not in html_src
+
+    # 4) Cross-border pack isolation: no tokens that belong to other verticals.
+    for tok in ("装柜", "盐田晚班", "货代码头水单", "车间", "档口", "保单", "分红实现率"):
+        assert tok not in html_src
+
+
+def test_regression_bug3_pack_motion_copy_has_no_hardcoded_100pct_or_placeholder_dump(tmp_path: Path) -> None:
+    """Bug ③: pack-mode HyperFrames copy must be declarative & compliance-safe (no 100% / 100-80-20)."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    for pid in DOMAIN_PACK_ORDER:
+        manifest = mgr.get_pack(pid)
+        slots = manifest.motion_copy_slots
+        assert str(slots.get("step2_metric") or "").strip(), f"{pid} missing declarative step2_metric"
+        assert len(slots.get("doc_metrics") or []) == 3, f"{pid} missing declarative doc_metrics"
+        for tpl, doc in _pack_hyperframes_docs(
+            manifest, spoken_text="先按官方披露口径逐项核对，再谈长期配置。"
+        ):
+            visible = _visible_body_text(doc)
+            assert not re.search(r"100\s*%", visible), f"{pid}/{tpl} visible copy leaks 100%"
+            assert not re.search(r"实现率.{0,12}100\s*%", visible), f"{pid}/{tpl} 实现率 near 100%"
+            if pid != "fde_enterprise":
+                assert "-48" not in visible, f"{pid}/{tpl} inherited fde placeholder -48"
+                assert 'v: 48,' not in doc, f"{pid}/{tpl} inherited hardcoded odometer target 48"
+            # No JS-driven percentage counter may overwrite the declared metric label (e.g. 100%).
+            assert "Math.round(roiState.pct)" not in doc, f"{pid}/{tpl} JS overwrites metric with pct counter"
+            assert "pct: 100" not in doc, f"{pid}/{tpl} hardcoded pct: 100 tween"
+        # Declared metrics actually render (and survive JS-driven updates: no pct overwrite)
+        kinetic_doc = _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")[2][1]
+        kinetic_visible = _visible_body_text(kinetic_doc)
+        assert slots["step2_metric"] in kinetic_visible
+        assert "Math.round(roiState.pct)" not in kinetic_doc
+        assert "pct: 100" not in kinetic_doc
+        # Step label must not be duplicated on the big metric line (index already prints it).
+        first_step_label = str(slots["step_labels"][1]).split("·")[-1].strip()
+        assert kinetic_visible.count(first_step_label) == 1
+        for metric in slots["doc_metrics"]:
+            assert metric in _visible_body_text(
+                _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")[0][1]
+            )
+
+    # hk_insurance strict-financial guard: no "100%" anywhere in visible copy, disclaimer footer present.
+    hk = mgr.get_pack("hk_insurance")
+    for _tpl, doc in _pack_hyperframes_docs(hk, spoken_text="历史分红实现率披露只作参考。"):
+        visible = _visible_body_text(doc)
+        assert "100%" not in visible
+        assert "保证" in visible and "非保证" in visible
+        assert hk.disclaimer_footer in visible
+
+    # Synthetic 5th pack that declares NO doc_metrics/step2_metric must still render safe defaults.
+    req = DomainPackCreateRequest(
+        pack_id="synthetic_default_copy_pack",
+        display_name="合成测试 · 默认文案包",
+        stage_tier=6,
+        status="active",
+        description="验证未声明 doc_metrics / step2_metric 时的安全默认值",
+        target_audience="测试读者",
+        compliance_level="standard_b2b",
+        default_seed_topic="默认文案安全兜底验证",
+        visual_profile={"default_theme_id": "clean_white_infographic"},
+        motion_copy_slots={
+            "kicker_badge": "默认包",
+            "evidence_label": "脱敏记录",
+            "fallback_headline": "默认标题",
+            "fallback_sub_caption": "默认副标题",
+            "step_labels": ["STEP 01 · 记录", "STEP 02 · 核对", "VERDICT · 结论"],
+            "doc_pills": ["文件 ① · 记录", "文件 ② · 底稿", "文件 ③ · 结论"],
+        },
+    )
+    manifest = mgr.create_or_update_pack(req)
+    default_docs = _pack_hyperframes_docs(manifest, spoken_text="逐项核对。")
+    for tpl, doc in default_docs:
+        visible = _visible_body_text(doc)
+        assert not re.search(r"100\s*%", visible), f"default pack leaked 100% in {tpl}"
+        assert "-48" not in visible
+    kinetic_visible = _visible_body_text(default_docs[2][1])
+    assert "关键项" in kinetic_visible
+    collage_visible = _visible_body_text(default_docs[0][1])
+    for fallback_label in ("记录", "底稿", "结论"):
+        assert fallback_label in collage_visible
