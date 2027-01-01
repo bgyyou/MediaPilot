@@ -58,6 +58,33 @@ from app.visual.capture_worker import (
     CaptureWaypointPlan,
     HumanPacedCaptureWorker,
 )
+
+# Legacy fallback used only when neither an explicit query nor a pack manifest declares one.
+DEFAULT_LEGACY_CAPTURE_QUERY = "402 差额核验"
+
+
+def resolve_capture_search_query(explicit_query: str | None, pack_manifest: Any | None) -> str:
+    """Resolve the on-screen capture typing query; pack manifests always win and are validated.
+
+    Contract (generic, zero pack-id branches): the query must mention the pack-declared
+    `capture_anomaly_ref`, so a foreign ledger id can never be typed into this vertical.
+    """
+    q = (explicit_query or "").strip()
+    if pack_manifest is not None:
+        declared_raw = getattr(pack_manifest, "capture_search_query", "")
+        declared = str(declared_raw() if callable(declared_raw) else (declared_raw or "")).strip()
+        if not q:
+            q = declared
+        validator = getattr(pack_manifest, "validate_capture_search_query", None)
+        if q and callable(validator):
+            issues = list(validator(q))
+            if issues:
+                raise ValueError(
+                    "capture search query contract violated: " + ",".join(issues)
+                )
+        if q:
+            return q
+    return q or DEFAULT_LEGACY_CAPTURE_QUERY
 from app.visual.hyperframes_engine import (
     HYPERFRAMES_TEMPLATES_CATALOG,
     HyperFramesBeatSpec,
@@ -108,7 +135,7 @@ class VisualSourceSpec(BaseModel):
     visual_directive: str = ""
     target_duration_sec: float = Field(default=4.2, gt=0.5, le=60.0)
     capture_url: str | None = None
-    capture_query: str = "402 差额核验"
+    capture_query: str = ""
     inject_synthetic_pii_for_audit: bool = False
     audio_wav_sha256: str | None = None
     pack_id: str | None = None
@@ -164,7 +191,7 @@ class BeatVisualRenderRequest(BaseModel):
     bgm_preset: BgmPresetId | None = None
     visual_directive: str | None = Field(default=None, max_length=300)
     active_variant_id: str | None = None
-    capture_query: str = Field(default="402 差额核验", max_length=80)
+    capture_query: str = Field(default="", max_length=80)
     mode: Literal["auto", "live", "stub"] = "auto"
     force_rerender: bool = False
 
@@ -823,11 +850,16 @@ class VisualAssetFactory:
             if spec.source_kind == "ai_image_still"
             else []
         )
+        eff_capture_query = (
+            resolve_capture_search_query(spec.capture_query, eff_manifest)
+            if spec.source_kind == "computer_use_capture"
+            else ""
+        )
         recipe_key = compute_visual_recipe_key(
             {
                 "audio_wav_sha256": spec.audio_wav_sha256 or (beat.audio_sha256 if beat else None),
                 "bgm_preset": eff_bgm if voice_wav is not None else "none",
-                "capture_query": spec.capture_query if spec.source_kind == "computer_use_capture" else None,
+                "capture_query": eff_capture_query if spec.source_kind == "computer_use_capture" else None,
                 "capture_url": spec.capture_url if spec.source_kind == "computer_use_capture" else None,
                 "duration_sec": eff_duration_sec,
                 "headline": headline if spec.source_kind == "hyperframes_motion" else None,
@@ -873,7 +905,7 @@ class VisualAssetFactory:
             if spec.source_kind == "computer_use_capture":
                 cap_plan = CaptureWaypointPlan(
                     target_url=spec.capture_url or DEMO_LEDGER_HTML.resolve().as_uri(),
-                    filter_query=spec.capture_query or "402 差额核验",
+                    filter_query=eff_capture_query,
                     target_duration_sec=eff_duration_sec,
                     inject_synthetic_pii_for_audit=spec.inject_synthetic_pii_for_audit,
                 )
@@ -887,6 +919,7 @@ class VisualAssetFactory:
                 sfx_raw_tuples = list(cap_tel.sfx_timestamps)
                 telemetry = {
                     "visual_theme": eff_theme.theme_id,
+                    "capture_search_query": eff_capture_query,
                     "browser_executable": cap_tel.browser_executable,
                     "frames_piped": cap_tel.frames_piped,
                     "kinematics": cap_tel.kinematics,
@@ -962,6 +995,7 @@ class VisualAssetFactory:
                     "model": img_out.model or img_out.model_used,
                     "model_used": img_out.model_used,
                     "prompt_summary": img_out.prompt_summary,
+                    "negative_prompt_summary": img_out.negative_prompt_summary,
                     "scene_template": img_out.scene_template,
                     "scene_dedup_excludes": still_scene_excludes,
                     "fallback_used": img_out.fallback_used,

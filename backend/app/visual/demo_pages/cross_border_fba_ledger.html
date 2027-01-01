@@ -390,7 +390,7 @@
           <span class="rec-dot"></span>
           <span class="brand-title">海外仓净利 · 尾程超重自动标红工作台</span>
         </div>
-        <span class="batch-code">仓单 #FBA-402</span>
+        <span class="batch-code">仓单 #WH-07</span>
       </header>
 
       <section class="headline-block">
@@ -411,7 +411,7 @@
           class="search-input"
           type="text"
           value=""
-          placeholder="输入 SKU 或异常筛选，如：402 超重核验"
+          placeholder="输入 SKU 或异常筛选，如：FBA-06 超重核验"
           autocomplete="off"
         />
         <button id="verify-diff-btn" class="verify-btn" type="button">
@@ -478,7 +478,7 @@
             <span class="mono">64 件</span>
             <span class="status-ok">已核对</span>
           </div>
-          <div class="ledger-row anomaly" id="discrepancy-row-402">
+          <div class="ledger-row anomaly" id="discrepancy-row-fba06" data-anomaly-ref="FBA-06">
             <span class="mono">#FBA-06</span>
             <span>折叠收纳箱 2 件套（重货）</span>
             <span class="mono">148 件</span>
@@ -550,7 +550,7 @@
         const input = document.getElementById("order-filter-input");
         const btn = document.getElementById("verify-diff-btn");
         const table = document.getElementById("ledger-scroll-table");
-        const anomalyRow = document.getElementById("discrepancy-row-402");
+        const anomalyRow = document.getElementById("discrepancy-row-fba06");
         const proofCard = document.getElementById("proof-metric-card");
         const proofState = document.getElementById("proof-state-label");
 
@@ -574,7 +574,8 @@
 
         if (input) {
           input.addEventListener("input", function () {
-            if (input.value.includes("402") && anomalyRow) {
+            const ref = anomalyRow ? anomalyRow.getAttribute("data-anomaly-ref") : "";
+            if (ref && input.value.toUpperCase().includes(ref.toUpperCase())) {
               anomalyRow.classList.add("locked");
             }
           });

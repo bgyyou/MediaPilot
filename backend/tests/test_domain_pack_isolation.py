@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from app.compliance.plain_rewriter import (
     deterministic_boss_plain_rewrite,
@@ -63,7 +68,12 @@ def test_g1_four_packs_v2_schema_cold_start_counts_and_script_window(tmp_path: P
             "preserve_domain_terms",
         }
         assert float(manifest.voice_profile["speech_rate_cps"]) > 0
-        assert manifest.default_theme_id in BRIGHT_THEMES
+        assert manifest.default_theme_id in {
+            "editorial_bright_magazine",
+            "clean_white_infographic",
+            "dark_cinema",
+        }
+        assert manifest.default_theme_id in manifest.allowed_theme_ids
         assert len(manifest.real_scene_style["scene_templates"]) >= 3
         assert manifest.real_scene_style["prompt_prefix"]
         assert manifest.real_scene_style["negative_prompt_extra"]
@@ -723,3 +733,258 @@ def test_regression_bug3_pack_motion_copy_has_no_hardcoded_100pct_or_placeholder
     collage_visible = _visible_body_text(default_docs[0][1])
     for fallback_label in ("记录", "底稿", "结论"):
         assert fallback_label in collage_visible
+
+
+# ============================================================================
+# Regression gates for the 5 Neon QA blockers (4-vertical live bundle round 2)
+# ============================================================================
+def test_regression_bug6_capture_search_query_is_pack_isolated(tmp_path: Path) -> None:
+    """Blockers #1/#2: per-pack capture_search_query, zero `402` leakage into 02/04."""
+    from app.visual.factory import resolve_capture_search_query
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    expected = {
+        "fde_enterprise": "402 差额核验",
+        "fde_frontier_ai_pm": "PO-903 错额核验",
+        "cross_border": "FBA-06 超重核验",
+    }
+    refs = {pid: mgr.get_pack(pid).capture_anomaly_ref() for pid in expected}
+    assert refs == {"fde_enterprise": "402", "fde_frontier_ai_pm": "PO-903", "cross_border": "FBA-06"}
+
+    for pid, query in expected.items():
+        manifest = mgr.get_pack(pid)
+        assert manifest.capture_search_query() == query
+        assert manifest.capture_query_ok(query)
+        assert refs[pid].lower() in query.lower()
+        if pid != "fde_enterprise":
+            assert "402" not in query, f"{pid} capture query leaks fde ledger id 402"
+        for other_pid, other_ref in refs.items():
+            if other_pid != pid:
+                assert other_ref.lower() not in query.lower(), f"{pid} query references {other_pid} ref"
+        # Engine resolver is manifest-driven and validates the anomaly ref contract.
+        assert resolve_capture_search_query("", manifest) == query
+
+    # Mismatched foreign query must be rejected by the engine contract.
+    with pytest.raises(ValueError) as excinfo:
+        resolve_capture_search_query("402 差额核验", mgr.get_pack("fde_frontier_ai_pm"))
+    assert "capture_query_missing_anomaly_ref" in str(excinfo.value)
+    with pytest.raises(ValueError):
+        resolve_capture_search_query("402 超重核验", mgr.get_pack("cross_border"))
+
+    # Demo pages + capture worker carry zero hardcoded `402` outside the fde_enterprise page.
+    demo_dir = REPO_ROOT / "backend" / "app" / "visual" / "demo_pages"
+    cb_html = (demo_dir / "cross_border_fba_ledger.html").read_text(encoding="utf-8")
+    assert "402" not in cb_html
+    assert 'placeholder="输入 SKU 或异常筛选，如：FBA-06 超重核验"' in cb_html
+    assert 'data-anomaly-ref="FBA-06"' in cb_html
+    pm_html = (demo_dir / "ai_agent_order_desk.html").read_text(encoding="utf-8")
+    assert 'data-anomaly-ref="PO-903"' in pm_html
+    assert 'includes("402")' not in pm_html
+    fde_html = (demo_dir / "fde_container_ledger.html").read_text(encoding="utf-8")
+    assert 'data-anomaly-ref="402"' in fde_html
+    worker_src = (REPO_ROOT / "backend" / "app" / "visual" / "capture_worker.py").read_text(encoding="utf-8")
+    assert "402" not in worker_src
+
+
+def test_regression_bug7_global_disclaimer_overlay_png_and_ffmpeg(tmp_path: Path) -> None:
+    """Blocker #3: mandatory hk disclaimer is burned as a global bottom-safe bar (frame 0..end)."""
+    from PIL import Image
+
+    from app.render.stitcher import (
+        DISCLAIMER_BOTTOM_MARGIN_PX,
+        DISCLAIMER_TEXT_MIN_PX,
+        overlay_disclaimer_on_mp4,
+        render_disclaimer_overlay_png,
+        resolve_export_disclaimer_text,
+    )
+    from app.visual.factory import probe_mp4_stream_metrics
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    hk = mgr.get_pack("hk_insurance")
+    text = resolve_export_disclaimer_text(hk)
+    assert text == hk.disclaimer_footer
+    assert "过往分红实现率不代表未来表现" in text
+    for pid in ("fde_enterprise", "fde_frontier_ai_pm", "cross_border"):
+        assert resolve_export_disclaimer_text(mgr.get_pack(pid)) == ""
+
+    png_path = render_disclaimer_overlay_png(text, tmp_path / "disclaimer.png")
+    im = Image.open(png_path)
+    assert im.size == (1080, 1920) and im.mode == "RGBA"
+    px = im.load()
+    bar_y_bottom = 1920 - DISCLAIMER_BOTTOM_MARGIN_PX
+    assert DISCLAIMER_BOTTOM_MARGIN_PX == 36
+    assert DISCLAIMER_TEXT_MIN_PX >= 22
+    assert px[10, bar_y_bottom][:4] == (0, 0, 0, 184)  # rgba(0,0,0,0.72) bar edge
+    assert px[10, bar_y_bottom + 1][3] == 0  # 36px bottom safe margin stays transparent
+    assert px[10, 200][3] == 0  # top of frame untouched
+    white_pixels = sum(
+        1 for x in range(1080) for y in range(1600, bar_y_bottom) if px[x, y][:3] == (255, 255, 255)
+    )
+    assert white_pixels > 2000  # crisp pure-white CJK text actually rendered
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    assert ffmpeg_bin
+    src = tmp_path / "plain_bright.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-nostats", "-hide_banner", "-y",
+            "-f", "lavfi", "-i", "color=c=0xEDE7DA:s=1080x1920:r=30:d=1.4",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src),
+        ],
+        capture_output=True, check=True, timeout=60,
+    )
+    out = tmp_path / "overlaid.mp4"
+    overlay_disclaimer_on_mp4(src, png_path, out, ffmpeg_bin=ffmpeg_bin)
+    metrics = probe_mp4_stream_metrics(out, inspect_black_and_motion=False)
+    assert (metrics.width, metrics.height) == (1080, 1920)
+    assert abs(metrics.fps - 30.0) <= 0.5
+
+    def _gray_rows(ts: float) -> list[int]:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin, "-nostats", "-hide_banner", "-ss", f"{ts:.2f}", "-i", str(out),
+                "-frames:v", "1", "-vf", "scale=90:160,format=gray", "-f", "rawvideo", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        )
+        return list(proc.stdout[: 90 * 160])
+
+    for ts in (0.0, 1.2):  # frame 0 and near-end frame both carry the bar
+        rows = _gray_rows(ts)
+        top_band = [rows[r * 90 + c] for r in range(4, 60) for c in range(0, 90, 3)]
+        bar_band = [rows[r * 90 + c] for r in range(153, 157) for c in range(0, 90, 3)]
+        assert sum(top_band) / len(top_band) > 180.0  # cream background untouched
+        assert sum(bar_band) / len(bar_band) < 120.0  # dark bar visibly burned in
+
+
+def test_regression_bug8_pack_bgm_presets_are_distinct_and_safe(tmp_path: Path) -> None:
+    """Blocker #4a: four verticals carry four distinct declarative BGM presets."""
+    from app.audio.bgm_mixer import (
+        BGM_DUCKED_BED_DB,
+        BGM_PRESET_LABELS_ZH,
+        mix_voice_bgm_and_sfx_to_wav,
+        synthesize_commercial_bgm_wav,
+    )
+    from app.audio.loudness import _read_wav_pcm16_mono, compute_pcm16_rms_dbfs, measure_ebur128
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    expected = {
+        "fde_enterprise": "upbeat_funk_pluck",
+        "fde_frontier_ai_pm": "minimal_tech_pulse",
+        "hk_insurance": "calm_financial_piano",
+        "cross_border": "crisp_business_groove",
+    }
+    for pid, preset in expected.items():
+        manifest = mgr.get_pack(pid)
+        assert manifest.bgm_preset() == preset
+        assert manifest.voice_profile.get("bgm_preset") == preset
+        assert preset in BGM_PRESET_LABELS_ZH
+        assert preset in BGM_DUCKED_BED_DB
+    assert len(set(expected.values())) == 4
+    assert mgr.get_pack("hk_insurance").bgm_preset() != "upbeat_funk_pluck"
+
+    digests: dict[str, str] = {}
+    for preset in sorted(set(expected.values())):
+        wav = tmp_path / f"{preset}.wav"
+        synthesize_commercial_bgm_wav(wav, preset=preset, duration_sec=3.0)
+        samples, sr = _read_wav_pcm16_mono(wav)
+        assert len(samples) >= int(2.9 * sr)
+        rms = compute_pcm16_rms_dbfs(samples)
+        assert -30.0 < rms < -6.0, f"{preset} rms out of range: {rms}"
+        rep = measure_ebur128(wav)
+        assert rep.true_peak_dbfs <= -1.0, f"{preset} peak too hot: {rep.true_peak_dbfs}"
+        digests[preset] = hashlib.sha256(wav.read_bytes()).hexdigest()
+    assert len(set(digests.values())) == len(digests)
+
+    # Mix gate: voice + each vertical BGM + SFX still lands on the -14.0 LUFS broadcast target.
+    voice = tmp_path / "voice_dummy.wav"
+    synthesize_commercial_bgm_wav(voice, preset="upbeat_funk_pluck", duration_sec=4.0)
+    for preset in sorted(set(expected.values())):
+        out = tmp_path / f"mix_{preset}.wav"
+        rep = mix_voice_bgm_and_sfx_to_wav(
+            out,
+            voice_wav_path=voice,
+            target_duration_sec=4.0,
+            bgm_preset=preset,  # type: ignore[arg-type]
+            sfx_cues=[],
+        )
+        assert rep.bgm_preset == preset
+        assert rep.bgm_non_silent is True
+        assert abs(rep.integrated_lufs + 14.0) <= 0.5, f"{preset} mix LUFS {rep.integrated_lufs}"
+        assert rep.true_peak_dbfs <= -1.0, f"{preset} mix TP {rep.true_peak_dbfs}"
+
+
+def test_regression_bug9_theme_split_and_wanx_negative_prompt(tmp_path: Path) -> None:
+    """Blocker #4b/#4c: dark_cinema for hk, clean white infographic for 02/04, mandatory negative_prompt."""
+    from app.visual.ai_media import (
+        build_pack_still_prompt,
+        build_wanx_request_payload,
+        compose_wanx_negative_prompt,
+    )
+    from app.visual.themes import resolve_video_theme
+
+    store, mgr, _settings = _seed_store(tmp_path)
+    themes = {pid: mgr.get_pack(pid).default_theme_id for pid in DOMAIN_PACK_ORDER}
+    assert themes == {
+        "fde_enterprise": "editorial_bright_magazine",
+        "fde_frontier_ai_pm": "clean_white_infographic",
+        "hk_insurance": "dark_cinema",
+        "cross_border": "clean_white_infographic",
+    }
+
+    required_negative = [
+        "cardboard boxes",
+        "shipping cartons",
+        "parcels",
+        "gold coins",
+        "piles of cash",
+        "warehouse pallets",
+        "text",
+        "watermark",
+    ]
+    banned_scene_words = ("warehouse", "carton", "cardboard", "coin", "cash stack", "pallet", "纸箱", "金币")
+    for pid in ("fde_frontier_ai_pm", "hk_insurance"):
+        manifest = mgr.get_pack(pid)
+        neg = compose_wanx_negative_prompt(manifest)
+        low_neg = neg.lower()
+        for tok in required_negative:
+            assert tok in low_neg, f"{pid} wanx negative_prompt missing '{tok}'"
+        payload = build_wanx_request_payload("wanx2.1-t2i-turbo", "a clean editorial scene", neg)
+        assert payload["input"]["negative_prompt"] == neg
+        assert "negative_prompt" in payload["input"]
+
+        style = manifest.real_scene_style
+        scene_blob = (style["prompt_prefix"] + " " + " ".join(style["scene_templates"].values())).lower()
+        for bad in banned_scene_words:
+            assert bad not in scene_blob, f"{pid} positive scene style still invites '{bad}'"
+        prompt, _key = build_pack_still_prompt(
+            manifest, visual_directive="明亮商业办公场景", framing_label="实景静帧", scene_index=1
+        )
+        # Prompt-level suppression stays intact (eval G5 contract) while API negative_prompt is mandatory.
+        assert style["negative_prompt_extra"] in prompt
+
+    # hk dark_cinema: HF composition uses dark canvas, never warm-white magazine paper.
+    hk = mgr.get_pack("hk_insurance")
+    dark_theme = resolve_video_theme("dark_cinema")
+    for _tpl, doc in _pack_hyperframes_docs(hk, spoken_text="条款口径逐项核对。"):
+        assert dark_theme.canvas_bg in doc
+        assert "#FAF6EE" not in doc
+    # Dark-cinema pack backdrop must be pure CSS gradient (no warehouse pallet plate leakage).
+    assert hk.preferred_plate_ids == ["dark_cinema_gradient"]
+
+
+def test_regression_bug10_fde_threshold_wording_matches_ledger_units(tmp_path: Path) -> None:
+    """Blocker #5: fde_enterprise script threshold is in cartons (箱) and consistent with 差 48 箱."""
+    store, mgr, _settings = _seed_store(tmp_path)
+    fde_docs = store.list_documents("fde_enterprise")
+    blob = "\n".join(d.full_text for d in fde_docs)
+    assert "五十块" not in blob
+    assert "超过 50 元" not in blob
+    assert "超过十箱" in blob or "超过 10 箱" in blob
+
+    page = (
+        REPO_ROOT / "backend" / "app" / "visual" / "demo_pages" / "fde_container_ledger.html"
+    ).read_text(encoding="utf-8")
+    assert "差 48 箱" in page and "-48 箱" in page
+    manifest = mgr.get_pack("fde_enterprise")
+    assert 'data-anomaly-ref="' + manifest.capture_anomaly_ref() + '"' in page

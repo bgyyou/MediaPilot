@@ -1340,10 +1340,16 @@ def create_router(state: StudioState) -> APIRouter:
 
         stitcher = _ensure_stitcher()
         try:
+            export_manifest = None
+            try:
+                export_manifest = state.pack_manager.get_pack(req.pack_id)
+            except Exception:
+                export_manifest = None
             artifact, detail = stitcher.export_episode(
                 episode_id,
                 mode=req.mode,
                 force_rerender=req.force_rerender,
+                pack_manifest=export_manifest,
             )
             if state.pi_bridge.bridge_kind == "pi_rpc":
                 synced_rev = state.pi_bridge.sync_external_commit(

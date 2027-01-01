@@ -315,6 +315,20 @@ def locate_hyperframes_cli_command() -> list[str] | None:
     return None
 
 
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """Convert `#RRGGBB` to `rgba(r, g, b, alpha)` (falls back to the raw value on odd inputs)."""
+    raw = (hex_color or "").strip().lstrip("#")
+    if len(raw) != 6:
+        return hex_color
+    try:
+        r = int(raw[0:2], 16)
+        g = int(raw[2:4], 16)
+        b = int(raw[4:6], 16)
+    except ValueError:
+        return hex_color
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
 def resolve_editorial_backdrop_path(preferred_name: str | None = None) -> Path | None:
     editorial_dir = PROJECT_ROOT / "frontend" / "public" / "editorial"
     names = [
@@ -997,10 +1011,13 @@ def build_hyperframes_composition_html(
         pack_slot_css = (
             "\n      #pack-kicker-slot { position: absolute; top: 36px; left: 56px; z-index: 30; "
             "font-size: 22px; font-weight: 700; letter-spacing: 1px; color: var(--mp-ink); opacity: 0.82; }\n"
-            "      #pack-cta-slot { position: absolute; bottom: 96px; right: 56px; z-index: 30; "
+            "      #pack-cta-slot { position: absolute; bottom: 132px; right: 56px; z-index: 30; "
             "font-size: 20px; font-weight: 600; color: var(--mp-sub); }\n"
-            "      #pack-disclaimer-footer { position: absolute; bottom: 40px; left: 56px; right: 56px; "
-            "z-index: 30; font-size: 18px; line-height: 1.35; color: var(--mp-sub); opacity: 0.92; }\n"
+            "      /* The compliance disclaimer is burned globally by the stitcher export overlay "
+            "(frame 0..end, bottom 36px bar) so it survives on every beat incl. live stills; keep the "
+            "DOM node for auditability but hide the in-shot copy to avoid double rendering. */\n"
+            "      #pack-disclaimer-footer { display: none; position: absolute; bottom: 40px; left: 56px; "
+            "right: 56px; z-index: 30; font-size: 18px; line-height: 1.35; color: var(--mp-sub); opacity: 0.92; }\n"
         )
         parts: list[str] = []
         if ev_kicker:
@@ -1432,6 +1449,10 @@ def build_hyperframes_composition_html(
     root_bg_css = theme.backdrop_css or theme.canvas_bg
     plate_opacity = "0.96" if theme.is_bright else "0.52"
 
+    # Bright themes keep the opaque fluorescent marker bar behind dark ink; dark_cinema flips to a
+    # translucent marker wash so near-white headline ink stays legible on top of the yellow accent.
+    hl_bar_bg = theme.marker_yellow if theme.is_bright else _hex_to_rgba(theme.marker_yellow, 0.30)
+
     return f"""<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -1584,7 +1605,7 @@ def build_hyperframes_composition_html(
         right: -8px;
         bottom: 4px;
         height: 28px;
-        background: var(--mp-yellow);
+        background: {hl_bar_bg};
         transform: scaleX(0) skewX(-6deg);
         transform-origin: left center;
         z-index: 0;
@@ -2395,6 +2416,21 @@ class HyperFramesMotionEngine:
             return ensure_bright_backdrop_plate(self.scratch_dir, plate_id)
 
         dark_names = ("slate-01-warehouse.webp", "slate-02-swatch.webp", "slate-03-dispatch.webp")
+        manifest = getattr(spec, "pack_manifest", None)
+        if manifest is not None:
+            # Pack-scoped dark backdrops: use an exact editorial asset when declared; otherwise
+            # render pure theme CSS dark gradient (`None`) so a foreign-industry plate never leaks in.
+            editorial_dir = PROJECT_ROOT / "frontend" / "public" / "editorial"
+            preferred = [
+                str(x).strip()
+                for x in (getattr(manifest, "preferred_plate_ids", None) or [])
+                if str(x).strip()
+            ]
+            for name in preferred:
+                cand = editorial_dir / name
+                if cand.is_file():
+                    return cand
+            return None
         return resolve_editorial_backdrop_path(
             dark_names[(max(1, spec.scene_index) - 1) % len(dark_names)]
         )

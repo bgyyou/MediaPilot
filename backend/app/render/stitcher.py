@@ -61,6 +61,138 @@ EXPORT_SHEETS_BUCKET = "export_sheets"
 EXPORT_STITCH_CACHE_BUCKET = "export_stitch_cache"
 _SEGMENT_NORMALIZER_VERSION = "v1_1080x1920_30cfr_h264_aac48k"
 
+# Global compliance disclaimer overlay contract (cross-platform PIL PNG + FFmpeg overlay, zero drawtext).
+DISCLAIMER_BAR_RGBA = (0, 0, 0, 184)  # rgba(0, 0, 0, 0.72)
+DISCLAIMER_TEXT_RGB = (255, 255, 255)  # pure white #FFFFFF
+DISCLAIMER_BOTTOM_MARGIN_PX = 36
+DISCLAIMER_TEXT_MIN_PX = 22
+DISCLAIMER_TEXT_DEFAULT_PX = 30
+_DISCLAIMER_FONT_CANDIDATES: tuple[str, ...] = (
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansSC-Bold.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+
+
+def _load_disclaimer_font(size: int) -> Any:
+    from PIL import ImageFont
+
+    for cand in _DISCLAIMER_FONT_CANDIDATES:
+        if Path(cand).is_file():
+            try:
+                return ImageFont.truetype(cand, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def render_disclaimer_overlay_png(
+    text: str,
+    dest_png: Path,
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    font_px: int = DISCLAIMER_TEXT_DEFAULT_PX,
+) -> Path:
+    """Pre-render a transparent 1080x1920 RGBA PNG with a bottom-safe compliance bar.
+
+    Bar: `rgba(0,0,0,0.72)` full-width strip whose bottom edge sits `36px` above the frame bottom,
+    with pure white `#FFFFFF` CJK text at `>= 22px`. Cross-platform (Windows/Ubuntu) deterministic.
+    """
+    from PIL import Image, ImageDraw
+
+    clean = " ".join((text or "").split())
+    if not clean:
+        raise ValueError("disclaimer overlay text must be non-empty")
+    size = max(DISCLAIMER_TEXT_MIN_PX, int(font_px))
+    font = _load_disclaimer_font(size)
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    bbox = draw.textbbox((0, 0), clean, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    max_w = width - 96
+    while tw > max_w and size > DISCLAIMER_TEXT_MIN_PX:
+        size -= 2
+        font = _load_disclaimer_font(size)
+        bbox = draw.textbbox((0, 0), clean, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    pad_y = 18
+    bar_h = th + pad_y * 2
+    y_bottom = height - DISCLAIMER_BOTTOM_MARGIN_PX
+    y_top = max(0, y_bottom - bar_h)
+    draw.rectangle([0, y_top, width, y_bottom], fill=DISCLAIMER_BAR_RGBA)
+    tx = max(48, (width - tw) // 2 - bbox[0])
+    ty = y_top + (bar_h - th) // 2 - bbox[1]
+    draw.text((tx, ty), clean, font=font, fill=(*DISCLAIMER_TEXT_RGB, 255))
+    dest_png.parent.mkdir(parents=True, exist_ok=True)
+    img.save(dest_png, format="PNG")
+    return dest_png
+
+
+def overlay_disclaimer_on_mp4(
+    src_mp4: Path,
+    overlay_png: Path,
+    dest_mp4: Path,
+    *,
+    ffmpeg_bin: str,
+) -> Path:
+    """Burn the transparent disclaimer PNG onto every frame of the exported MP4 (audio stream-copy)."""
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-nostats",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(src_mp4),
+            "-i",
+            str(overlay_png),
+            "-filter_complex",
+            "[0:v][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            "30",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(dest_mp4),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=180,
+    )
+    return dest_mp4
+
+
+def resolve_export_disclaimer_text(pack_manifest: Any | None) -> str:
+    """Return the global disclaimer footer text when the pack policy mandates one."""
+    if pack_manifest is None:
+        return ""
+    policy = dict(getattr(pack_manifest, "redline_policy", {}) or {})
+    if not bool(policy.get("require_disclaimer", False)):
+        return ""
+    return str(getattr(pack_manifest, "disclaimer_footer", "") or "").strip()
+
 
 def compute_beat_segment_hash(
     beat: Beat,
@@ -566,6 +698,7 @@ class SegmentStitcher:
         commit_summary: str | None = None,
         changed_beat_id: str | None = None,
         pi_entry_id: str | None = None,
+        pack_manifest: Any | None = None,
     ) -> tuple[ExportArtifact, EpisodeDetailResponse]:
         """Stitch all beats using CAS `segment_cache`, master to `-14.0 ± 0.5 LUFS`, and bind new RevisionNode."""
         ffmpeg_bin = shutil.which("ffmpeg")
@@ -575,6 +708,7 @@ class SegmentStitcher:
         episode, _ = self.dag_store.get_episode(episode_id)
         if not episode.beats:
             raise ValueError(f"Episode '{episode_id}' has no beats to export")
+        disclaimer_text = resolve_export_disclaimer_text(pack_manifest)
 
         segment_paths: list[Path] = []
         segment_records: list[ExportSegmentRecord] = []
@@ -614,7 +748,10 @@ class SegmentStitcher:
         run_id = uuid.uuid4().hex[:10]
         stitch_key = hashlib.sha256(
             json.dumps(
-                [[rec.seg_hash, rec.duration_sec] for rec in segment_records],
+                {
+                    "segments": [[rec.seg_hash, rec.duration_sec] for rec in segment_records],
+                    "disclaimer": disclaimer_text,
+                },
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode("utf-8")
@@ -766,8 +903,21 @@ class SegmentStitcher:
                     timeout=90,
                 )
 
+                export_mp4 = final_mp4
+                if disclaimer_text:
+                    # Global frame-0..end compliance overlay (survives on every beat, incl. live stills).
+                    overlay_png = tmp / "disclaimer_overlay.png"
+                    overlaid_mp4 = tmp / "final_export_with_disclaimer.mp4"
+                    render_disclaimer_overlay_png(disclaimer_text, overlay_png)
+                    overlay_disclaimer_on_mp4(
+                        final_mp4,
+                        overlay_png,
+                        overlaid_mp4,
+                        ffmpeg_bin=ffmpeg_bin,
+                    )
+                    export_mp4 = overlaid_mp4
                 video_sha, stored_mp4, _ = self.cas.put_file(
-                    final_mp4,
+                    export_mp4,
                     bucket=EXPORTS_BUCKET,
                     ext=".mp4",
                 )
@@ -992,12 +1142,24 @@ class SegmentStitcher:
             changed_beat_id=req.beat_id,
         )
 
+        hotfix_manifest: Any | None = None
+        try:
+            cand_manifest = self.settings.knowledge_packs_dir / str(req.pack_id) / "pack.json"
+            if cand_manifest.is_file():
+                from app.knowledge.domain_pack import DomainPackManifest
+
+                hotfix_manifest = DomainPackManifest.model_validate(
+                    json.loads(cand_manifest.read_text(encoding="utf-8"))
+                )
+        except Exception:
+            hotfix_manifest = None
         artifact, detail = self.export_episode(
             episode_id,
             mode=eff_mode,
             force_rerender=False,
             commit_summary=f"单镜波纹热修完成（第 {beat.scene_index:02d} 镜 · {req.mode}）",
             changed_beat_id=req.beat_id,
+            pack_manifest=hotfix_manifest,
         )
         reused_ids = [s.beat_id for s in artifact.segments if s.cache_hit]
         rerendered_ids = [s.beat_id for s in artifact.segments if not s.cache_hit]

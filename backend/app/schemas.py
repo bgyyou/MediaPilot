@@ -21,7 +21,14 @@ StageName = Literal["topics", "script", "voice", "visual", "reel"]
 BlastRadiusPolicy = Literal["auto_tier1", "propose_tier2", "confirm_tier3"]
 ExecutionTier = Literal["tier1_silent", "tier2_fork", "tier3_confirm"]
 VideoThemeId = Literal["editorial_bright_magazine", "clean_white_infographic", "dark_cinema"]
-BgmPresetId = Literal["upbeat_funk_pluck", "corporate_intel_pulse", "none"]
+BgmPresetId = Literal[
+    "upbeat_funk_pluck",
+    "corporate_intel_pulse",
+    "minimal_tech_pulse",
+    "calm_financial_piano",
+    "crisp_business_groove",
+    "none",
+]
 VoicePacePreset = Literal["punchy_1.2x", "standard_1.0x", "fast_1.28x"]
 
 

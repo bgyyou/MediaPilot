@@ -438,7 +438,7 @@
             <span class="mono">一致</span>
             <span class="tag-ok">已入库</span>
           </div>
-          <div class="queue-row anomaly" id="discrepancy-row-402">
+          <div class="queue-row anomaly" id="discrepancy-row-po903" data-anomaly-ref="PO-903">
             <span class="mono">#PO-903</span>
             <span>非标手写单价与系统差 12%</span>
             <span class="mono">超阈值</span>
@@ -496,7 +496,7 @@
         const btn = document.getElementById("verify-diff-btn");
         const input = document.getElementById("order-filter-input");
         const table = document.getElementById("ledger-scroll-table");
-        const anomaly = document.getElementById("discrepancy-row-402");
+        const anomaly = document.getElementById("discrepancy-row-po903");
         const proof = document.getElementById("proof-metric-card");
         const pill = document.getElementById("proof-state-label");
 
@@ -515,7 +515,8 @@
         }
         if (input) {
           input.addEventListener("input", function () {
-            if (anomaly && input.value.includes("903")) {
+            const ref = anomaly ? anomaly.getAttribute("data-anomaly-ref") : "";
+            if (ref && input.value.toUpperCase().includes(ref.toUpperCase())) {
               anomaly.classList.add("locked");
             }
           });
